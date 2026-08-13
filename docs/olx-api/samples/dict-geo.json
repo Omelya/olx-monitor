@@ -1,0 +1,140 @@
+{
+  "_note": "geo-encoder drill-down: regions -> cities -> districts. Lists trimmed to 5 entries each; cities/ defaults to 30 per page and accepts limit/offset.",
+  "endpoints": {
+    "/api/v1/geo-encoder/regions/": [
+      {
+        "id": 13,
+        "name": "Івано-Франківська область",
+        "normalized_name": "if"
+      },
+      {
+        "id": 24,
+        "name": "Вінницька область",
+        "normalized_name": "vin"
+      },
+      {
+        "id": 22,
+        "name": "Волинська область",
+        "normalized_name": "vol"
+      },
+      {
+        "id": 21,
+        "name": "Дніпропетровська область",
+        "normalized_name": "dnp"
+      },
+      {
+        "id": 4,
+        "name": "Донецька область",
+        "normalized_name": "don"
+      }
+    ],
+    "/api/v1/geo-encoder/regions/25/": {
+      "id": 25,
+      "name": "Київська область"
+    },
+    "/api/v1/geo-encoder/regions/25/cities/": [
+      {
+        "id": 443,
+        "name": "Іваньків",
+        "normalized_name": "ivankov",
+        "county": "",
+        "longitude": 29.90043,
+        "latitude": 50.93302,
+        "zoom": 12,
+        "radius": 1,
+        "has_districts": false
+      },
+      {
+        "id": 295,
+        "name": "Ірпінь",
+        "normalized_name": "irpen",
+        "county": "",
+        "longitude": 30.24076,
+        "latitude": 50.52961,
+        "zoom": 12,
+        "radius": 4.47429,
+        "has_districts": false
+      },
+      {
+        "id": 60,
+        "name": "Біла Церква",
+        "normalized_name": "belayatserkov",
+        "county": "",
+        "longitude": 30.08994,
+        "latitude": 49.80567,
+        "zoom": 12,
+        "radius": 6,
+        "has_districts": false
+      },
+      {
+        "id": 697,
+        "name": "Баришівка",
+        "normalized_name": "baryshevka",
+        "county": "",
+        "longitude": 31.31731,
+        "latitude": 50.35695,
+        "zoom": 12,
+        "radius": 1,
+        "has_districts": false
+      },
+      {
+        "id": 146,
+        "name": "Березань",
+        "normalized_name": "berezan",
+        "county": "",
+        "longitude": 31.46259,
+        "latitude": 50.31213,
+        "zoom": 12,
+        "radius": 3.1934,
+        "has_districts": false
+      }
+    ],
+    "/api/v1/geo-encoder/cities/268/districts/": [
+      {
+        "id": 1,
+        "city_id": 268,
+        "name": "Голосіївський",
+        "latitude": 50.35684,
+        "longitude": 30.51985,
+        "zoom": 11,
+        "radius": 5.18854
+      },
+      {
+        "id": 3,
+        "city_id": 268,
+        "name": "Дарницький",
+        "latitude": 50.40931,
+        "longitude": 30.69263,
+        "zoom": 11,
+        "radius": 6.84082
+      },
+      {
+        "id": 5,
+        "city_id": 268,
+        "name": "Деснянський",
+        "latitude": 50.5186,
+        "longitude": 30.62532,
+        "zoom": 11,
+        "radius": 3.60657
+      },
+      {
+        "id": 7,
+        "city_id": 268,
+        "name": "Дніпровський",
+        "latitude": 50.45964,
+        "longitude": 30.61717,
+        "zoom": 12,
+        "radius": 3.84935
+      },
+      {
+        "id": 9,
+        "city_id": 268,
+        "name": "Оболонський",
+        "latitude": 50.51015,
+        "longitude": 30.50243,
+        "zoom": 12,
+        "radius": 2.34237
+      }
+    ]
+  }
+}

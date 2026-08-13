@@ -1,0 +1,3 @@
+# Cached raw HTTP responses from probe.py — regenerable, and large.
+.cache/
+__pycache__/
