@@ -8,14 +8,67 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.routing import APIRoute
 
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.db import dispose_engine
+from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.redis import close_redis
 
 logger = logging.getLogger(__name__)
+
+#: Описи тегів у Swagger. Фронтенд наступної задачі генерує клієнт саме з цієї
+#: схеми, тому теги — це ще й імена майбутніх модулів клієнта.
+OPENAPI_TAGS = [
+    {"name": "system", "description": "Службові ендпоінти: стан сервісу та залежностей."},
+    {
+        "name": "auth",
+        "description": (
+            "Реєстрація, вхід, оновлення й відкликання токенів. "
+            "Автентифікація — JWT у заголовку `Authorization: Bearer <access_token>`."
+        ),
+    },
+    {"name": "users", "description": "Профіль поточного користувача."},
+    {
+        "name": "filters",
+        "description": (
+            "Пошукові запити, поставлені на моніторинг. Користувач бачить і змінює "
+            "**тільки свої** фільтри; чужі — 404."
+        ),
+    },
+]
+
+API_DESCRIPTION = """
+Бекенд сервісу моніторингу оголошень OLX.
+
+### Автентифікація
+
+1. `POST /auth/register` — створити обліковий запис.
+2. `POST /auth/login` — отримати пару токенів.
+3. Додавати `Authorization: Bearer <access_token>` до кожного запиту.
+4. Коли access протух — `POST /auth/refresh` (він **ротує** пару: старий refresh гасне).
+5. `POST /auth/logout` — відкликати токени.
+
+### Формат помилок
+
+Будь-яка невдала відповідь має один конверт — з машиночитним `code`, на який
+можна робити `switch`, не парсячи текст:
+
+```json
+{"error": {"code": "filter_not_found", "message": "Фільтр не знайдено", "details": null}}
+```
+"""
+
+
+def custom_operation_id(route: APIRoute) -> str:
+    """Ім'я операції = ім'я функції-обробника.
+
+    Дефолтне ім'я FastAPI (`read_me__me_get`) перетворюється у згенерованому
+    клієнті на такий самий нечитабельний метод.
+    """
+    return route.name
 
 
 @asynccontextmanager
@@ -37,11 +90,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
+    description=API_DESCRIPTION,
+    openapi_tags=OPENAPI_TAGS,
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url=None,
     openapi_url="/openapi.json",
+    generate_unique_id_function=custom_operation_id,
 )
+
+register_exception_handlers(app)
 
 # Origin-и фронтенду беруться з env (CORS_ORIGINS), а не хардкодяться.
 app.add_middleware(

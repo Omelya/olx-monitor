@@ -20,13 +20,18 @@
 apps/
   api/            # FastAPI + Celery worker + beat (один пакет, різні entrypoint-и)
     app/
-      main.py     # FastAPI-застосунок, CORS, lifespan
+      main.py     # FastAPI-застосунок, CORS, lifespan, метадані OpenAPI
       worker.py   # інстанс Celery (entrypoint для worker і beat)
-      api/routes/ # ендпоінти (поки лише /health)
-      core/       # config, db, redis, logging
+      api/
+        deps.py   # спільні залежності, зокрема get_current_user
+        routes/   # ендпоінти: health, auth, users, filters
+      core/       # config, db, redis, logging, security, errors, token_store
       models/     # SQLAlchemy-моделі (див. docs/schema.md)
+      schemas/    # Pydantic: контракт HTTP-шару
+      services/   # бізнес-логіка, окремо від маршрутів
       tasks/      # Celery-задачі (поки лише heartbeat)
     alembic/      # міграції
+    tests/        # pytest + httpx.AsyncClient проти справжньої БД
   web/            # Next.js 15
 docs/
   schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
@@ -47,9 +52,13 @@ Makefile
 ## Швидкий старт
 
 ```bash
-cp .env.example .env     # або: make env
+make env                 # .env з .env.example + згенерований JWT_SECRET_KEY
 make up                  # docker compose up -d (dev-режим із hot reload)
+make migrate             # alembic upgrade head
 ```
+
+> `make env`, а не `cp .env.example .env`: копія лишає `JWT_SECRET_KEY` порожнім,
+> і тоді API щоразу генерує тимчасовий секрет — токени не переживають рестарт.
 
 Після старту:
 
@@ -98,6 +107,80 @@ make clean       # зупинити І знести томи — дані буд
 ```
 
 Цей же ендпоінт використовує Docker healthcheck сервісу `api`.
+
+## API
+
+Повний контракт — у Swagger на http://localhost:8000/docs (саме з цієї схеми
+фронтенд генерує клієнт, тому в ній є описи, приклади й теги).
+
+| Метод | Шлях | Що робить |
+| --- | --- | --- |
+| `POST` | `/auth/register` | Реєстрація за email + паролем (argon2id) |
+| `POST` | `/auth/login` | Пара токенів: короткий access + довгий refresh |
+| `POST` | `/auth/refresh` | Обмін refresh на **нову пару**; старий гаситься |
+| `POST` | `/auth/logout` | Відкликає access і (якщо переданий) refresh |
+| `GET` | `/me` | Профіль поточного користувача |
+| `GET` | `/filters` | Список **своїх** фільтрів |
+| `POST` | `/filters` | Створити фільтр |
+| `GET` | `/filters/{id}` | Один фільтр |
+| `PUT` | `/filters/{id}` | Оновити |
+| `PATCH` | `/filters/{id}/active` | Увімкнути/вимкнути — окремий маршрут, бо це найчастіша дія |
+| `DELETE` | `/filters/{id}` | Видалити |
+
+### Автентифікація
+
+JWT у заголовку `Authorization: Bearer <access_token>`. Access живе 15 хвилин,
+refresh — 30 днів; обидва строки задаються env-змінними.
+
+Відкликання (`logout`, ротація refresh) працює через denylist у Redis за `jti`
+токена: запис живе рівно до `exp` і зникає сам. Якщо Redis недоступний,
+перевірка відкликання пропускається (fail-open) — інакше його падіння миттєво
+розлогінило б усіх; вікно зловживання обмежене строком життя access-токена.
+
+### Ізоляція користувачів
+
+Кожен запит до `/filters/*` перевіряє власника **в самому `WHERE`**. Чужий
+фільтр дає **404, а не 403**: 403 підтверджував би, що об'єкт існує, і дозволяв
+би перебором id вивчати чужі дані. На це є окремий тест.
+
+### Формат помилок
+
+Один конверт на всі відповіді — з машиночитним `code`:
+
+```json
+{
+  "error": {
+    "code": "filter_not_found",
+    "message": "Фільтр не знайдено",
+    "details": null
+  }
+}
+```
+
+`details` заповнюється для помилок валідації: `[{"field": "params.price_to", "message": "..."}]`.
+
+### Параметри фільтра (`params`)
+
+JSONB зі схемою, звіреною з розвідкою внутрішнього API OLX
+(`docs/olx-api/README.md`, §3.1): `query`, `category_id`, `region_id`,
+`city_id`, `district_id`, `price_from`, `price_to`, `currency`, `state`,
+`owner_type`, `sort_by`. Додаткові ключі дозволені, але лише у формі
+категорійних фільтрів OLX (`filter_enum_*`, `filter_float_*`) — бо OLX **мовчки
+ігнорує невідомі параметри**, і без цієї перевірки одруківка в назві тихо
+осідала б у БД, а фільтр працював би ширше, ніж очікує користувач.
+
+## Тести
+
+```bash
+make test          # pytest у контейнері
+make test-verbose  # те саме, з переліком тестів
+```
+
+Тести працюють проти **справжньої** PostgreSQL (окрема база `<POSTGRES_DB>_test`,
+створюється сама), схему розгортає та сама Alembic-міграція, що й на проді, а
+кожен тест відкочується транзакцією. Redis підмінений на `fakeredis`.
+
+Поза Docker: `cd apps/api && uv run pytest`, задавши `TEST_DATABASE_URL`.
 
 ## Черги
 
@@ -154,6 +237,11 @@ make format      # автоформат обох
 | `API_PORT` | Порт API на хості |
 | `CORS_ORIGINS` | Origin-и, яким дозволено CORS; кілька — через кому |
 | `CELERY_HEARTBEAT_INTERVAL_SECONDS` | Період демо-задачі heartbeat |
+| `JWT_SECRET_KEY` | Секрет підпису JWT. `make env` генерує його при створенні `.env`. Порожній припустимий лише при `ENVIRONMENT=local/dev` (тоді генерується тимчасовий і токени вмирають на рестарті); на `staging`/`prod` застосунок без нього не стартує |
+| `ACCESS_TOKEN_TTL_SECONDS` | Строк життя access-токена (900 = 15 хв) |
+| `REFRESH_TOKEN_TTL_SECONDS` | Строк життя refresh-токена (2592000 = 30 днів) |
+| `MAX_ACTIVE_FILTERS_PER_USER` | Ліміт одночасно активних фільтрів на користувача |
+| `MIN_CHECK_INTERVAL_SECONDS` | Нижня межа періодичності перевірки (180 с) |
 | `WEB_PORT` | Порт фронтенду на хості |
 | `NEXT_PUBLIC_API_URL` | URL API так, як його бачить **браузер**. Вшивається в бандл на збірці → після зміни треба `docker compose build web` |
 | `API_INTERNAL_URL` | URL API так, як його бачить **контейнер web** (server-side fetch у docker-мережі) |
@@ -179,6 +267,7 @@ standalone-збірка на `node server.js`.
 
 ## Що далі
 
-- Перша міграція і моделі БД
-- Реальні Celery-задачі замість `heartbeat`
-- Автентифікація і бізнес-ендпоінти
+- Реальні Celery-задачі замість `heartbeat`: fetcher, який ходить в OLX за
+  активними фільтрами
+- Прив'язка Telegram і доставка сповіщень
+- Фронтенд поверх згенерованого з OpenAPI клієнта

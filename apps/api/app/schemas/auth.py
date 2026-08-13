@@ -1,0 +1,117 @@
+"""Схеми реєстрації, логіну й роботи з токенами."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.core.config import settings
+
+#: Пароль як тип: обмеження довжини задані конфігом, а не розсипані по схемах.
+#: Жодних вимог «мінімум одна велика літера й спецсимвол» — вони зайві
+#: (люди у відповідь пишуть «Password1!») і в задачі прямо не потрібні.
+Password = Annotated[
+    str,
+    Field(
+        min_length=settings.password_min_length,
+        max_length=settings.password_max_length,
+        description=(
+            f"Пароль, від {settings.password_min_length} до {settings.password_max_length} символів"
+        ),
+        examples=["correct-horse-battery"],
+    ),
+]
+
+
+class _EmailNormalizingModel(BaseModel):
+    """Спільна нормалізація email: `  Me@Example.COM ` → `me@example.com`.
+
+    Робиться на рівні застосунку, бо в БД лежить лише UNIQUE-констрейнт — без
+    нормалізації один і той самий ящик зареєструвався б двічі.
+    """
+
+    email: EmailStr = Field(description="Email користувача", examples=["me@example.com"])
+
+    @field_validator("email", mode="after")
+    @classmethod
+    def _normalize_email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class RegisterRequest(_EmailNormalizingModel):
+    """Тіло `POST /auth/register`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"email": "me@example.com", "password": "correct-horse-battery"}]
+        }
+    )
+
+    password: Password
+
+
+class LoginRequest(_EmailNormalizingModel):
+    """Тіло `POST /auth/login`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"email": "me@example.com", "password": "correct-horse-battery"}]
+        }
+    )
+
+    #: Тут довжина не обмежується: обмеження на логіні лише підказало б
+    #: атакуючому формат пароля, а перевіряти все одно argon2.
+    password: str = Field(description="Пароль", examples=["correct-horse-battery"])
+
+
+class TokenPair(BaseModel):
+    """Відповідь логіну й оновлення токена.
+
+    Іменування полів — як в OAuth 2.0 (`access_token`, `token_type`,
+    `expires_in`), щоб згенерований клієнт лягав на стандартні хелпери.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+                    "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+                    "token_type": "bearer",
+                    "expires_in": 900,
+                }
+            ]
+        }
+    )
+
+    access_token: str = Field(description="JWT для заголовка `Authorization: Bearer ...`")
+    refresh_token: str = Field(
+        description="JWT для `POST /auth/refresh`. Одноразовий: після обміну гаситься."
+    )
+    token_type: str = Field(default="bearer", description="Завжди `bearer`", examples=["bearer"])
+    expires_in: int = Field(
+        description="Скільки секунд лишилося жити access-токену", examples=[900]
+    )
+
+
+class RefreshRequest(BaseModel):
+    """Тіло `POST /auth/refresh`."""
+
+    refresh_token: str = Field(
+        description="Refresh-токен, отриманий при логіні або попередньому оновленні",
+        examples=["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+    )
+
+
+class LogoutRequest(BaseModel):
+    """Тіло `POST /auth/logout`."""
+
+    refresh_token: str | None = Field(
+        default=None,
+        description=(
+            "Refresh-токен, який треба погасити. Якщо не переданий, буде відкликаний "
+            "лише поточний access-токен, і refresh лишиться робочим."
+        ),
+        examples=["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+    )

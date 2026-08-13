@@ -16,6 +16,14 @@ x-api-environment: &api-environment
   REDIS_DB: ${REDIS_DB:-0}
   CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
   CELERY_HEARTBEAT_INTERVAL_SECONDS: ${CELERY_HEARTBEAT_INTERVAL_SECONDS:-300}
+  # Дефолту навмисно немає: секрет приходить лише з .env (`make env` його
+  # генерує). Порожній припустимий тільки локально — тоді API згенерує
+  # тимчасовий і напише про це в лог.
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+  ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+  REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-2592000}
+  MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
+  MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
 
 x-api-service: &api-service
   build:

@@ -70,6 +70,17 @@ async def run_async_migrations() -> None:
 
 
 def run_migrations_online() -> None:
+    """Звичайний запуск — або прогін на вже відкритому з'єднанні.
+
+    `config.attributes["connection"]` — штатний спосіб Alembic віддати
+    міграціям чуже з'єднання. Ним користуються тести (`tests/conftest.py`):
+    так вони піднімають схему тією ж міграцією, що й прод, а не окремим
+    `create_all`, який має звичку тихо розходитися з нею.
+    """
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        do_run_migrations(connection)
+        return
     asyncio.run(run_async_migrations())
 
 

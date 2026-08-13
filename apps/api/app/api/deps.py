@@ -1,0 +1,69 @@
+"""Спільні залежності HTTP-шару.
+
+Тут же живе `get_current_user` — єдина точка, де токен перетворюється на
+користувача. Будь-який захищений маршрут просто просить `CurrentUser`, і на
+невалідному, простроченому чи відкликаному токені отримує 401 ще до входу в
+тіло функції.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import Depends, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import get_session
+from app.core.errors import AuthenticationError
+from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
+from app.core.token_store import TokenDenylist, get_token_denylist
+from app.models import User
+from app.services import AuthService, FilterService
+
+#: `auto_error=False` — щоб на відсутній заголовок відповідав наш конверт
+#: помилки, а не голий `{"detail": "Not authenticated"}` від Starlette.
+bearer_scheme = HTTPBearer(
+    scheme_name="bearer",
+    description="JWT з `POST /auth/login` у заголовку `Authorization: Bearer <access_token>`",
+    auto_error=False,
+)
+
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+DenylistDep = Annotated[TokenDenylist, Depends(get_token_denylist)]
+CredentialsDep = Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)]
+
+
+def get_auth_service(session: SessionDep, denylist: DenylistDep) -> AuthService:
+    return AuthService(session, denylist)
+
+
+def get_filter_service(session: SessionDep) -> FilterService:
+    return FilterService(session)
+
+
+AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
+
+
+def _extract_token(credentials: HTTPAuthorizationCredentials | None) -> str:
+    if credentials is None or not credentials.credentials:
+        raise AuthenticationError("Потрібен заголовок Authorization: Bearer <token>")
+    return credentials.credentials
+
+
+async def get_current_user(credentials: CredentialsDep, auth: AuthServiceDep) -> User:
+    """Користувач із access-токена. 401 на будь-якій проблемі з токеном."""
+    return await auth.resolve_access_token(_extract_token(credentials))
+
+
+def get_access_token_payload(credentials: CredentialsDep) -> TokenPayload:
+    """Розібраний access-токен поточного запиту — потрібен logout-у, щоб його погасити."""
+    try:
+        return decode_token(_extract_token(credentials), expected_type=TokenType.ACCESS)
+    except InvalidTokenError as exc:
+        raise AuthenticationError("Токен недійсний або прострочений") from exc
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+AccessTokenPayload = Annotated[TokenPayload, Depends(get_access_token_payload)]

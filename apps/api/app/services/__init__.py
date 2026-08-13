@@ -1,0 +1,14 @@
+"""Бізнес-логіка.
+
+Маршрути в `app/api/routes/` займаються лише HTTP: розбирають тіло, викликають
+сервіс, віддають схему. Усе, що є правилом (кому належить фільтр, скільки їх
+можна, чи придатний пароль), живе тут — щоб те саме правило можна було
+застосувати з Celery-воркера чи CLI, де ніякого запиту немає.
+
+Сервіси не знають про HTTP і кидають доменні винятки з `app.core.errors`.
+"""
+
+from app.services.auth import AuthService
+from app.services.filters import FilterService
+
+__all__ = ["AuthService", "FilterService"]
