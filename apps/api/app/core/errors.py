@@ -159,6 +159,18 @@ class ValidationError(APIError):
     message = "Дані не пройшли валідацію"
 
 
+class ServiceUnavailableError(APIError):
+    """Зовнішня залежність не відповіла, і показати замість неї нічого.
+
+    Саме 503, а не 500: з нашим кодом усе гаразд, просто чужий сервіс мовчить —
+    і повторити запит пізніше має сенс.
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "service_unavailable"
+    message = "Сервіс тимчасово недоступний"
+
+
 # ──────────────────────────── обробники ────────────────────────────
 
 #: Код у конверті для стандартних HTTP-статусів, які застосунок не кидає сам
@@ -288,11 +300,16 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
             "details": None,
         },
     ),
+    # Один статус — два різні коди: `service_unavailable` (зовнішня залежність
+    # мовчить) і `telegram_not_configured` (функції немає в цій конфігурації).
+    # Приклад у схемі один, тому обидва коди названі в описі.
     status.HTTP_503_SERVICE_UNAVAILABLE: (
-        "Функція недоступна в поточній конфігурації",
+        "Зовнішня залежність недоступна (`service_unavailable`) або функція "
+        "не налаштована на сервері (`telegram_not_configured`)",
         {
-            "code": "telegram_not_configured",
-            "message": "Telegram-бот не налаштований на сервері",
+            "code": "service_unavailable",
+            "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть "
+            "ідентифікатор вручну.",
             "details": None,
         },
     ),

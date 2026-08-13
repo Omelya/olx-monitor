@@ -13,14 +13,16 @@ from typing import Annotated
 
 from fastapi import Depends, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.errors import AuthenticationError
+from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.models import User
-from app.services import AuthService, ChannelService, FilterService
+from app.services import AuthService, ChannelService, DictionaryService, FilterService
 from app.services.channels import TelegramUnavailableError
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
 
@@ -34,6 +36,7 @@ bearer_scheme = HTTPBearer(
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 DenylistDep = Annotated[TokenDenylist, Depends(get_token_denylist)]
+RedisDep = Annotated[Redis, Depends(get_redis)]
 CredentialsDep = Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)]
 
 
@@ -47,6 +50,11 @@ def get_filter_service(session: SessionDep) -> FilterService:
 
 def get_channel_service(session: SessionDep) -> ChannelService:
     return ChannelService(session)
+
+
+def get_dictionary_service(redis: RedisDep) -> DictionaryService:
+    """Довідники OLX. БД тут не потрібна: усе живе в кеші, OLX і снімку."""
+    return DictionaryService(redis)
 
 
 async def get_telegram_transport() -> AsyncIterator[TelegramTransport]:
@@ -65,6 +73,7 @@ async def get_telegram_transport() -> AsyncIterator[TelegramTransport]:
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
+DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
 TelegramDep = Annotated[TelegramTransport, Depends(get_telegram_transport)]
 
 

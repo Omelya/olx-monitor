@@ -7,6 +7,8 @@ import { Controller, FormProvider, useForm } from "react-hook-form";
 import { toast } from "sonner";
 
 import { ButtonLink } from "@/components/button-link";
+import { CategoryField } from "@/components/filters/category-field";
+import { LocationFields } from "@/components/filters/location-fields";
 import { FormAlert } from "@/components/form-alert";
 import { SelectField } from "@/components/form/select-field";
 import { TextField } from "@/components/form/text-field";
@@ -53,6 +55,7 @@ const FORM_FIELDS = [
   "category_id",
   "region_id",
   "city_id",
+  "district_id",
   "price_from",
   "price_to",
   "currency",
@@ -72,14 +75,14 @@ function isFormField(value: string): value is FormField {
  * Один компонент на обидва режими: поля однакові, різниця лише в тому, яка
  * дія викликається і куди ведемо після успіху.
  *
- * ⚠️ Категорія, регіон і місто — це поки числові ідентифікатори OLX, а не
- * випадні списки. Розвідка внутрішнього API (`docs/olx-api/README.md`, §1)
- * показала: окремого JSON-ендпоінта з деревом категорій в OLX **немає** (воно
- * вшите в HTML сторінки пошуку), а довідник регіонів хоч і є
- * (`/api/v1/geo-encoder/regions/`), але з браузера недосяжний — його не пускає
- * ні CORS, ні WAF OLX (§2.1). Проксі-ендпоінтів у нашому бекенді теж поки
- * немає. Захардкодити список категорій було б гірше, ніж чесне числове поле:
- * такий список розійшовся б із реальністю мовчки.
+ * Категорія та каскад «область → місто → район» — це селекти з пошуком, які
+ * беруть дані з наших `/api/dictionaries/*` (див. `lib/dictionaries/`). Напряму
+ * з браузера в OLX ходити не можна: заважає і CORS, і WAF
+ * (`docs/olx-api/README.md`, §2.1), тому дані йдуть через бекенд.
+ *
+ * Самі поля живуть у `category-field.tsx` і `location-fields.tsx`: у них є
+ * власний стан (завантаження довідників, залежність міста від області), і в
+ * формі йому робити нічого.
  */
 export function FilterForm({ filter }: { filter?: FilterRead }) {
   const router = useRouter();
@@ -156,29 +159,8 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
               description="Те саме, що ви вписали б у рядок пошуку на OLX."
             />
 
-            <InfoNote>
-              Категорія, регіон і місто задаються числовим ідентифікатором OLX — випадних списків
-              поки немає. Довідника категорій OLX не віддає взагалі, а довідник регіонів (
-              <code>/api/v1/geo-encoder/regions/</code>) із браузера недосяжний. Це тимчасово:
-              з&apos;являться довідники — з&apos;являться і списки з пошуком. Можна лишити поля
-              порожніми і звузити пошук самим запитом.
-            </InfoNote>
-
-            <TextField
-              name="category_id"
-              label="Категорія (ID)"
-              inputMode="numeric"
-              placeholder="85"
-            />
-            <div className="grid gap-5 sm:grid-cols-2">
-              <TextField
-                name="region_id"
-                label="Область (ID)"
-                inputMode="numeric"
-                placeholder="25"
-              />
-              <TextField name="city_id" label="Місто (ID)" inputMode="numeric" placeholder="268" />
-            </div>
+            <CategoryField />
+            <LocationFields />
           </FieldGroup>
         </FieldSet>
 

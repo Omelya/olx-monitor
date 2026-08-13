@@ -6,10 +6,10 @@ import type { FilterFormInput, FilterFormValues } from "@/lib/validation/filter"
  * Міст між формою фільтра і `FilterParams` бекенду.
  *
  * Головне тут — **не загубити чужі параметри**. `PUT /filters/{id}` замінює
- * `params` цілком, а форма показує лише сім полів із десятка можливих
- * (`state`, `owner_type`, `sort_by`, `district_id`, категорійні `filter_enum_*`).
- * Якби форма надсилала тільки свої поля, редагування назви тихо стирало б
- * решту. Тому редаговані ключі накладаються **поверх** наявних параметрів.
+ * `params` цілком, а форма показує лише вісім полів із десятка можливих
+ * (`state`, `owner_type`, `sort_by`, категорійні `filter_enum_*`). Якби форма
+ * надсилала тільки свої поля, редагування назви тихо стирало б решту. Тому
+ * редаговані ключі накладаються **поверх** наявних параметрів.
  */
 
 /** Ключі, які редагує форма. Усе інше переноситься зі старого фільтра як є. */
@@ -18,6 +18,7 @@ const EDITABLE_PARAM_KEYS = [
   "category_id",
   "region_id",
   "city_id",
+  "district_id",
   "price_from",
   "price_to",
   "currency",
@@ -25,7 +26,6 @@ const EDITABLE_PARAM_KEYS = [
 
 /** Людські назви для параметрів, яких у формі немає, — щоб було зрозуміло, що збережеться. */
 const READ_ONLY_PARAM_LABELS: Record<string, string> = {
-  district_id: "район",
   state: "стан товару",
   owner_type: "тип продавця",
   sort_by: "сортування",
@@ -44,6 +44,7 @@ export function paramsToFormFields(
     category_id: asText(params?.category_id),
     region_id: asText(params?.region_id),
     city_id: asText(params?.city_id),
+    district_id: asText(params?.district_id),
     price_from: asText(params?.price_from),
     price_to: asText(params?.price_to),
     currency: (params?.currency ?? "") as "" | Currency,
@@ -66,6 +67,7 @@ export function formFieldsToParams(values: FilterFormValues, base?: FilterParams
   apply("category_id", values.category_id);
   apply("region_id", values.region_id);
   apply("city_id", values.city_id);
+  apply("district_id", values.district_id);
   apply("price_from", values.price_from);
   apply("price_to", values.price_to);
   apply("currency", values.currency);
