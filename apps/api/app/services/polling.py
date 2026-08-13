@@ -1,0 +1,437 @@
+"""Опитування одного фільтра: сходити в OLX, зберегти знайдене, вирішити, що нове.
+
+Тут живе головна відповідь сервісу на питання «що вважати новим». Вона
+складається з чотирьох незалежних рубежів, і кожен закриває свій сценарій
+провалу — прибрати будь-який означає або спам, або мовчання.
+
+**1. Новизна пофільтрова, а не глобальна.** Орієнтир — `filter_matches`, а не
+наявність рядка в `listings`: оголошення вже може бути в базі через чужий
+фільтр і при цьому бути новим для цього. Вставка `INSERT ... ON CONFLICT DO
+NOTHING ... RETURNING` робить прохід ідемпотентним: скільки рядків повернулося,
+стільки й новинок.
+
+**2. Вторинна відсічка за віком.** `sort_by=created_at:desc` сортує насправді за
+часом **підняття**, тож половина «найновішої» видачі — старі оголошення, які
+щойно підняли (`docs/olx-api/README.md`, §6.1). Без відсічки за `created_time`
+користувачу прилітали б підняття трирічної давнини. Оголошення без
+`created_time` сповіщення не спричиняє: вік невідомий — вважаємо, що старе.
+
+**3. Перший прохід нічого не шле.** Щойно створений фільтр знаходить 50 давно
+існуючих оголошень; надіслати їх усі означає, що користувач вимкне бота в
+першу ж хвилину. Перший прохід тихо засіває `filter_matches`.
+
+Що вважати першим проходом — не таке очевидне питання, як здається.
+`last_checked_at IS NULL` замало: мітка оновлюється й після **невдалого**
+опитування (інакше зламаний фільтр крутився б у нескінченному циклі), тож
+фільтр, чий перший похід в OLX упав, наступного разу вже не був би «першим» —
+і розіслав би всю сторінку. Тому умова подвійна: перший прохід — це або
+жодної перевірки, або жодного збігу в `filter_matches`.
+
+Ціна цього рішення: фільтр, який довго не знаходив **нічого**, свій найперший
+збіг теж засіє мовчки. Це свідомий вибір на користь безпечнішої відмови —
+пропустити одне сповіщення краще, ніж надіслати п'ятдесят.
+
+**4. Повторна відправка неможлива структурно.** `UNIQUE (filter_id, listing_id)`
+на `notifications`: конфлікт на цьому індексі означає «вже сповіщали», а не
+помилку.
+
+Окремо — **`last_checked_at` оновлюється завжди**, навіть коли запит упав.
+Інакше фільтр із помилкою одразу знову потрапляв би у вибірку «кому пора» і
+крутився б без пауз. Пом'якшення при постійних невдачах — `FilterBackoff`
+(`app/core/locks.py`), його враховує планувальник.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Any, Protocol
+
+from pydantic import ValidationError
+from sqlalchemy import ColumnClause, func, literal_column, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.models import Filter, FilterMatch, Listing, Notification, User
+from app.olx import MAX_LIMIT, Offer, OlxBlockedError, OlxError, SearchPage, ShouldContinue
+from app.schemas.filter import FilterParams, SortBy
+from app.services.listings import ListingStore, StoredListing
+
+logger = logging.getLogger(__name__)
+
+#: `interval '1 second'` як літерал: множимо його на колонку з інтервалом
+#: фільтра. Через bind-параметр Postgres не зміг би вивести тип.
+_ONE_SECOND: ColumnClause[Any] = literal_column("interval '1 second'")
+
+
+class PollStatus(StrEnum):
+    """Чим закінчилося опитування — рівно те, що варто бачити в логах."""
+
+    #: Пройшли й записали.
+    OK = "ok"
+    #: Фільтр зник, вимкнений або належить деактивованому користувачу.
+    SKIPPED = "skipped"
+    #: Попереднє опитування цього фільтра ще триває — другий раз не йдемо.
+    LOCKED = "locked"
+    #: OLX не відповів як треба; `last_checked_at` усе одно оновлено.
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class PollResult:
+    """Підсумок одного проходу. Їде і в лог, і в result backend Celery."""
+
+    filter_id: int
+    status: PollStatus
+    #: Тихий перший прохід: збіги записані, сповіщення не створювались.
+    seeding: bool = False
+    pages: int = 0
+    offers: int = 0
+    #: Оголошень, яких не було в `listings` взагалі.
+    listings_created: int = 0
+    #: Відомих оголошень, у яких змінився зміст (записано зліпок).
+    listings_changed: int = 0
+    #: Оголошень, нових **для цього фільтра**.
+    matches: int = 0
+    notifications: int = 0
+    #: Інтервал фільтра — база для бекофу при невдачі.
+    interval_seconds: int = 0
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "status": self.status.value}
+
+
+class OlxSearcher(Protocol):
+    """Те, що `FilterPoller` вимагає від клієнта OLX, — і не більше.
+
+    Протокол потрібен рівно заради тестів: підставити сторінки видачі без
+    мережі. Справжній `OlxClient` відповідає йому структурно, реєструвати
+    нічого не треба.
+    """
+
+    def iter_search(
+        self,
+        params: FilterParams,
+        *,
+        should_continue: ShouldContinue,
+        limit: int = ...,
+        offset: int = ...,
+        max_pages: int = ...,
+    ) -> AsyncIterator[SearchPage]: ...
+
+
+async def select_due_filter_ids(session: AsyncSession, *, limit: int) -> list[int]:
+    """Фільтри, яким пора: активні, живого користувача, з простроченим інтервалом.
+
+    `users.is_active` у переліку умов не для краси: деактивований користувач не
+    отримує сповіщень (`docs/schema.md`), тож і ходити в OLX за його фільтрами
+    немає сенсу.
+
+    Порядок — від найдавніше перевірених (`NULL` першими): якщо задач більше,
+    ніж стеля пачки, першими підуть ті, хто чекає найдовше.
+    """
+    due_at = Filter.last_checked_at + _ONE_SECOND * Filter.check_interval_seconds
+    statement = (
+        select(Filter.id)
+        .join(User, User.id == Filter.user_id)
+        .where(
+            Filter.is_active.is_(True),
+            User.is_active.is_(True),
+            or_(Filter.last_checked_at.is_(None), due_at <= func.now()),
+        )
+        .order_by(Filter.last_checked_at.asc().nulls_first(), Filter.id)
+        .limit(limit)
+    )
+    return list(await session.scalars(statement))
+
+
+class FilterPoller:
+    """Один прохід по одному фільтру.
+
+    Захист від паралельного запуску (лок на `filter_id`) і глобальна межа
+    одночасних запитів до OLX живуть у Celery-задачі — тут лише логіка. Так її
+    можна ганяти в тестах проти справжньої БД, не піднімаючи ні Redis, ні
+    брокера.
+    """
+
+    def __init__(self, session: AsyncSession, olx: OlxSearcher) -> None:
+        self._session = session
+        self._olx = olx
+        self._listings = ListingStore(session)
+
+    async def poll(self, filter_id: int) -> PollResult:
+        instance = await self._load(filter_id)
+        if instance is None:
+            logger.info("Фільтр %s вимкнений або не існує — не опитую", filter_id)
+            return PollResult(filter_id=filter_id, status=PollStatus.SKIPPED)
+
+        seeding = await self._is_seeding(instance)
+        try:
+            params = _search_params(instance)
+        except ValidationError as exc:
+            # Параметри лежать у JSONB і могли потрапити туди ще до чинної
+            # схеми. Це не привід валити задачу — це привід не ходити в OLX.
+            return await self._fail(instance, f"невалідні параметри фільтра: {exc}", seeding)
+
+        try:
+            pages, offers = await self._fetch(instance, params, seeding=seeding)
+        except OlxBlockedError as exc:
+            # 403 — окремий випадок: нас ріже WAF, і це стосується не одного
+            # фільтра, а всього воркера.
+            logger.error("Фільтр %s: OLX заблокував запит (403). %s", instance.id, exc)
+            return await self._fail(instance, str(exc), seeding)
+        except OlxError as exc:
+            logger.warning("Фільтр %s: опитування не вдалося. %s", instance.id, exc)
+            return await self._fail(instance, str(exc), seeding)
+
+        try:
+            return await self._store(instance, offers, pages=pages, seeding=seeding)
+        except SQLAlchemyError as exc:
+            # Відповідь OLX неофіційна: одне оголошення з ціною в 10^15 або
+            # несподіваним типом поля не має валити фільтр назавжди. Відкат —
+            # обов'язковий, інакше транзакція лишиться в стані abort і мітку
+            # перевірки не вдасться записати.
+            logger.exception("Фільтр %s: не вдалося зберегти видачу", instance.id)
+            await self._session.rollback()
+            return await self._fail(instance, f"збій запису: {exc}", seeding)
+
+    # ─────────────────────────────── читання ───────────────────────────────
+
+    async def _load(self, filter_id: int) -> Filter | None:
+        """Активний фільтр активного користувача — або нічого."""
+        instance: Filter | None = await self._session.scalar(
+            select(Filter)
+            .join(User, User.id == Filter.user_id)
+            .where(
+                Filter.id == filter_id,
+                Filter.is_active.is_(True),
+                User.is_active.is_(True),
+            )
+        )
+        return instance
+
+    async def _is_seeding(self, instance: Filter) -> bool:
+        """Чи це той самий тихий перший прохід (див. докстрінг модуля)."""
+        if instance.last_checked_at is None:
+            return True
+        return not await self._has_matches(instance.id)
+
+    async def _has_matches(self, filter_id: int) -> bool:
+        """Чи фільтр знайшов бодай щось хоч колись.
+
+        Саме «бодай щось», а не «скільки»: `LIMIT 1` без `count()` зупиняє
+        сканування індексу на першому ж рядку.
+        """
+        return bool(
+            await self._session.scalar(
+                select(FilterMatch.id).where(FilterMatch.filter_id == filter_id).limit(1)
+            )
+        )
+
+    async def _fetch(
+        self, instance: Filter, params: FilterParams, *, seeding: bool
+    ) -> tuple[int, list[Offer]]:
+        """Прочитати видачу; повертає кількість сторінок і органічні оголошення.
+
+        Догортання: поки **найстаріше** оголошення сторінки лишається невідомим
+        цьому фільтру, читаємо наступну — це означає, що між опитуваннями
+        стрічка встигла оновитися глибше, ніж на одну сторінку (§6.4). Стелі
+        дві: кількість сторінок і власне обмеження OLX `offset ≤ 1000`
+        (його тримає сам клієнт).
+
+        На першому проході читається рівно одна сторінка: засіяння все одно
+        нічого не надсилає, а платити за нього трьома запитами до чужого
+        сервера немає за що.
+        """
+        max_pages = 1 if seeding else settings.olx_max_pages_per_poll
+        offers: dict[int, Offer] = {}
+        pages = 0
+
+        async def more(page: SearchPage) -> bool:
+            oldest = page.oldest_offer
+            if oldest is None:
+                return False
+            if await self._is_known(instance.id, oldest.id):
+                return False
+            logger.debug(
+                "Фільтр %s: найстаріше оголошення сторінки (%s) ще невідоме — читаю далі",
+                instance.id,
+                oldest.id,
+            )
+            return True
+
+        async for page in self._olx.iter_search(
+            params, should_continue=more, limit=MAX_LIMIT, offset=0, max_pages=max_pages
+        ):
+            pages += 1
+            # `page.offers` — уже чиста органіка: промо-слоти модель відкидає
+            # за індексами з `metadata.promoted` (§3.4).
+            for offer in page.offers:
+                offers.setdefault(offer.id, offer)
+
+        return pages, list(offers.values())
+
+    async def _is_known(self, filter_id: int, olx_id: int) -> bool:
+        """Чи цей фільтр уже бачив оголошення з таким `olx_id`."""
+        return bool(
+            await self._session.scalar(
+                select(FilterMatch.id)
+                .join(Listing, Listing.id == FilterMatch.listing_id)
+                .where(FilterMatch.filter_id == filter_id, Listing.olx_id == olx_id)
+                .limit(1)
+            )
+        )
+
+    # ─────────────────────────────── запис ───────────────────────────────
+
+    async def _store(
+        self, instance: Filter, offers: Sequence[Offer], *, pages: int, seeding: bool
+    ) -> PollResult:
+        stored = await self._listings.save_many(offers)
+        new_for_filter = await self._match(instance.id, stored)
+
+        notifications = 0
+        if new_for_filter and not seeding:
+            fresh = [
+                item for item in stored if item.listing_id in new_for_filter and _is_fresh(item)
+            ]
+            notifications = await self._notify(instance, fresh)
+
+        _touch(instance, stored)
+        await self._session.commit()
+
+        result = PollResult(
+            filter_id=instance.id,
+            status=PollStatus.OK,
+            seeding=seeding,
+            pages=pages,
+            offers=len(stored),
+            listings_created=sum(item.created for item in stored),
+            listings_changed=sum(item.changed for item in stored),
+            matches=len(new_for_filter),
+            notifications=notifications,
+            interval_seconds=instance.check_interval_seconds,
+        )
+        logger.info(
+            "Фільтр %s «%s»: сторінок=%s, оголошень=%s, нових у базі=%s, зі змінами=%s, "
+            "нових для фільтра=%s, сповіщень=%s%s",
+            result.filter_id,
+            instance.name,
+            result.pages,
+            result.offers,
+            result.listings_created,
+            result.listings_changed,
+            result.matches,
+            result.notifications,
+            " (перший прохід — тихе засіяння)" if seeding else "",
+        )
+        return result
+
+    async def _match(self, filter_id: int, stored: Sequence[StoredListing]) -> set[int]:
+        """Записати збіги; повертає id оголошень, нових **для цього фільтра**."""
+        if not stored:
+            return set()
+        statement = (
+            pg_insert(FilterMatch)
+            .values([{"filter_id": filter_id, "listing_id": item.listing_id} for item in stored])
+            .on_conflict_do_nothing(index_elements=[FilterMatch.filter_id, FilterMatch.listing_id])
+            .returning(FilterMatch.listing_id)
+        )
+        return set(await self._session.scalars(statement))
+
+    async def _notify(self, instance: Filter, items: Sequence[StoredListing]) -> int:
+        """Поставити сповіщення в чергу (`pending`) — по одному на оголошення.
+
+        Доставка — наступна задача; тут ми лише створюємо рядки. `channel_id`
+        свідомо `NULL`: канал вибирає той, хто відправляє, і на момент
+        постановки в чергу він ще може змінитися.
+
+        `ON CONFLICT DO NOTHING` — штатний захист від повторної відправки.
+        `IntegrityError` навколо — другий рубіж: якщо унікальність спрацює
+        інакше (наприклад, лок на фільтр устиг протухнути й два проходи
+        зійшлися), це «вже сповіщали», а не збій. Вставка йде в savepoint, тож
+        відкат не забирає з собою решту проходу.
+        """
+        if not items:
+            return 0
+        statement = (
+            pg_insert(Notification)
+            .values(
+                [
+                    {
+                        "user_id": instance.user_id,
+                        "filter_id": instance.id,
+                        "listing_id": item.listing_id,
+                    }
+                    for item in items
+                ]
+            )
+            .on_conflict_do_nothing(
+                index_elements=[Notification.filter_id, Notification.listing_id]
+            )
+            .returning(Notification.listing_id)
+        )
+        try:
+            async with self._session.begin_nested():
+                inserted = list(await self._session.scalars(statement))
+        except IntegrityError:
+            logger.info(
+                "Фільтр %s: сповіщення про ці оголошення вже створені — другий раз не шлемо",
+                instance.id,
+            )
+            return 0
+        return len(inserted)
+
+    async def _fail(self, instance: Filter, error: str, seeding: bool) -> PollResult:
+        """Зафіксувати невдалу спробу: перевірка була, результату немає."""
+        instance.last_checked_at = datetime.now(UTC)
+        await self._session.commit()
+        return PollResult(
+            filter_id=instance.id,
+            status=PollStatus.FAILED,
+            seeding=seeding,
+            interval_seconds=instance.check_interval_seconds,
+            error=error,
+        )
+
+
+def _search_params(instance: Filter) -> FilterParams:
+    """Параметри фільтра + сортування, потрібне саме для моніторингу.
+
+    `sort_by` користувача тут перебивається навмисно: нас цікавить голова
+    стрічки, а не найдешевше в категорії. На визначення новизни сортування не
+    впливає (воно рахується за станом у нашій БД), але від нього залежить, чи
+    побачимо ми свіже взагалі.
+    """
+    params = FilterParams.model_validate(instance.params)
+    return params.model_copy(update={"sort_by": SortBy.CREATED_AT_DESC})
+
+
+def _is_fresh(item: StoredListing) -> bool:
+    """Чи оголошення достатньо свіже, щоб сповіщати про нього.
+
+    Друга відсічка новизни (§6.4): «нове для фільтра» ще не означає «щойно
+    створене». Без дати створення відповідь — «ні»: вік невідомий, а помилятися
+    краще в бік мовчання.
+    """
+    if item.published_at is None:
+        return False
+    return item.published_at >= datetime.now(UTC) - timedelta(days=settings.listing_max_age_days)
+
+
+def _touch(instance: Filter, stored: Sequence[StoredListing]) -> None:
+    """Оновити мітки фільтра після успішного проходу."""
+    instance.last_checked_at = datetime.now(UTC)
+    newest = max(
+        (item.published_at for item in stored if item.published_at is not None), default=None
+    )
+    if newest is not None and (
+        instance.last_seen_listing_at is None or newest > instance.last_seen_listing_at
+    ):
+        instance.last_seen_listing_at = newest

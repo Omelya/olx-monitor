@@ -200,10 +200,17 @@ class Offer(OlxModel):
 
     #: У живих оголошеннях завжди `"active"`; інших значень розвідка не бачила.
     status: str | None = None
-    #: `true` — компанія, `false` — приватна особа.
+    #: `true` — компанія, `false` — приватна особа. ⚠️ Ознака бізнесу лежить
+    #: саме тут, на верхньому рівні, а не в `user` (§8.5).
     business: bool | None = None
     category_id: int | None = None
     category_type: str | None = None
+
+    #: `user.id` / `user.name` — продавець. Решта об'єкта `user` (вік акаунта,
+    #: `last_seen`) поки не потрібна, тож і не розкладається: у БД під неї
+    #: колонок немає, а `raw` зберігається цілком.
+    seller_id: int | None = None
+    seller_name: str | None = None
 
     location: OfferLocation = OfferLocation()
     #: `map.lat` / `map.lon`. Координати навмисно розмиті продавцем (`map.radius`),
@@ -251,6 +258,7 @@ class Offer(OlxModel):
         category = _as_mapping(payload.get("category"))
         geo = _as_mapping(payload.get("map"))
         partner = _as_mapping(payload.get("partner"))
+        seller = _as_mapping(payload.get("user"))
         params = payload.get("params")
 
         return cls(
@@ -266,6 +274,8 @@ class Offer(OlxModel):
             business=_as_bool(payload.get("business")),
             category_id=_as_int(category.get("id")),
             category_type=_as_str(category.get("type")),
+            seller_id=_as_int(seller.get("id")),
+            seller_name=_as_str(seller.get("name")),
             location=OfferLocation.from_api(_as_mapping(payload.get("location"))),
             latitude=_as_float(geo.get("lat")),
             longitude=_as_float(geo.get("lon")),

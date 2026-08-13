@@ -1,0 +1,698 @@
+"""Опитування фільтрів: що потрапляє в базу і за що приходить сповіщення.
+
+БД справжня (та сама, що в решті тестів), OLX — підставний: у мережу не
+ходимо, але відповіді збираємо у форматі справжніх (`docs/olx-api/samples/`) і
+проганяємо через той самий `SearchPage.from_api`, що й у продакшні. Тобто
+перевіряється весь ланцюг «сира відповідь → розбір → БД», а не його середина.
+
+Головне, що тут доводиться, — чотири рубежі визначення новизни з докстрінга
+`app/services/polling.py`: пофільтрова новизна, відсічка за віком, тихий
+перший прохід і структурний захист від повторної відправки.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+from fakeredis.aioredis import FakeRedis
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.locks import OlxRequestSlot, filter_lock
+from app.models import (
+    DeliveryStatus,
+    Filter,
+    FilterMatch,
+    Listing,
+    ListingPhoto,
+    ListingSnapshot,
+    Notification,
+    User,
+)
+from app.olx import DEFAULT_MAX_PAGES, MAX_LIMIT, OlxBlockedError, OlxError, SearchPage
+from app.olx.client import ShouldContinue
+from app.schemas.filter import FilterParams, SortBy
+from app.services.polling import FilterPoller, PollStatus, select_due_filter_ids
+from app.tasks.polling import _poll
+
+PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/{}-UA/image;s={{width}}x{{height}}"
+
+
+# ────────────────────────────── підставний OLX ──────────────────────────────
+
+
+class FakeOlx:
+    """Клієнт OLX, який віддає наперед задані сторінки й нікуди не ходить.
+
+    Повторює контракт `OlxClient.iter_search`: поважає `max_pages`, `has_next`
+    і предикат догортання — інакше тести перевіряли б не ту механіку, що працює
+    в продакшні.
+    """
+
+    def __init__(self, *pages: dict[str, Any]) -> None:
+        self.pages: list[dict[str, Any]] = list(pages)
+        self.searches: list[FilterParams] = []
+        self.error: OlxError | None = None
+
+    def set_pages(self, *pages: dict[str, Any]) -> None:
+        self.pages = list(pages)
+
+    @property
+    def calls(self) -> int:
+        return len(self.searches)
+
+    async def iter_search(
+        self,
+        params: FilterParams,
+        *,
+        should_continue: ShouldContinue,
+        limit: int = MAX_LIMIT,
+        offset: int = 0,
+        max_pages: int = DEFAULT_MAX_PAGES,
+    ) -> Any:
+        self.searches.append(params)
+        if self.error is not None:
+            raise self.error
+        for number, payload in enumerate(self.pages[:max_pages]):
+            page = SearchPage.from_api(payload, limit=limit, offset=offset + number * limit)
+            yield page
+            if not page.has_next:
+                return
+            decision = should_continue(page)
+            if isinstance(decision, Awaitable):
+                decision = await decision
+            if not decision:
+                return
+
+
+def offer_payload(
+    olx_id: int,
+    *,
+    title: str = "iPhone 15 Pro 256GB",
+    description: str = "Продам <b>терміново</b><br />стан 5 з 5",
+    price: float | None = 25000,
+    currency: str = "UAH",
+    created: datetime | None = None,
+    refreshed: datetime | None = None,
+    photos: Sequence[str] = ("wuq4lcir0kqp2",),
+) -> dict[str, Any]:
+    """Оголошення у форматі `data[]` — структура зі зразків розвідки (§8)."""
+    created = created or datetime.now(UTC) - timedelta(minutes=5)
+    refreshed = refreshed or created
+    params: list[dict[str, Any]] = [
+        {"key": "state", "name": "Стан", "type": "select", "value": {"key": "used"}}
+    ]
+    if price is not None:
+        params.append(
+            {
+                "key": "price",
+                "name": "Ціна",
+                "type": "price",
+                # Ціна лежить усередині `params[]`, а не окремим полем (§8.2).
+                "value": {"value": price, "currency": currency, "negotiable": True},
+            }
+        )
+    return {
+        "id": olx_id,
+        "url": f"https://www.olx.ua/d/uk/obyavlenie/test-ID{olx_id}.html",
+        "title": title,
+        "description": description,
+        "created_time": created.isoformat(),
+        "last_refresh_time": refreshed.isoformat(),
+        "valid_to_time": (created + timedelta(days=30)).isoformat(),
+        "status": "active",
+        "business": False,
+        "category": {"id": 85, "type": "electronics"},
+        "location": {
+            "city": {"id": 268, "name": "Київ"},
+            "district": {"id": 17, "name": "Солом'янський"},
+            "region": {"id": 25, "name": "Київська область"},
+        },
+        "map": {"zoom": 11, "lat": 50.41313, "lon": 30.44339, "radius": 4},
+        "photos": [
+            {"id": index, "link": PHOTO_TEMPLATE.format(name)} for index, name in enumerate(photos)
+        ],
+        "params": params,
+        "user": {"id": 1529422445, "name": "Олександр"},
+        "partner": None,
+    }
+
+
+def search_payload(
+    offers: Sequence[dict[str, Any]],
+    *,
+    promoted: Sequence[int] = (),
+    has_next: bool = False,
+) -> dict[str, Any]:
+    """Відповідь `GET /api/v1/offers/` навколо переданих оголошень."""
+    return {
+        "data": list(offers),
+        "metadata": {
+            "total_elements": 1000,
+            "visible_total_count": 75791,
+            # ⚠️ Це індекси в `data[]`, а не id (§3.4).
+            "promoted": list(promoted),
+        },
+        "links": {"self": {"href": "..."}} | ({"next": {"href": "..."}} if has_next else {}),
+    }
+
+
+# ─────────────────────────────── дані в БД ───────────────────────────────
+
+
+async def make_user(session: AsyncSession, email: str, *, is_active: bool = True) -> User:
+    user = User(email=email, password_hash="argon2id$fake", is_active=is_active)
+    session.add(user)
+    await session.commit()
+    return user
+
+
+async def make_filter(
+    session: AsyncSession,
+    user: User,
+    *,
+    name: str = "iPhone 15",
+    is_active: bool = True,
+    check_interval_seconds: int = 300,
+    last_checked_at: datetime | None = None,
+) -> Filter:
+    instance = Filter(
+        user_id=user.id,
+        name=name,
+        params={"query": "iphone 15", "category_id": 85},
+        check_interval_seconds=check_interval_seconds,
+        is_active=is_active,
+        last_checked_at=last_checked_at,
+    )
+    session.add(instance)
+    await session.commit()
+    return instance
+
+
+async def count(session: AsyncSession, model: Any) -> int:
+    total = await session.scalar(select(func.count()).select_from(model))
+    return int(total or 0)
+
+
+# ────────────────────────── обов'язкові сценарії ──────────────────────────
+
+
+async def test_first_poll_seeds_matches_and_sends_nothing(db_session: AsyncSession) -> None:
+    """Перший прохід нового фільтра: збіги є, сповіщень немає."""
+    user = await make_user(db_session, "seed@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001), offer_payload(1002)]))
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.status is PollStatus.OK
+    assert result.seeding is True
+    assert result.matches == 2
+    assert result.notifications == 0
+    assert await count(db_session, Listing) == 2
+    assert await count(db_session, FilterMatch) == 2
+    assert await count(db_session, Notification) == 0
+    # Разом з оголошенням створюється точка відліку історії та його фото.
+    assert await count(db_session, ListingSnapshot) == 2
+    assert await count(db_session, ListingPhoto) == 2
+    assert instance.last_checked_at is not None
+    assert instance.last_seen_listing_at is not None
+
+
+async def test_second_poll_with_same_data_changes_nothing(db_session: AsyncSession) -> None:
+    """Повтор тих самих даних не створює ні дублів, ні сповіщень."""
+    user = await make_user(db_session, "repeat@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001), offer_payload(1002)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    result = await poller.poll(instance.id)
+
+    assert result.seeding is False
+    assert result.matches == 0
+    assert result.notifications == 0
+    assert await count(db_session, Listing) == 2
+    assert await count(db_session, FilterMatch) == 2
+    assert await count(db_session, ListingSnapshot) == 2
+    assert await count(db_session, Notification) == 0
+
+
+async def test_third_poll_notifies_about_the_single_new_listing(db_session: AsyncSession) -> None:
+    """Одне справді нове оголошення — рівно одне сповіщення."""
+    user = await make_user(db_session, "fresh@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001), offer_payload(1002)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)  # засіяння
+    await poller.poll(instance.id)  # нічого нового
+
+    olx.set_pages(search_payload([offer_payload(1003), offer_payload(1001), offer_payload(1002)]))
+    result = await poller.poll(instance.id)
+
+    assert result.matches == 1
+    assert result.notifications == 1
+    notification = (await db_session.scalars(select(Notification))).one()
+    assert notification.user_id == user.id
+    assert notification.filter_id == instance.id
+    assert notification.delivery_status is DeliveryStatus.PENDING
+    assert notification.sent_at is None
+    listing = (await db_session.scalars(select(Listing).where(Listing.olx_id == 1003))).one()
+    assert notification.listing_id == listing.id
+
+
+async def test_bumped_old_listing_does_not_notify(db_session: AsyncSession) -> None:
+    """Підняте старе оголошення: збіг записуємо, сповіщення — ні (§6.1)."""
+    user = await make_user(db_session, "bumped@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    now = datetime.now(UTC)
+    olx.set_pages(
+        search_payload(
+            [
+                offer_payload(1001),
+                # Свіже підняття, але створене торік — саме той випадок, заради
+                # якого існує вторинна відсічка за `created_time`.
+                offer_payload(2002, created=now - timedelta(days=400), refreshed=now),
+            ]
+        )
+    )
+    result = await poller.poll(instance.id)
+
+    assert result.matches == 1
+    assert result.notifications == 0
+    assert await count(db_session, FilterMatch) == 2
+    assert await count(db_session, Notification) == 0
+
+
+async def test_price_change_writes_snapshot_but_not_notification(db_session: AsyncSession) -> None:
+    """Зміна ціни — це історія, а не новина (сповіщення про зміни — хвиля 3)."""
+    user = await make_user(db_session, "price@example.com")
+    instance = await make_filter(db_session, user)
+    created = datetime.now(UTC) - timedelta(hours=2)
+    olx = FakeOlx(search_payload([offer_payload(1001, price=25000, created=created)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+    await poller.poll(instance.id)
+
+    olx.set_pages(search_payload([offer_payload(1001, price=19999, created=created)]))
+    result = await poller.poll(instance.id)
+
+    assert result.listings_changed == 1
+    assert result.notifications == 0
+    assert await count(db_session, ListingSnapshot) == 2
+    assert await count(db_session, Notification) == 0
+    prices = list(
+        await db_session.scalars(select(ListingSnapshot.price).order_by(ListingSnapshot.id))
+    )
+    assert [int(price or 0) for price in prices] == [25000, 19999]
+    listing = (await db_session.scalars(select(Listing))).one()
+    assert int(listing.price or 0) == 19999
+
+
+async def test_one_listing_two_filters_two_users(db_session: AsyncSession) -> None:
+    """Спільне оголошення — один рядок у `listings` і два сповіщення."""
+    first = await make_user(db_session, "one@example.com")
+    second = await make_user(db_session, "two@example.com")
+    first_filter = await make_filter(db_session, first, name="фільтр 1")
+    second_filter = await make_filter(db_session, second, name="фільтр 2")
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(first_filter.id)
+    await poller.poll(second_filter.id)
+
+    olx.set_pages(search_payload([offer_payload(2002), offer_payload(1001)]))
+    await poller.poll(first_filter.id)
+    await poller.poll(second_filter.id)
+
+    assert await count(db_session, Listing) == 2
+    listing = (await db_session.scalars(select(Listing).where(Listing.olx_id == 2002))).one()
+    notifications = list(await db_session.scalars(select(Notification)))
+    assert len(notifications) == 2
+    assert {item.user_id for item in notifications} == {first.id, second.id}
+    assert {item.listing_id for item in notifications} == {listing.id}
+    assert await count(db_session, FilterMatch) == 4
+
+
+async def test_inactive_filter_is_not_polled_at_all(db_session: AsyncSession) -> None:
+    """Вимкнений фільтр не потрапляє ні у вибірку планувальника, ні в OLX."""
+    user = await make_user(db_session, "off@example.com")
+    instance = await make_filter(db_session, user, is_active=False)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.status is PollStatus.SKIPPED
+    assert olx.calls == 0
+    assert await select_due_filter_ids(db_session, limit=10) == []
+    assert await count(db_session, Listing) == 0
+
+
+# ─────────────────────────── вибірка планувальника ───────────────────────────
+
+
+async def test_never_checked_filters_go_first(db_session: AsyncSession) -> None:
+    user = await make_user(db_session, "due@example.com")
+    stale = await make_filter(
+        db_session, user, name="давній", last_checked_at=datetime.now(UTC) - timedelta(hours=1)
+    )
+    fresh = await make_filter(db_session, user, name="новий")
+
+    assert await select_due_filter_ids(db_session, limit=10) == [fresh.id, stale.id]
+
+
+async def test_recently_checked_filter_is_not_due(db_session: AsyncSession) -> None:
+    user = await make_user(db_session, "wait@example.com")
+    await make_filter(
+        db_session,
+        user,
+        check_interval_seconds=300,
+        last_checked_at=datetime.now(UTC) - timedelta(seconds=60),
+    )
+
+    assert await select_due_filter_ids(db_session, limit=10) == []
+
+
+async def test_interval_is_per_filter(db_session: AsyncSession) -> None:
+    """Фільтр із коротким інтервалом стає «пора» раніше за фільтр із довгим."""
+    user = await make_user(db_session, "interval@example.com")
+    checked_at = datetime.now(UTC) - timedelta(seconds=400)
+    quick = await make_filter(
+        db_session, user, name="кожні 3 хв", check_interval_seconds=180, last_checked_at=checked_at
+    )
+    await make_filter(
+        db_session,
+        user,
+        name="раз на годину",
+        check_interval_seconds=3600,
+        last_checked_at=checked_at,
+    )
+
+    assert await select_due_filter_ids(db_session, limit=10) == [quick.id]
+
+
+async def test_filters_of_inactive_user_are_not_due(db_session: AsyncSession) -> None:
+    """Деактивований користувач не отримує сповіщень — і в OLX за нього не ходимо."""
+    user = await make_user(db_session, "banned@example.com", is_active=False)
+    instance = await make_filter(db_session, user)
+
+    assert await select_due_filter_ids(db_session, limit=10) == []
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    assert (await FilterPoller(db_session, olx).poll(instance.id)).status is PollStatus.SKIPPED
+
+
+# ──────────────────────────── запит і догортання ────────────────────────────
+
+
+async def test_search_is_sorted_by_creation_desc(db_session: AsyncSession) -> None:
+    """Опитування завжди йде з `sort_by=created_at:desc`, хай там що у фільтрі."""
+    user = await make_user(db_session, "sort@example.com")
+    instance = await make_filter(db_session, user)
+    instance.params = {**instance.params, "sort_by": SortBy.PRICE_ASC.value}
+    await db_session.commit()
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+
+    await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert olx.searches[0].sort_by is SortBy.CREATED_AT_DESC
+    assert olx.searches[0].query == "iphone 15"
+
+
+async def test_promoted_slots_are_ignored(db_session: AsyncSession) -> None:
+    """Промо не потрапляють ні в `listings`, ні в збіги (§3.4)."""
+    user = await make_user(db_session, "promo@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(
+        search_payload(
+            [offer_payload(9001), offer_payload(1001), offer_payload(9002)], promoted=[0, 2]
+        )
+    )
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.offers == 1
+    olx_ids = list(await db_session.scalars(select(Listing.olx_id)))
+    assert olx_ids == [1001]
+
+
+async def test_first_poll_reads_only_one_page(db_session: AsyncSession) -> None:
+    """Засіяння не догортає: сповіщень воно однаково не дасть."""
+    user = await make_user(db_session, "onepage@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(
+        search_payload([offer_payload(1001)], has_next=True),
+        search_payload([offer_payload(1002)], has_next=True),
+    )
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.pages == 1
+    assert await count(db_session, Listing) == 1
+
+
+async def test_unknown_oldest_offer_makes_the_poller_read_next_page(
+    db_session: AsyncSession,
+) -> None:
+    """Стрічка встигла оновитися глибше, ніж на сторінку, — дочитуємо (§6.4)."""
+    user = await make_user(db_session, "deep@example.com")
+    instance = await make_filter(db_session, user)
+    known = offer_payload(1001)
+    olx = FakeOlx(search_payload([known]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    olx.set_pages(
+        # Обидва оголошення першої сторінки невідомі → читаємо другу.
+        search_payload([offer_payload(2001), offer_payload(2002)], has_next=True),
+        # Тут найстаріше вже відоме — далі не йдемо, хоча `has_next` є.
+        search_payload([offer_payload(2003), known], has_next=True),
+        search_payload([offer_payload(2004)], has_next=True),
+    )
+    result = await poller.poll(instance.id)
+
+    assert result.pages == 2
+    assert result.matches == 3
+    assert await count(db_session, Listing) == 4
+
+
+async def test_pagination_stops_when_oldest_offer_is_known(db_session: AsyncSession) -> None:
+    user = await make_user(db_session, "shallow@example.com")
+    instance = await make_filter(db_session, user)
+    known = offer_payload(1001)
+    olx = FakeOlx(search_payload([known]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    olx.set_pages(
+        search_payload([offer_payload(2001), known], has_next=True),
+        search_payload([offer_payload(2002)], has_next=True),
+    )
+    result = await poller.poll(instance.id)
+
+    assert result.pages == 1
+
+
+# ────────────────────────────── збереження ──────────────────────────────
+
+
+async def test_listing_fields_are_taken_apart(db_session: AsyncSession) -> None:
+    """Ціна з `params[]`, опис без HTML, локація, продавець і сире тіло."""
+    user = await make_user(db_session, "fields@example.com")
+    instance = await make_filter(db_session, user)
+    created = datetime.now(UTC) - timedelta(minutes=30)
+    olx = FakeOlx(
+        search_payload(
+            [offer_payload(1001, price=4500, created=created, refreshed=datetime.now(UTC))]
+        )
+    )
+
+    await FilterPoller(db_session, olx).poll(instance.id)
+
+    listing = (await db_session.scalars(select(Listing))).one()
+    assert listing.olx_id == 1001
+    assert listing.title == "iPhone 15 Pro 256GB"
+    assert listing.description == "Продам терміново\nстан 5 з 5"
+    assert int(listing.price or 0) == 4500
+    assert listing.currency == "UAH"
+    assert listing.city_id == 268 and listing.city_name == "Київ"
+    assert listing.region_id == 25
+    assert listing.seller_id == 1529422445
+    assert listing.seller_is_business is False
+    assert listing.published_at is not None and listing.refreshed_at is not None
+    assert listing.published_at != listing.refreshed_at
+    # Сире тіло — страховка на випадок, що ми чогось не розклали.
+    assert listing.raw["id"] == 1001
+    assert listing.description_normalized is not None
+    photo = (await db_session.scalars(select(ListingPhoto))).one()
+    # Зберігається шаблон із плейсхолдерами, а не готовий URL.
+    assert "{width}" in photo.url
+    assert photo.phash is None
+
+
+async def test_photos_are_rewritten_when_the_set_changes(db_session: AsyncSession) -> None:
+    user = await make_user(db_session, "photos@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001, photos=("one",))]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    olx.set_pages(search_payload([offer_payload(1001, photos=("one", "two"))]))
+    await poller.poll(instance.id)
+
+    urls = list(await db_session.scalars(select(ListingPhoto.url).order_by(ListingPhoto.position)))
+    assert len(urls) == 2
+    assert "two" in urls[1]
+
+
+async def test_title_change_is_recorded_in_history(db_session: AsyncSession) -> None:
+    user = await make_user(db_session, "title@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001, title="iPhone 15")]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    olx.set_pages(search_payload([offer_payload(1001, title="iPhone 15 ТЕРМІНОВО")]))
+    await poller.poll(instance.id)
+
+    titles = list(
+        await db_session.scalars(select(ListingSnapshot.title).order_by(ListingSnapshot.id))
+    )
+    assert titles == ["iPhone 15", "iPhone 15 ТЕРМІНОВО"]
+
+
+# ─────────────────────────────── збої ───────────────────────────────
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+async def test_failed_poll_still_updates_last_checked_at(
+    db_session: AsyncSession, blocked: bool
+) -> None:
+    """Інакше зламаний фільтр опитувався б у нескінченному циклі."""
+    user = await make_user(db_session, f"broken-{blocked}@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    response = httpx.Response(403 if blocked else 500, text="denied")
+    olx.error = OlxBlockedError(response) if blocked else OlxError("мережа впала")
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.status is PollStatus.FAILED
+    assert result.error
+    assert instance.last_checked_at is not None
+    assert await count(db_session, Listing) == 0
+    # Мітка оновлена → фільтр вийшов із вибірки «кому пора» до кінця інтервалу.
+    assert await select_due_filter_ids(db_session, limit=10) == []
+
+
+async def test_failed_first_poll_does_not_turn_the_next_one_into_a_broadcast(
+    db_session: AsyncSession,
+) -> None:
+    """Перший похід упав → наступний усе одно засіває тихо, а не шле 50 листів."""
+    user = await make_user(db_session, "recover@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001), offer_payload(1002)]))
+    olx.error = OlxError("таймаут")
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    olx.error = None
+    result = await poller.poll(instance.id)
+
+    assert result.seeding is True
+    assert result.matches == 2
+    assert result.notifications == 0
+    assert await count(db_session, Notification) == 0
+
+
+async def test_broken_params_do_not_reach_olx(db_session: AsyncSession) -> None:
+    """Параметри з JSONB могли застаріти — це не привід валити задачу."""
+    user = await make_user(db_session, "params@example.com")
+    instance = await make_filter(db_session, user)
+    instance.params = {"нісенітниця": True}
+    await db_session.commit()
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.status is PollStatus.FAILED
+    assert olx.calls == 0
+    assert instance.last_checked_at is not None
+
+
+async def test_unwritable_offer_does_not_break_the_filter_forever(
+    db_session: AsyncSession,
+) -> None:
+    """Ціна, що не влазить у `numeric(14,2)`, — це невдалий прохід, а не цикл."""
+    user = await make_user(db_session, "overflow@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001, price=10**15)]))
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.status is PollStatus.FAILED
+    assert instance.last_checked_at is not None
+    assert await count(db_session, Listing) == 0
+    assert await select_due_filter_ids(db_session, limit=10) == []
+
+
+async def test_missing_creation_date_never_notifies(db_session: AsyncSession) -> None:
+    """Вік невідомий — помиляємося в бік мовчання."""
+    user = await make_user(db_session, "nodate@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    undated = offer_payload(2002)
+    undated.pop("created_time")
+    olx.set_pages(search_payload([undated]))
+    result = await poller.poll(instance.id)
+
+    assert result.matches == 1
+    assert result.notifications == 0
+
+
+# ────────────────────────── координація в задачі ──────────────────────────
+# Сама Celery-задача синхронна й крутить власний event loop, тож перевіряємо
+# те, що вона робить до й після виклику сервісу, — `_poll`. Ні брокер, ні
+# справжній Redis для цього не потрібні.
+
+
+async def test_locked_filter_is_not_polled_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Попереднє опитування ще йде — друге тихо виходить, а не дублює запити."""
+    redis = FakeRedis(decode_responses=True)
+    monkeypatch.setattr("app.tasks.polling.redis_client", redis)
+    held = filter_lock(redis, 42, ttl_seconds=60)
+    await held.acquire()
+
+    result = await _poll(42)
+
+    assert result is not None
+    assert result.status is PollStatus.LOCKED
+    await redis.aclose()
+
+
+async def test_poll_waits_for_a_free_olx_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Слотів немає — задача не йде в OLX, а повертається в чергу (`None`)."""
+    redis = FakeRedis(decode_responses=True)
+    monkeypatch.setattr("app.tasks.polling.redis_client", redis)
+    busy = [
+        OlxRequestSlot(redis, slots=settings.olx_max_concurrent_requests, ttl_seconds=60)
+        for _ in range(settings.olx_max_concurrent_requests)
+    ]
+    for slot in busy:
+        assert await slot.acquire() is True
+
+    assert await _poll(42) is None
+    # Лок фільтра при цьому не лишається захопленим — інакше наступна спроба
+    # впиралася б уже в нього.
+    assert await filter_lock(redis, 42, ttl_seconds=60).acquire() is True
+    await redis.aclose()

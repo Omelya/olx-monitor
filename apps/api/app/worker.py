@@ -13,16 +13,19 @@ from __future__ import annotations
 from typing import Any
 
 from celery import Celery
-from celery.signals import setup_logging
+from celery.signals import setup_logging, worker_process_shutdown
 
 from app.core.config import settings
+from app.core.db import dispose_engine
 from app.core.logging import configure_logging
+from app.core.loop import close_loop, run_async
+from app.core.redis import close_redis
 
 celery_app = Celery(
     "olx_monitor",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.tasks.heartbeat"],
+    include=["app.tasks.heartbeat", "app.tasks.polling"],
 )
 
 celery_app.conf.update(
@@ -38,10 +41,24 @@ celery_app.conf.update(
     result_expires=3600,
     # Redis може підніматися трохи повільніше за воркер — не падаємо на старті.
     broker_connection_retry_on_startup=True,
+    # Страховка від зависання: опитування фільтра — це в найгіршому випадку
+    # кілька сторінок із ретраями, тобто хвилини, а не десять хвилин. Задача,
+    # яка перевищила межу, вбивається разом із процесом (його замінить новий),
+    # а лок і слот у Redis звільняються за власним TTL.
+    task_time_limit=600,
     beat_schedule={
         "heartbeat-every-5-minutes": {
             "task": "app.tasks.heartbeat.heartbeat",
             "schedule": float(settings.celery_heartbeat_interval_seconds),
+        },
+        # Планувальник опитування. Часто й дешево: сам він лише вибирає з БД
+        # фільтри, яким пора, і ставить по задачі на кожен.
+        "schedule-due-filters": {
+            "task": "app.tasks.polling.schedule_due_filters",
+            "schedule": float(settings.filter_scheduler_interval_seconds),
+            # Черга могла накопичити пропущені тіки, поки beat лежав; виконувати
+            # їх усі підряд немає сенсу — потрібен лише найсвіжіший.
+            "options": {"expires": settings.filter_scheduler_interval_seconds},
         },
     },
 )
@@ -51,3 +68,18 @@ celery_app.conf.update(
 def _configure_celery_logging(**_kwargs: Any) -> None:
     """Єдиний формат логів для API, worker і beat."""
     configure_logging()
+
+
+@worker_process_shutdown.connect
+def _close_async_resources(**_kwargs: Any) -> None:
+    """Закрити пули БД і Redis разом із циклом, у якому вони створені.
+
+    Задачі виконуються в довгоживучому event loop процесу (`app/core/loop.py`),
+    тож і закривати з'єднання треба в ньому ж — інакше asyncpg лишить по собі
+    попередження про незакриті транспорти.
+    """
+    try:
+        run_async(dispose_engine())
+        run_async(close_redis())
+    finally:
+        close_loop()
