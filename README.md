@@ -24,10 +24,12 @@ apps/
       worker.py   # інстанс Celery (entrypoint для worker і beat)
       api/routes/ # ендпоінти (поки лише /health)
       core/       # config, db, redis, logging
-      models/     # SQLAlchemy-моделі (поки лише Base)
+      models/     # SQLAlchemy-моделі (див. docs/schema.md)
       tasks/      # Celery-задачі (поки лише heartbeat)
-    alembic/      # міграції (versions/ порожній — першу створює наступна задача)
+    alembic/      # міграції
   web/            # Next.js 15
+docs/
+  schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
 docker/           # Dockerfile.api, Dockerfile.web
 docker-compose.yml           # базовий стек (prod-подібний)
 docker-compose.override.yml  # dev: hot reload + проброс портів postgres/redis
@@ -114,8 +116,8 @@ make logs-worker   # "heartbeat: ланцюг beat→worker живий (...)"
 
 ## Міграції
 
-Alembic налаштований на async engine, але **міграцій ще немає** — каталог
-`apps/api/alembic/versions/` порожній навмисно, першу створює наступна задача.
+Alembic налаштований на async engine. Уся схема створюється однією початковою
+міграцією; опис сутностей і зв'язків — у [`docs/schema.md`](docs/schema.md).
 
 ```bash
 make migration m="add users table"   # alembic revision --autogenerate

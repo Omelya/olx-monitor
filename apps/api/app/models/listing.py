@@ -1,0 +1,143 @@
+"""Оголошення OLX — глобально дедупльована сутність."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import BigInteger, Boolean, Double, ForeignKey, Index, Integer, String, text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base
+from app.models.enums import LISTING_STATUS_ENUM, ListingStatus, pg_enum
+from app.models.mixins import IdMixin
+
+if TYPE_CHECKING:
+    from app.models.filter_match import FilterMatch
+    from app.models.listing_photo import ListingPhoto
+    from app.models.listing_snapshot import ListingSnapshot
+    from app.models.notification import Notification
+
+
+class Listing(IdMixin, Base):
+    """Оголошення, яке ми хоч раз побачили у видачі OLX.
+
+    Зберігається **один раз на весь сервіс**, а не по копії на користувача:
+    те саме оголошення зазвичай підходить під фільтри різних людей. Зв'язок
+    «кого чим знайшли» живе в `filter_matches`.
+
+    Через це видалення користувача оголошення не чіпає — жоден FK з `listings`
+    на `users` не веде.
+    """
+
+    __tablename__ = "listings"
+    __table_args__ = (
+        # Нечітке порівняння описів для майбутньої дедуплікації:
+        # `WHERE description_normalized % $1` / `similarity(...) > 0.8`.
+        Index(
+            "ix_listings_description_normalized_trgm",
+            "description_normalized",
+            postgresql_using="gin",
+            postgresql_ops={"description_normalized": "gin_trgm_ops"},
+        ),
+        # Прибиральник: «активні оголошення, яких давно не було у видачі».
+        Index("ix_listings_status_last_seen_at", "status", "last_seen_at"),
+        # Обхід дублікатів у зворотний бік: усі клони одного оригіналу.
+        Index(
+            "ix_listings_duplicate_of_id",
+            "duplicate_of_id",
+            postgresql_where="duplicate_of_id IS NOT NULL",
+        ),
+    )
+
+    # ── Ідентифікація ────────────────────────────────────────────────────
+    #: `data.id` з OLX API. BIGINT: id уже близькі до 10^9 і ростуть, а
+    #: id фотографій (та сама шкала лічильників) вже перевищили int32.
+    olx_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
+    url: Mapped[str] = mapped_column(nullable=False)
+
+    # ── Вміст ────────────────────────────────────────────────────────────
+    title: Mapped[str] = mapped_column(nullable=False)
+    description: Mapped[str | None]
+    #: OLX віддає ціну всередині `params[key=price]`, тому розкладаємо самі.
+    price: Mapped[Decimal | None]
+    #: ISO-4217: UAH, USD, EUR.
+    currency: Mapped[str | None] = mapped_column(String(3))
+    #: `created_time` з API — коли оголошення створили.
+    published_at: Mapped[datetime | None]
+    #: `last_refresh_time` — коли його востаннє «підняли». Не те саме, що
+    #: `published_at`, і саме за ним OLX сортує видачу (див. docs/olx-api).
+    refreshed_at: Mapped[datetime | None]
+
+    category_id: Mapped[int | None] = mapped_column(Integer)
+    #: `category.type` з API: "electronics", "real_estate" тощо.
+    category_type: Mapped[str | None] = mapped_column(String(64))
+
+    # ── Локація ──────────────────────────────────────────────────────────
+    region_id: Mapped[int | None] = mapped_column(Integer)
+    region_name: Mapped[str | None] = mapped_column(String(120))
+    city_id: Mapped[int | None] = mapped_column(Integer)
+    city_name: Mapped[str | None] = mapped_column(String(120))
+    district_id: Mapped[int | None] = mapped_column(Integer)
+    district_name: Mapped[str | None] = mapped_column(String(120))
+    #: Координати з `map.lat` / `map.lon`. OLX округлює їх до району, тож це
+    #: орієнтир, а не точна адреса. Double, а не Numeric: рахунок наближений.
+    latitude: Mapped[float | None] = mapped_column(Double)
+    longitude: Mapped[float | None] = mapped_column(Double)
+
+    # ── Продавець ────────────────────────────────────────────────────────
+    seller_id: Mapped[int | None] = mapped_column(BigInteger)
+    seller_name: Mapped[str | None] = mapped_column(String(200))
+    #: `business` з API: приватна особа чи компанія.
+    seller_is_business: Mapped[bool | None] = mapped_column(Boolean)
+
+    # ── Сире тіло відповіді ──────────────────────────────────────────────
+    #: Повна відповідь OLX як є. Страховка: коли ми зрозуміємо, що забули
+    #: розкласти якесь поле, його можна дістати з історії без перезбору.
+    raw: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+
+    # ── Трекінг стану ────────────────────────────────────────────────────
+    first_seen_at: Mapped[datetime] = mapped_column(server_default=text("now()"), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(server_default=text("now()"), nullable=False)
+    status: Mapped[ListingStatus] = mapped_column(
+        pg_enum(ListingStatus, LISTING_STATUS_ENUM),
+        server_default=ListingStatus.ACTIVE.value,
+        nullable=False,
+    )
+    removed_at: Mapped[datetime | None]
+
+    # ── Заділ під дедуплікацію (у MVP лише існує) ────────────────────────
+    #: Опис без HTML, розділових знаків, зайвих пробілів і в нижньому
+    #: регістрі — саме за ним працює trigram-порівняння.
+    description_normalized: Mapped[str | None]
+    #: Так само нормалізована адреса (регіон + місто + район одним рядком).
+    address_normalized: Mapped[str | None]
+    #: Заповнюється, коли оголошення визнано перепостом іншого. `SET NULL`
+    #: при видаленні оригіналу: клон має лишитися, просто перестане бути клоном.
+    duplicate_of_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("listings.id", ondelete="SET NULL")
+    )
+
+    duplicate_of: Mapped[Listing | None] = relationship(
+        remote_side="Listing.id", back_populates="duplicates"
+    )
+    duplicates: Mapped[list[Listing]] = relationship(back_populates="duplicate_of")
+    photos: Mapped[list[ListingPhoto]] = relationship(
+        back_populates="listing",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ListingPhoto.position",
+    )
+    snapshots: Mapped[list[ListingSnapshot]] = relationship(
+        back_populates="listing", cascade="all, delete-orphan", passive_deletes=True
+    )
+    matches: Mapped[list[FilterMatch]] = relationship(
+        back_populates="listing", cascade="all, delete-orphan", passive_deletes=True
+    )
+    notifications: Mapped[list[Notification]] = relationship(
+        back_populates="listing", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    def __repr__(self) -> str:
+        return f"<Listing id={self.id} olx_id={self.olx_id} status={self.status}>"
