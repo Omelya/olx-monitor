@@ -1,9 +1,9 @@
-import { RadarIcon } from "lucide-react";
+import { BellIcon, RadarIcon } from "lucide-react";
 import Link from "next/link";
 
 import { LogoutButton } from "@/components/logout-button";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { FILTERS_ROUTE } from "@/lib/routes";
+import { CHANNELS_ROUTE, FILTERS_ROUTE } from "@/lib/routes";
 
 /** Шапка застосунку: логотип-посилання на список фільтрів, тема, вихід. */
 export function SiteHeader({ email }: { email?: string }) {
@@ -22,6 +22,14 @@ export function SiteHeader({ email }: { email?: string }) {
             {email}
           </span>
         ) : null}
+        <Link
+          href={CHANNELS_ROUTE}
+          aria-label="Сповіщення"
+          title="Сповіщення"
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex size-8 items-center justify-center rounded-lg focus-visible:ring-3 focus-visible:outline-none"
+        >
+          <BellIcon aria-hidden className="size-4" />
+        </Link>
         <ThemeToggle />
         <LogoutButton />
       </div>

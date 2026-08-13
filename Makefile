@@ -7,7 +7,7 @@ API          := $(COMPOSE) exec api
 API_RUN      := $(COMPOSE) run --rm --no-deps api
 WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 
-.PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat ps \
+.PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
         health migrate migration downgrade shell psql redis-cli \
         test test-verbose test-live generate-api lint lint-api lint-web format typecheck check clean
 
@@ -54,6 +54,9 @@ logs-worker: ## Логи Celery worker
 
 logs-beat: ## Логи Celery beat
 	$(COMPOSE) logs -f beat
+
+logs-bot: ## Логи Telegram-бота
+	$(COMPOSE) logs -f bot
 
 health: ## Перевірити GET /health
 	@curl -sS -w "\nHTTP %{http_code}\n" http://localhost:$${API_PORT:-8000}/health

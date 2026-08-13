@@ -23,6 +23,13 @@ x-api-environment: &api-environment
   OLX_MAX_PAGES_PER_POLL: ${OLX_MAX_PAGES_PER_POLL:-3}
   OLX_MAX_CONCURRENT_REQUESTS: ${OLX_MAX_CONCURRENT_REQUESTS:-2}
   LISTING_MAX_AGE_DAYS: ${LISTING_MAX_AGE_DAYS:-3}
+  # Telegram. Порожній токен — штатний стан: бот не стартує, доставка мовчки
+  # пропускає цикл, решта стека працює як завжди. @username потрібен лише для
+  # deep link — якщо його не задати, застосунок спитає Telegram сам.
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+  NOTIFICATION_DELIVERY_INTERVAL_SECONDS: ${NOTIFICATION_DELIVERY_INTERVAL_SECONDS:-15}
+  TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN: ${TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN:-10}
   # Дефолту навмисно немає: секрет приходить лише з .env (`make env` його
   # генерує). Порожній припустимий тільки локально — тоді API згенерує
   # тимчасовий і напише про це в лог.
@@ -127,6 +134,17 @@ services:
       - --loglevel=info
       - --schedule=/tmp/celerybeat-schedule
       - --pidfile=
+
+  # ────────────────────────────────── bot ────────────────────────────────
+  # Той самий образ, що api/worker/beat, — інший entrypoint. Long polling,
+  # без вебхука: публічного домену для нього ще немає.
+  bot:
+    <<: *api-service
+    command: ["python", "-m", "app.bot"]
+    # НЕ `unless-stopped`: без токена бот свідомо виходить з кодом 0, і
+    # перезапускати його щосекунди немає сенсу — це стан конфігурації, а не
+    # збій. Справжнє падіння (код ≠ 0) контейнер усе одно підніме.
+    restart: on-failure
 
   # ───────────────────────────────── web ─────────────────────────────────
   web:

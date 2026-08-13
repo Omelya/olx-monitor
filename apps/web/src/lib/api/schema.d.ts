@@ -220,6 +220,96 @@ export interface paths {
     patch: operations["set_filter_active"];
     trace?: never;
   };
+  "/channels": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Список своїх каналів сповіщень
+     * @description Тільки канали власника токена. У MVP реально працює лише `telegram`; `email` і `webpush` існують у схемі, але не створюються.
+     */
+    get: operations["list_channels"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/telegram/link-token": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Отримати посилання прив'язки Telegram
+     * @description Видає одноразовий код і `deep_link` виду `https://t.me/<bot>?start=<token>`. Користувач відкриває посилання, бот отримує `/start <token>` — і канал готовий.
+     *
+     *     Код живе **15 хвилин** і гасне після першого використання. Попередній невикористаний код перестає діяти: живий код у користувача завжди один.
+     *
+     *     `deep_link` буває `null` — якщо сервер не знає @username бота (немає `TELEGRAM_BOT_USERNAME` і Telegram недосяжний). Тоді покажіть користувачу код і попросіть надіслати боту `/start <token>`.
+     */
+    post: operations["create_telegram_link_token"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/{channel_id}/test": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Надіслати тестове повідомлення
+     * @description Найшвидший спосіб перевірити, що зв'язка «бот → чат» жива.
+     *
+     *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота.
+     *
+     *     Канал іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     */
+    post: operations["send_channel_test"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/{channel_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Від'єднати канал
+     * @description Канал зникає, і сповіщення сюди більше не йдуть. Історія доставок лишається (`notifications.channel_id` стає `null`), тому вже надіслані оголошення не приїдуть удруге після повторної прив'язки.
+     *
+     *     Канал іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     */
+    delete: operations["disconnect_channel"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -244,6 +334,34 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /**
+     * ChannelTestResult
+     * @description Відповідь `POST /channels/{channel_id}/test`.
+     * @example {
+     *       "delivered": true,
+     *       "message": "Тестове повідомлення надіслано"
+     *     }
+     */
+    ChannelTestResult: {
+      /**
+       * Delivered
+       * @description Чи прийняв Telegram повідомлення
+       * @example true
+       */
+      delivered: boolean;
+      /**
+       * Message
+       * @description Що показати користувачу
+       * @example Тестове повідомлення надіслано
+       */
+      message: string;
+    };
+    /**
+     * ChannelType
+     * @description Транспорт доставки сповіщень.
+     * @enum {string}
+     */
+    ChannelType: "telegram" | "email" | "webpush";
     /**
      * ComponentHealth
      * @description Стан однієї зовнішньої залежності.
@@ -629,6 +747,67 @@ export interface components {
       refresh_token?: string | null;
     };
     /**
+     * NotificationChannelRead
+     * @description Канал так, як його бачить власник.
+     *
+     *     `chat_id` і `@username` лежать не в колонках, а в `config` (JSONB) та в
+     *     `telegram_accounts` (`docs/schema.md`), тому схема збирається явно — у
+     *     маршруті (`app/api/routes/channels.py`), а не `from_attributes`. Схеми в
+     *     цьому пакеті навмисно не знають про сервіси: інакше `app.schemas` і
+     *     `app.services` імпортували б одне одного по колу.
+     * @example {
+     *       "created_at": "2026-08-13T18:30:00Z",
+     *       "id": 3,
+     *       "is_active": true,
+     *       "linked_at": "2026-08-13T18:30:00Z",
+     *       "telegram_chat_id": 123456789,
+     *       "telegram_username": "vlad",
+     *       "type": "telegram"
+     *     }
+     */
+    NotificationChannelRead: {
+      /**
+       * Id
+       * @description Ідентифікатор каналу
+       * @example 3
+       */
+      id: number;
+      /**
+       * @description Транспорт доставки
+       * @example telegram
+       */
+      type: components["schemas"]["ChannelType"];
+      /**
+       * Is Active
+       * @description Чи доставляти сюди. Вимикається автоматично, якщо користувач заблокував бота.
+       * @example true
+       */
+      is_active: boolean;
+      /**
+       * Telegram Chat Id
+       * @description Чат, у який шле бот
+       * @example 123456789
+       */
+      telegram_chat_id?: number | null;
+      /**
+       * Telegram Username
+       * @description @username без «@». Може змінитися будь-коли — ідентифікатором не є.
+       * @example vlad
+       */
+      telegram_username?: string | null;
+      /**
+       * Linked At
+       * @description Коли прив'язали Telegram (UTC)
+       */
+      linked_at?: string | null;
+      /**
+       * Created At
+       * Format: date-time
+       * @description Коли канал створено (UTC)
+       */
+      created_at: string;
+    };
+    /**
      * OwnerType
      * @description `owner_type` — хто подав оголошення.
      * @enum {string}
@@ -678,6 +857,42 @@ export interface components {
      * @enum {string}
      */
     SortBy: "created_at:desc" | "filter_float_price:asc" | "filter_float_price:desc";
+    /**
+     * TelegramLinkRead
+     * @description Відповідь `POST /channels/telegram/link-token`.
+     * @example {
+     *       "bot_username": "olx_monitor_bot",
+     *       "deep_link": "https://t.me/olx_monitor_bot?start=8Xk2mQ9vRt4LpZ7nBc1WfY3s",
+     *       "expires_at": "2026-08-13T18:45:00Z",
+     *       "token": "8Xk2mQ9vRt4LpZ7nBc1WfY3s"
+     *     }
+     */
+    TelegramLinkRead: {
+      /**
+       * Token
+       * @description Одноразовий код прив'язки. Гасне після використання.
+       * @example 8Xk2mQ9vRt4LpZ7nBc1WfY3s
+       */
+      token: string;
+      /**
+       * Expires At
+       * Format: date-time
+       * @description Коли код перестане діяти (UTC)
+       */
+      expires_at: string;
+      /**
+       * Bot Username
+       * @description @username бота без «@». `null` — сервер не знає його: не заданий `TELEGRAM_BOT_USERNAME` і не вдалося спитати Telegram.
+       * @example olx_monitor_bot
+       */
+      bot_username?: string | null;
+      /**
+       * Deep Link
+       * @description Посилання, яке завершує прив'язку одним натисканням. `null` — @username бота невідомий; тоді покажіть користувачу інструкцію надіслати боту `/start <token>` вручну.
+       * @example https://t.me/olx_monitor_bot?start=8Xk2mQ9vRt4LpZ7nBc1WfY3s
+       */
+      deep_link?: string | null;
+    };
     /**
      * TokenPair
      * @description Відповідь логіну й оновлення токена.
@@ -1527,6 +1742,289 @@ export interface operations {
            *       "error": {
            *         "code": "active_filter_limit_reached",
            *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_channels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationChannelRead"][];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  create_telegram_link_token: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TelegramLinkRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  send_channel_test: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор каналу */
+        channel_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ChannelTestResult"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішній сервіс не виконав запит */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "telegram_send_failed",
+           *         "message": "Не вдалося надіслати повідомлення в Telegram"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Функція недоступна в поточній конфігурації */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "telegram_not_configured",
+           *         "message": "Telegram-бот не налаштований на сервері"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  disconnect_channel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор каналу */
+        channel_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
            *       }
            *     }
            */

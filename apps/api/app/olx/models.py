@@ -280,7 +280,7 @@ class Offer(OlxModel):
             latitude=_as_float(geo.get("lat")),
             longitude=_as_float(geo.get("lon")),
             photos=_parse_photos(payload.get("photos")),
-            price=_parse_price(params),
+            price=parse_price(params),
             state=_parse_state(params),
             partner_code=_as_str(partner.get("code")),
             raw=dict(payload),
@@ -437,7 +437,13 @@ def _find_param(params: Any, key: str) -> Mapping[str, Any] | None:
     return None
 
 
-def _parse_price(params: Any) -> OfferPrice | None:
+def parse_price(params: Any) -> OfferPrice | None:
+    """Ціна з `params[]` оголошення.
+
+    Публічна навмисно: та сама структура лежить у `listings.raw`, і сповіщення
+    дістає з неї позначку «договірна» — знання про діалект OLX має жити в
+    одному модулі, а не дублюватися в форматувальнику повідомлень.
+    """
     param = _find_param(params, PRICE_PARAM_KEY)
     if param is None:
         return None

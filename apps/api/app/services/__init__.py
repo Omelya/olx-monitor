@@ -9,6 +9,7 @@
 """
 
 from app.services.auth import AuthService
+from app.services.channels import ChannelService
 from app.services.filters import FilterService
 
-__all__ = ["AuthService", "FilterService"]
+__all__ = ["AuthService", "ChannelService", "FilterService"]
