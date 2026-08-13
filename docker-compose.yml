@@ -1,0 +1,138 @@
+name: ${COMPOSE_PROJECT_NAME:-olx-monitor}
+
+# ─────────────────────────── спільні фрагменти ───────────────────────────
+# api, worker і beat — це один образ і один набір env; різниця лише в команді.
+
+x-api-environment: &api-environment
+  ENVIRONMENT: ${ENVIRONMENT:-local}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  POSTGRES_USER: ${POSTGRES_USER:-olx}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olx}
+  POSTGRES_DB: ${POSTGRES_DB:-olx_monitor}
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  REDIS_DB: ${REDIS_DB:-0}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  CELERY_HEARTBEAT_INTERVAL_SECONDS: ${CELERY_HEARTBEAT_INTERVAL_SECONDS:-300}
+
+x-api-service: &api-service
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.api
+    target: prod
+  image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-api:${IMAGE_TAG:-latest}
+  restart: unless-stopped
+  environment: *api-environment
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks: [backend]
+
+services:
+  # ─────────────────────────────── postgres ──────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-olx}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olx}
+      POSTGRES_DB: ${POSTGRES_DB:-olx_monitor}
+      # Дані лежать у підкаталозі, щоб іменований том не конфліктував із lost+found.
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-olx} -d ${POSTGRES_DB:-olx_monitor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [backend]
+
+  # ──────────────────────────────── redis ────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks: [backend]
+
+  # ───────────────────────────────── api ─────────────────────────────────
+  api:
+    <<: *api-service
+    command:
+      ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request
+          sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5).status == 200 else 1)
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 20s
+
+  # ──────────────────────────────── worker ───────────────────────────────
+  worker:
+    <<: *api-service
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
+
+  # ───────────────────────────────── beat ────────────────────────────────
+  beat:
+    <<: *api-service
+    # Розклад пишемо в /tmp: у dev-режимі /app — це змонтований том із репо.
+    command:
+      - celery
+      - -A
+      - app.worker.celery_app
+      - beat
+      - --loglevel=info
+      - --schedule=/tmp/celerybeat-schedule
+      - --pidfile=
+
+  # ───────────────────────────────── web ─────────────────────────────────
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+      target: runner
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      # Server-side fetch усередині docker-мережі.
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:8000}
+      # Той самий URL, що й build-arg, — щоб браузерні запити теж працювали.
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_started
+    networks: [backend]
+
+volumes:
+  postgres-data:
+  redis-data:
+
+networks:
+  backend:
+    driver: bridge

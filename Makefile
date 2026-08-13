@@ -1,0 +1,107 @@
+.DEFAULT_GOAL := help
+SHELL := /bin/bash
+
+COMPOSE      := docker compose
+COMPOSE_PROD := docker compose -f docker-compose.yml
+API          := $(COMPOSE) exec api
+API_RUN      := $(COMPOSE) run --rm --no-deps api
+WEB_RUN      := $(COMPOSE) run --rm --no-deps web
+
+.PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat ps \
+        health migrate migration downgrade shell psql redis-cli \
+        lint lint-api lint-web format typecheck check clean
+
+help: ## Показати цей список команд
+	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+
+# ────────────────────────────── Оточення ──────────────────────────────
+env: ## Створити .env з .env.example (наявний не чіпає)
+	@test -f .env && echo ".env вже існує — пропускаю" || (cp .env.example .env && echo "Створено .env")
+
+# ──────────────────────────────── Стек ────────────────────────────────
+up: env ## Підняти весь стек у dev-режимі (hot reload)
+	$(COMPOSE) up -d
+
+up-build: env ## Те саме, але з перезбіркою образів
+	$(COMPOSE) up -d --build
+
+down: ## Зупинити стек (дані в томах лишаються)
+	$(COMPOSE) down
+
+restart: ## Перезапустити всі сервіси
+	$(COMPOSE) restart
+
+ps: ## Статус сервісів
+	$(COMPOSE) ps
+
+logs: ## Логи всіх сервісів
+	$(COMPOSE) logs -f
+
+logs-api: ## Логи API
+	$(COMPOSE) logs -f api
+
+logs-worker: ## Логи Celery worker
+	$(COMPOSE) logs -f worker
+
+logs-beat: ## Логи Celery beat
+	$(COMPOSE) logs -f beat
+
+health: ## Перевірити GET /health
+	@curl -sS -w "\nHTTP %{http_code}\n" http://localhost:$${API_PORT:-8000}/health
+
+# ────────────────────────────── Міграції ──────────────────────────────
+migrate: ## Застосувати всі міграції (alembic upgrade head)
+	$(API) alembic upgrade head
+
+migration: ## Створити міграцію: make migration m="add users"
+	@test -n "$(m)" || (echo 'Вкажи повідомлення: make migration m="add users"' && exit 1)
+	$(API) alembic revision --autogenerate -m "$(m)"
+
+downgrade: ## Відкотити одну міграцію
+	$(API) alembic downgrade -1
+
+# ────────────────────────────── Доступ ────────────────────────────────
+shell: ## Bash усередині контейнера api
+	$(API) bash
+
+psql: ## psql до бази
+	$(COMPOSE) exec postgres psql -U $${POSTGRES_USER:-olx} -d $${POSTGRES_DB:-olx_monitor}
+
+redis-cli: ## redis-cli до брокера
+	$(COMPOSE) exec redis redis-cli
+
+# ──────────────────────────── Якість коду ─────────────────────────────
+lint: lint-api lint-web ## Лінтери на обох застосунках
+
+lint-api: ## ruff + mypy для apps/api
+	$(API_RUN) ruff check .
+	$(API_RUN) ruff format --check .
+	$(API_RUN) mypy
+
+lint-web: ## eslint + prettier + tsc для apps/web
+	$(WEB_RUN) pnpm lint
+	$(WEB_RUN) pnpm format:check
+	$(WEB_RUN) pnpm typecheck
+
+format: ## Автоформат обох застосунків
+	$(API_RUN) ruff format .
+	$(API_RUN) ruff check --fix .
+	$(WEB_RUN) pnpm format
+
+typecheck: ## mypy + tsc
+	$(API_RUN) mypy
+	$(WEB_RUN) pnpm typecheck
+
+check: lint ## Аліас до lint
+
+# ─────────────────────────────── Прод ─────────────────────────────────
+prod-up: ## Підняти стек у prod-режимі (без override)
+	$(COMPOSE_PROD) up -d --build
+
+prod-down: ## Зупинити prod-стек
+	$(COMPOSE_PROD) down
+
+# ─────────────────────────────── Прибирання ───────────────────────────
+clean: ## Знести контейнери РАЗОМ із томами (дані буде втрачено!)
+	$(COMPOSE) down -v --remove-orphans

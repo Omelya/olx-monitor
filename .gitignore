@@ -1,0 +1,41 @@
+# ───────────────────────────── Секрети / env ─────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ─────────────────────────────── Python ──────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+celerybeat-schedule*
+celerybeat.pid
+
+# ──────────────────────────────── Node ───────────────────────────────────
+node_modules/
+.next/
+out/
+build/
+.pnpm-store/
+next-env.d.ts
+*.tsbuildinfo
+
+# ───────────────────────────────── IDE ───────────────────────────────────
+.idea/
+.vscode/
+*.swp
+
+# ────────────────────────────────── OS ───────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ───────────────────────────────── Logs ──────────────────────────────────
+*.log
+npm-debug.log*
+pnpm-debug.log*
