@@ -220,6 +220,98 @@ export interface paths {
     patch: operations["set_filter_active"];
     trace?: never;
   };
+  "/dictionaries/regions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Області України
+     * @description 25 областей, за українською абеткою.
+     *
+     *     Поле `source` каже, звідки саме приїхала ця відповідь: `olx` (щойно з OLX), `cache` (свіжий кеш), `stale_cache` (кеш протух, але OLX не відповідає) або `snapshot` (закомічений у репозиторії файл). Три останні — це навмисна деградація: довідники змінюються раз на місяці, і зупиняти через них форму немає сенсу.
+     */
+    get: operations["list_regions"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/dictionaries/regions/{region_id}/cities": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Міста області
+     * @description Усі міста й села області — від 417 (Чернівецька) до 1917 (Львівська).
+     *
+     *     ⚠️ Це єдиний довідник **без** снімка-резерву: 29 798 записів — не той обсяг, який тримають у git. Якщо OLX недоступний і кеш порожній — 503, а форма пропонує ввести id вручну.
+     *
+     *     Поле `source` каже, звідки саме приїхала ця відповідь: `olx` (щойно з OLX), `cache` (свіжий кеш), `stale_cache` (кеш протух, але OLX не відповідає) або `snapshot` (закомічений у репозиторії файл). Три останні — це навмисна деградація: довідники змінюються раз на місяці, і зупиняти через них форму немає сенсу.
+     */
+    get: operations["list_cities"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/dictionaries/cities/{city_id}/districts": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Райони міста
+     * @description Порожній список — нормальна відповідь: райони має лише 13 міст. Чи є сенс питати, підказує `has_districts` у довіднику міст.
+     *
+     *     Поле `source` каже, звідки саме приїхала ця відповідь: `olx` (щойно з OLX), `cache` (свіжий кеш), `stale_cache` (кеш протух, але OLX не відповідає) або `snapshot` (закомічений у репозиторії файл). Три останні — це навмисна деградація: довідники змінюються раз на місяці, і зупиняти через них форму немає сенсу.
+     */
+    get: operations["list_districts"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/dictionaries/categories": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Дерево категорій OLX
+     * @description Повне дерево (2202 вузли, 4 рівні) **плоским списком** з `parent_id` — зібрати ієрархію на клієнті це один прохід по масиву.
+     *
+     *     Окремого JSON-ендпоінта категорій в OLX немає: дерево вишкрібається з HTML сторінки пошуку, і це єдине джерело **українських** назв — лейбли через API завжди приходять російською.
+     *
+     *     Поле `source` каже, звідки саме приїхала ця відповідь: `olx` (щойно з OLX), `cache` (свіжий кеш), `stale_cache` (кеш протух, але OLX не відповідає) або `snapshot` (закомічений у репозиторії файл). Три останні — це навмисна деградація: довідники змінюються раз на місяці, і зупиняти через них форму немає сенсу.
+     */
+    get: operations["list_categories"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -244,6 +336,116 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /**
+     * CategoryList
+     * @description Відповідь `GET /dictionaries/categories`.
+     */
+    CategoryList: {
+      /**
+       * @description Джерело саме цієї відповіді
+       * @example cache
+       */
+      source: components["schemas"]["DictionarySource"];
+      /**
+       * Fetched At
+       * @description Коли дані востаннє приїхали з OLX. `null` — походження невідоме.
+       * @example 2026-08-13T18:30:00Z
+       */
+      fetched_at?: string | null;
+      /**
+       * Items
+       * @description Плоский список вузлів дерева категорій
+       */
+      items: components["schemas"]["CategoryRead"][];
+    };
+    /**
+     * CategoryRead
+     * @description Вузол дерева категорій.
+     *
+     *     Дерево передається **плоским списком**: 2202 вузли з `parent_id` важать
+     *     менше за вкладену структуру, а зібрати з них ієрархію на клієнті — це один
+     *     прохід по масиву.
+     */
+    CategoryRead: {
+      /**
+       * Id
+       * @description Ідентифікатор категорії в OLX
+       * @example 85
+       */
+      id: number;
+      /**
+       * Name
+       * @description Назва українською
+       * @example Смартфони / мобільні телефони
+       */
+      name: string;
+      /**
+       * Parent Id
+       * @description Батьківська категорія; `null` — категорія верхнього рівня
+       * @example 44
+       */
+      parent_id?: number | null;
+      /**
+       * Level
+       * @description Глибина у дереві, 1..4
+       * @default 1
+       * @example 3
+       */
+      level: number;
+    };
+    /**
+     * CityList
+     * @description Відповідь `GET /dictionaries/regions/{region_id}/cities`.
+     */
+    CityList: {
+      /**
+       * @description Джерело саме цієї відповіді
+       * @example cache
+       */
+      source: components["schemas"]["DictionarySource"];
+      /**
+       * Fetched At
+       * @description Коли дані востаннє приїхали з OLX. `null` — походження невідоме.
+       * @example 2026-08-13T18:30:00Z
+       */
+      fetched_at?: string | null;
+      /**
+       * Items
+       * @description Міста області, за абеткою
+       */
+      items: components["schemas"]["CityRead"][];
+    };
+    /**
+     * CityRead
+     * @description Місто або село.
+     */
+    CityRead: {
+      /**
+       * Id
+       * @description Ідентифікатор міста в OLX
+       * @example 268
+       */
+      id: number;
+      /**
+       * Name
+       * @description Назва українською
+       * @example Київ
+       */
+      name: string;
+      /**
+       * Normalized Name
+       * @description Слаг OLX
+       * @example kiev
+       */
+      normalized_name?: string | null;
+      /**
+       * Has Districts
+       * @description Чи є сенс питати райони. `true` лише у 13 міст із ~30 тисяч.
+       * @default false
+       * @example true
+       */
+      has_districts: boolean;
+    };
     /**
      * ComponentHealth
      * @description Стан однієї зовнішньої залежності.
@@ -271,6 +473,58 @@ export interface components {
      * @enum {string}
      */
     Currency: "UAH" | "USD" | "EUR";
+    /**
+     * DictionarySource
+     * @description Звідки взялися дані у цій конкретній відповіді.
+     * @enum {string}
+     */
+    DictionarySource: "olx" | "cache" | "stale_cache" | "snapshot";
+    /**
+     * DistrictList
+     * @description Відповідь `GET /dictionaries/cities/{city_id}/districts`.
+     */
+    DistrictList: {
+      /**
+       * @description Джерело саме цієї відповіді
+       * @example cache
+       */
+      source: components["schemas"]["DictionarySource"];
+      /**
+       * Fetched At
+       * @description Коли дані востаннє приїхали з OLX. `null` — походження невідоме.
+       * @example 2026-08-13T18:30:00Z
+       */
+      fetched_at?: string | null;
+      /**
+       * Items
+       * @description Райони міста, за абеткою. Порожній список — районів немає.
+       */
+      items: components["schemas"]["DistrictRead"][];
+    };
+    /**
+     * DistrictRead
+     * @description Район міста.
+     */
+    DistrictRead: {
+      /**
+       * Id
+       * @description Ідентифікатор району в OLX
+       * @example 1
+       */
+      id: number;
+      /**
+       * City Id
+       * @description Місто, якому належить район
+       * @example 268
+       */
+      city_id: number;
+      /**
+       * Name
+       * @description Назва українською
+       * @example Голосіївський
+       */
+      name: string;
+    };
     /**
      * ErrorBody
      * @description Тіло помилки.
@@ -645,6 +899,52 @@ export interface components {
        * @example eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
        */
       refresh_token: string;
+    };
+    /**
+     * RegionList
+     * @description Відповідь `GET /dictionaries/regions`.
+     */
+    RegionList: {
+      /**
+       * @description Джерело саме цієї відповіді
+       * @example cache
+       */
+      source: components["schemas"]["DictionarySource"];
+      /**
+       * Fetched At
+       * @description Коли дані востаннє приїхали з OLX. `null` — походження невідоме.
+       * @example 2026-08-13T18:30:00Z
+       */
+      fetched_at?: string | null;
+      /**
+       * Items
+       * @description Області, за абеткою
+       */
+      items: components["schemas"]["RegionRead"][];
+    };
+    /**
+     * RegionRead
+     * @description Область України.
+     */
+    RegionRead: {
+      /**
+       * Id
+       * @description Ідентифікатор області в OLX
+       * @example 25
+       */
+      id: number;
+      /**
+       * Name
+       * @description Назва українською
+       * @example Київська область
+       */
+      name: string;
+      /**
+       * Normalized Name
+       * @description Слаг OLX
+       * @example ko
+       */
+      normalized_name?: string | null;
     };
     /**
      * RegisterRequest
@@ -1550,6 +1850,274 @@ export interface operations {
            *             "message": "price_from не може бути більшим за price_to"
            *           }
            *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_regions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RegionList"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_cities: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор області в OLX */
+        region_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CityList"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_districts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор міста в OLX */
+        city_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DistrictList"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_categories: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CategoryList"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
            *       }
            *     }
            */

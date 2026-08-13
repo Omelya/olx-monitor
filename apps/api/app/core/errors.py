@@ -159,6 +159,18 @@ class ValidationError(APIError):
     message = "Дані не пройшли валідацію"
 
 
+class ServiceUnavailableError(APIError):
+    """Зовнішня залежність не відповіла, і показати замість неї нічого.
+
+    Саме 503, а не 500: з нашим кодом усе гаразд, просто чужий сервіс мовчить —
+    і повторити запит пізніше має сенс.
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "service_unavailable"
+    message = "Сервіс тимчасово недоступний"
+
+
 # ──────────────────────────── обробники ────────────────────────────
 
 #: Код у конверті для стандартних HTTP-статусів, які застосунок не кидає сам
@@ -278,6 +290,15 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
             "details": [
                 {"field": "params", "message": "price_from не може бути більшим за price_to"}
             ],
+        },
+    ),
+    status.HTTP_503_SERVICE_UNAVAILABLE: (
+        "Зовнішня залежність недоступна",
+        {
+            "code": "service_unavailable",
+            "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть "
+            "ідентифікатор вручну.",
+            "details": None,
         },
     ),
 }

@@ -9,7 +9,8 @@ WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 
 .PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat ps \
         health migrate migration downgrade shell psql redis-cli \
-        test test-verbose test-live generate-api lint lint-api lint-web format typecheck check clean
+        test test-verbose test-live generate-api refresh-dictionaries \
+        lint lint-api lint-web format typecheck check clean
 
 help: ## Показати цей список команд
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -100,6 +101,13 @@ test-live: ## Тести, які реально ходять в OLX (pytest -m l
 # інакше вони мовчки розійдуться з бекендом. Потрібен піднятий `api`.
 generate-api: ## Перегенерувати apps/web/src/lib/api/schema.d.ts з /openapi.json
 	$(COMPOSE) exec -e OPENAPI_URL=http://api:8000/openapi.json web pnpm generate:api
+
+# ───────────────────────── Довідники OLX ──────────────────────────────
+# Снімки в apps/api/app/olx/data/ — резерв на випадок недоступного OLX.
+# Оновлює їх людина, а не розклад: дерево категорій вишкрібається з HTML, і
+# зламаний розбір має впасти комусь на очі, а не тихо перезаписати снімок.
+refresh-dictionaries: ## Оновити снімки довідників OLX (потім — git diff!)
+	$(API) python scripts/refresh_olx_dictionaries.py
 
 # ──────────────────────────── Якість коду ─────────────────────────────
 lint: lint-api lint-web ## Лінтери на обох застосунках

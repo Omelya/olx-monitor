@@ -76,8 +76,9 @@ export const filterFormSchema = z
       .trim()
       .max(QUERY_MAX_LENGTH, `Запит задовгий — максимум ${QUERY_MAX_LENGTH} символів`),
     category_id: optionalOlxId("Категорія"),
-    region_id: optionalOlxId("Регіон"),
+    region_id: optionalOlxId("Область"),
     city_id: optionalOlxId("Місто"),
+    district_id: optionalOlxId("Район"),
     price_from: optionalPrice("Ціна від"),
     price_to: optionalPrice("Ціна до"),
     currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
@@ -109,10 +110,17 @@ export const filterFormSchema = z
       values.city_id !== null,
     {
       message:
-        "Заповніть хоча б пошуковий запит, категорію, регіон або місто — інакше фільтр охопить усе OLX",
+        "Заповніть хоча б пошуковий запит, категорію, область або місто — інакше фільтр охопить усе OLX",
       path: ["query"],
     },
-  );
+  )
+  // Те саме правило, що й на бекенді (`FilterParams._check_district_needs_city`):
+  // район без міста OLX не розуміє, а форма й так не дає його обрати — але в
+  // дію можуть прилетіти будь-які дані, тож перевірка потрібна й тут.
+  .refine((values) => values.district_id === null || values.city_id !== null, {
+    message: "Район можна вказати лише разом із містом",
+    path: ["district_id"],
+  });
 
 export type FilterFormInput = z.input<typeof filterFormSchema>;
 export type FilterFormValues = z.output<typeof filterFormSchema>;

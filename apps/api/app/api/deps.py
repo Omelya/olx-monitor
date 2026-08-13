@@ -12,14 +12,16 @@ from typing import Annotated
 
 from fastapi import Depends, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.errors import AuthenticationError
+from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.models import User
-from app.services import AuthService, FilterService
+from app.services import AuthService, DictionaryService, FilterService
 
 #: `auto_error=False` — щоб на відсутній заголовок відповідав наш конверт
 #: помилки, а не голий `{"detail": "Not authenticated"}` від Starlette.
@@ -31,6 +33,7 @@ bearer_scheme = HTTPBearer(
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 DenylistDep = Annotated[TokenDenylist, Depends(get_token_denylist)]
+RedisDep = Annotated[Redis, Depends(get_redis)]
 CredentialsDep = Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)]
 
 
@@ -42,8 +45,14 @@ def get_filter_service(session: SessionDep) -> FilterService:
     return FilterService(session)
 
 
+def get_dictionary_service(redis: RedisDep) -> DictionaryService:
+    """Довідники OLX. БД тут не потрібна: усе живе в кеші, OLX і снімку."""
+    return DictionaryService(redis)
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
+DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
 
 
 def _extract_token(credentials: HTTPAuthorizationCredentials | None) -> str:

@@ -36,6 +36,13 @@ SMARTPHONES_CATEGORY = 85
 GONE_OFFER_ID = 893603830
 NEVER_EXISTED_OFFER_ID = 1
 
+#: Київська область і Київ — найстабільніші id гео-довідника (§4.1).
+KYIV_REGION = 25
+KYIV_CITY = 268
+#: Скільки міст було в Київській області 13.08.2026. Точного збігу не чекаємо —
+#: перевіряємо лише, що це «тисяча з чимось», а не обрізані 30.
+KYIV_REGION_CITIES = 1189
+
 
 async def test_live_search_returns_parsable_offers() -> None:
     """Клієнт живий: справжня видача розбирається в наші моделі без винятків."""
@@ -75,3 +82,46 @@ async def test_live_offer_liveness_states() -> None:
     # поведінку, і трекінг стану доведеться переглядати.
     assert gone.liveness is OfferLiveness.GONE
     assert unknown.liveness is OfferLiveness.UNKNOWN
+
+
+async def test_live_geo_dictionary_is_not_truncated() -> None:
+    """Довідник міст приїжджає **повністю**, а не першими 30 записами (§4.1).
+
+    Це той збій, який неможливо помітити з відповіді: обрізаний список має
+    рівно такий самий вигляд, як повний. Офлайн-тести перевіряють нашу
+    механіку подвоєння `limit`; цей — що сам OLX усе ще на неї реагує.
+    """
+    async with OlxClient() as olx:
+        regions = await olx.fetch_regions()
+        cities = await olx.fetch_cities(KYIV_REGION)
+        districts = await olx.fetch_districts(KYIV_CITY)
+
+    assert len(regions) == 25, "областей в Україні 25 — інша кількість означає зміну в OLX"
+    assert {region.id for region in regions} >= {KYIV_REGION}
+
+    assert len(cities) > 30, "довідник обрізано до дефолтної сторінки — `limit` не спрацював"
+    # Порядок величини, а не точне число: села в OLX додають і прибирають.
+    assert abs(len(cities) - KYIV_REGION_CITIES) < 300, len(cities)
+    kyiv = next(city for city in cities if city.id == KYIV_CITY)
+    assert kyiv.has_districts is True
+
+    assert len(districts) == 10, "у Києва 10 районів"
+    assert {district.city_id for district in districts} == {KYIV_CITY}
+
+
+async def test_live_category_tree_is_still_in_the_html() -> None:
+    """Дерево категорій усе ще вишкрібається з HTML (§4.2).
+
+    Найкрихкіше місце всієї задачі: окремого API немає, і будь-який реліз
+    фронтенду OLX може прибрати `__PRERENDERED_STATE__`. Якщо цей тест упав —
+    працює снімок у `app/olx/data/categories.json`, але оновлювати його вже
+    нічим, і треба шукати нове джерело.
+    """
+    async with OlxClient() as olx:
+        categories = await olx.fetch_categories()
+
+    assert len(categories) > 2000, f"дерево схудло до {len(categories)} — розбір зламався?"
+    top_level = [category for category in categories if category.parent_id is None]
+    assert len(top_level) == 16, "категорій верхнього рівня в OLX 16"
+    # Назви саме українською — заради цього дерево й береться з HTML (§2.3).
+    assert "Нерухомість" in {category.name for category in top_level}

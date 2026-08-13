@@ -12,6 +12,17 @@ from app.schemas.auth import (
     RegisterRequest,
     TokenPair,
 )
+from app.schemas.dictionary import (
+    CategoryList,
+    CategoryRead,
+    CityList,
+    CityRead,
+    DictionarySource,
+    DistrictList,
+    DistrictRead,
+    RegionList,
+    RegionRead,
+)
 from app.schemas.filter import (
     FilterActiveUpdate,
     FilterCreate,
@@ -25,6 +36,13 @@ from app.schemas.filter import (
 from app.schemas.user import UserRead
 
 __all__ = [
+    "CategoryList",
+    "CategoryRead",
+    "CityList",
+    "CityRead",
+    "DictionarySource",
+    "DistrictList",
+    "DistrictRead",
     "FilterActiveUpdate",
     "FilterCreate",
     "FilterParams",
@@ -35,6 +53,8 @@ __all__ = [
     "LogoutRequest",
     "OwnerType",
     "RefreshRequest",
+    "RegionList",
+    "RegionRead",
     "RegisterRequest",
     "SortBy",
     "TokenPair",

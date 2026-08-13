@@ -1,7 +1,8 @@
 """Доступ до внутрішнього JSON API OLX.
 
 Чистий рівень доступу до даних: HTTP-клієнт (`client.py`), мапінг фільтрів у
-параметри OLX (`params.py`) і типізовані моделі відповіді (`models.py`).
+параметри OLX (`params.py`), типізовані моделі відповіді (`models.py`) і
+довідники — гео та дерево категорій (`dictionaries.py`).
 Ані Celery, ані запису в БД тут немає — цим пакетом користуються як бібліотекою.
 
 ```python
@@ -13,6 +14,10 @@ async with OlxClient() as olx:
     check = await olx.check_offer(930202706)
     if check.liveness is OfferLiveness.GONE:
         ...  # 410: оголошення було і зникло
+
+    regions = await olx.fetch_regions()  # 25 областей
+    cities = await olx.fetch_cities(region_id=25)  # усі, а не перші 30
+    categories = await olx.fetch_categories()  # 2202 вузли з HTML
 ```
 
 Усе, що тут закодовано, спирається на розвідку `docs/olx-api/README.md` —
@@ -20,6 +25,19 @@ async with OlxClient() as olx:
 """
 
 from app.olx.client import DEFAULT_MAX_PAGES, MAX_LIMIT, MAX_OFFSET, OlxClient, ShouldContinue
+from app.olx.dictionaries import (
+    CITIES_MAX_PAGE_SIZE,
+    CITIES_PAGE_SIZE,
+    OlxCategory,
+    OlxCity,
+    OlxDistrict,
+    OlxRegion,
+    extract_prerendered_state,
+    parse_categories,
+    parse_cities,
+    parse_districts,
+    parse_regions,
+)
 from app.olx.errors import (
     OfferGoneError,
     OfferNotFoundError,
@@ -46,6 +64,8 @@ from app.olx.text import strip_html
 from app.olx.tls import NoAlpnSSLContext, build_ssl_context
 
 __all__ = [
+    "CITIES_MAX_PAGE_SIZE",
+    "CITIES_PAGE_SIZE",
     "DEFAULT_MAX_PAGES",
     "MAX_LIMIT",
     "MAX_OFFSET",
@@ -60,16 +80,25 @@ __all__ = [
     "OfferPrice",
     "OlxBadRequestError",
     "OlxBlockedError",
+    "OlxCategory",
+    "OlxCity",
     "OlxClient",
+    "OlxDistrict",
     "OlxError",
     "OlxHTTPError",
     "OlxParseError",
     "OlxRateLimitError",
+    "OlxRegion",
     "OlxServerError",
     "OlxTransportError",
     "SearchPage",
     "ShouldContinue",
     "build_search_params",
     "build_ssl_context",
+    "extract_prerendered_state",
+    "parse_categories",
+    "parse_cities",
+    "parse_districts",
+    "parse_regions",
     "strip_html",
 ]

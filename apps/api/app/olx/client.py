@@ -30,6 +30,12 @@
 **Три стани оголошення (§7).** `GET /offers/{id}/`: 200 — активне, 410 — було
 і зникло, 404 — id не резолвиться. Клієнт розрізняє їх і винятками
 (`get_offer`), і типом результату (`check_offer`).
+
+**Довідники (§4).** `fetch_regions` / `fetch_cities` / `fetch_districts` —
+гео-API, `fetch_categories` — розбір HTML сторінки пошуку (окремого JSON
+немає). Пастки обох джерел і спосіб їх обійти — у докстрінгу
+`app/olx/dictionaries.py`; кешування й fallback — у
+`app/services/dictionaries.py`, тут їх немає навмисно.
 """
 
 from __future__ import annotations
@@ -44,6 +50,23 @@ from typing import Any, Final, Self
 import httpx
 
 from app.core.config import settings
+from app.olx.dictionaries import (
+    CATEGORIES_PAGE_PATH,
+    CITIES_MAX_PAGE_SIZE,
+    CITIES_PAGE_SIZE,
+    CITIES_PATH,
+    DISTRICTS_PATH,
+    REGIONS_PATH,
+    OlxCategory,
+    OlxCity,
+    OlxDistrict,
+    OlxRegion,
+    data_items,
+    parse_categories,
+    parse_cities,
+    parse_districts,
+    parse_regions,
+)
 from app.olx.errors import (
     OfferGoneError,
     OfferNotFoundError,
@@ -265,6 +288,74 @@ class OlxClient:
             return OfferCheck(offer_id=offer_id, liveness=OfferLiveness.UNKNOWN)
         return OfferCheck(offer_id=offer_id, liveness=OfferLiveness.ACTIVE, offer=offer)
 
+    # ───────────────────────────────── довідники ─────────────────────────────────
+
+    async def fetch_regions(self) -> tuple[OlxRegion, ...]:
+        """25 областей України (§4.1). Пагінації тут немає — список повний."""
+        payload = await self._get_json(REGIONS_PATH, None)
+        return parse_regions(data_items(payload, what="області"))
+
+    async def fetch_cities(self, region_id: int) -> tuple[OlxCity, ...]:
+        """Усі міста області — саме **всі**, а не перші 30 (§4.1).
+
+        ⚠️ Без явного `limit` OLX віддає 30 записів, і обрізаний довідник
+        виглядає цілком робочим: користувач просто не знаходить свого міста.
+        `offset` при цьому не працює (перевірено наживо — див. докстрінг
+        `app/olx/dictionaries.py`), тому догортати сторінками неможливо.
+
+        Єдина робоча схема: один запит із великим `limit`, а ознака обрізання —
+        рівно повна сторінка (`len(data) == limit`). У цьому випадку `limit`
+        подвоюється й запит повторюється.
+        """
+        if region_id < 1:
+            raise ValueError(f"region_id має бути додатним, отримано {region_id}")
+
+        path = CITIES_PATH.format(region_id=region_id)
+        limit = CITIES_PAGE_SIZE
+        while True:
+            payload = await self._get_json(path, {"limit": str(limit)})
+            items = data_items(payload, what=f"міста області {region_id}")
+            if len(items) < limit:
+                return parse_cities(items)
+            if limit >= CITIES_MAX_PAGE_SIZE:
+                logger.error(
+                    "Міста області %s: досягнуто стелю limit=%s, а сторінка все ще повна — "
+                    "довідник може бути обрізаним",
+                    region_id,
+                    limit,
+                )
+                return parse_cities(items)
+            logger.info(
+                "Міста області %s: limit=%s вичерпано повністю — повторюю з limit=%s",
+                region_id,
+                limit,
+                limit * 2,
+            )
+            limit *= 2
+
+    async def fetch_districts(self, city_id: int) -> tuple[OlxDistrict, ...]:
+        """Райони міста (§4.1). Є лише у 13 міст — решта віддає порожній список."""
+        if city_id < 1:
+            raise ValueError(f"city_id має бути додатним, отримано {city_id}")
+        payload = await self._get_json(DISTRICTS_PATH.format(city_id=city_id), None)
+        return parse_districts(data_items(payload, what=f"райони міста {city_id}"))
+
+    async def fetch_categories(self) -> tuple[OlxCategory, ...]:
+        """Повне дерево категорій з HTML сторінки пошуку (§4.2).
+
+        Окремого JSON-ендпоінта в OLX немає, а сторінка важить ~3.3 МБ — тобто
+        це на два порядки дорожче за звичайний запит. Викликати рідко: кеш і
+        снімок-fallback — у `app/services/dictionaries.py`.
+        """
+        html = await self._get_text(
+            CATEGORIES_PAGE_PATH,
+            None,
+            # Сторінку віддають як HTML, і дефолтний `Accept: application/json`
+            # тут щонайменше нечесний, а щонайбільше — привід для WAF.
+            headers={"Accept": "text/html,application/xhtml+xml"},
+        )
+        return parse_categories(html)
+
     # ───────────────────────────────── транспорт ─────────────────────────────────
 
     async def _get_json(
@@ -278,6 +369,13 @@ class OlxClient:
                 f"Відповідь {path} — не JSON (перші символи: {response.text[:120]!r})"
             ) from exc
 
+    async def _get_text(
+        self, path: str, query: dict[str, str] | None, *, headers: dict[str, str] | None = None
+    ) -> str:
+        """Сира відповідь текстом — для сторінок, з яких ми вишкрібаємо JSON."""
+        response = await self._request("GET", path, query, headers=headers)
+        return response.text
+
     async def _request(
         self,
         method: str,
@@ -285,6 +383,7 @@ class OlxClient:
         query: dict[str, str] | None,
         *,
         offer_id: int | None = None,
+        headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         """Запит із паузою, ретраями й перекладом статусів у винятки.
 
@@ -296,7 +395,7 @@ class OlxClient:
         for attempt in range(self._max_retries + 1):
             await self._throttle()
             try:
-                response = await self._client.request(method, path, params=query)
+                response = await self._client.request(method, path, params=query, headers=headers)
             except httpx.HTTPError as exc:
                 # Мережа: таймаут, обрив, DNS. Єдиний випадок, коли відповіді
                 # немає взагалі, — ретраїмо як тимчасовий збій.
