@@ -9,7 +9,7 @@ WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 
 .PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat ps \
         health migrate migration downgrade shell psql redis-cli \
-        test test-verbose generate-api lint lint-api lint-web format typecheck check clean
+        test test-verbose test-live generate-api lint lint-api lint-web format typecheck check clean
 
 help: ## Показати цей список команд
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -89,6 +89,11 @@ test: ## Тести API (pytest) в контейнері
 
 test-verbose: ## Те саме, але з переліком кожного тесту
 	$(COMPOSE) run --rm --build api pytest -v
+
+# Живі запити в OLX (маркер `live`). У `make test` їх немає навмисно: чужий
+# продакшн не має отримувати трафік з кожного прогону тестів.
+test-live: ## Тести, які реально ходять в OLX (pytest -m live)
+	$(COMPOSE) run --rm --build api pytest -m live -v
 
 # ───────────────────────── Клієнт до API ──────────────────────────────
 # Типи фронтенду генеруються зі схеми живого API, а не пишуться руками —

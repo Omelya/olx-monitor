@@ -24,6 +24,12 @@ x-api-environment: &api-environment
   REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-2592000}
   MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
   MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
+  # Клієнт до OLX. User-Agent сюди свідомо не винесений: порожнє значення
+  # перетерло б робочий дефолт, а з бібліотечним UA WAF віддає 403.
+  OLX_BASE_URL: ${OLX_BASE_URL:-https://www.olx.ua}
+  OLX_TIMEOUT_SECONDS: ${OLX_TIMEOUT_SECONDS:-15}
+  OLX_MIN_REQUEST_INTERVAL_SECONDS: ${OLX_MIN_REQUEST_INTERVAL_SECONDS:-2}
+  OLX_MAX_RETRIES: ${OLX_MAX_RETRIES:-3}
 
 x-api-service: &api-service
   build:

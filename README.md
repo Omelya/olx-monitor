@@ -27,11 +27,13 @@ apps/
         routes/   # ендпоінти: health, auth, users, filters
       core/       # config, db, redis, logging, security, errors, token_store
       models/     # SQLAlchemy-моделі (див. docs/schema.md)
+      olx/        # клієнт до API OLX: client, params, models, tls, text
       schemas/    # Pydantic: контракт HTTP-шару
       services/   # бізнес-логіка, окремо від маршрутів
       tasks/      # Celery-задачі (поки лише heartbeat)
     alembic/      # міграції
     tests/        # pytest + httpx.AsyncClient проти справжньої БД
+      olx/        # офлайн-тести клієнта проти зразків docs/olx-api/samples
   web/            # Next.js 15 (App Router) — див. apps/web/README.md
     src/
       app/        # (auth): /login, /register · (app): /filters* · api/auth: Route Handler-и
@@ -179,16 +181,47 @@ JSONB зі схемою, звіреною з розвідкою внутрішн
 ігнорує невідомі параметри**, і без цієї перевірки одруківка в назві тихо
 осідала б у БД, а фільтр працював би ширше, ніж очікує користувач.
 
+## Клієнт до OLX
+
+`apps/api/app/olx/` — рівень доступу до внутрішнього JSON API OLX: пошук,
+одне оголошення, пагінація, типізовані моделі відповіді. Без Celery і без БД —
+це бібліотека, якою користуються задачі воркера.
+
+```python
+from app.olx import OlxClient, OfferLiveness
+
+async with OlxClient() as olx:
+    page = await olx.search(params, limit=50)   # page.offers — лише органіка
+    check = await olx.check_offer(930202706)    # active / gone (410) / unknown (404)
+```
+
+Три речі, які легко зламати, не помітивши, тому вони під тестами:
+
+- **Транспорт.** HTTP/2 → 403 від CloudFront. Але й `http2=False` замало:
+  WAF ріже ще й ALPN у TLS ClientHello та бібліотечний `User-Agent`
+  (`app/olx/tls.py` — таблиця живих замірів).
+- **Мапінг параметрів.** OLX **мовчки ігнорує невідомі параметри**, тож помилка
+  в імені виглядає як робочий фільтр. Перекладає `FilterParams` → OLX один
+  модуль `app/olx/params.py`, і тести звіряють зібраний URL зі зразком розвідки.
+- **Промо.** `limit` стосується лише органічної видачі: `limit=50` повертає 65
+  елементів, а `metadata.promoted` — це індекси в `data[]`, не id.
+
 ## Тести
 
 ```bash
 make test          # pytest у контейнері
 make test-verbose  # те саме, з переліком тестів
+make test-live     # тести, які реально ходять в OLX (маркер `live`)
 ```
 
 Тести працюють проти **справжньої** PostgreSQL (окрема база `<POSTGRES_DB>_test`,
 створюється сама), схему розгортає та сама Alembic-міграція, що й на проді, а
 кожен тест відкочується транзакцією. Redis підмінений на `fakeredis`.
+
+Тести клієнта до OLX — офлайн, проти справжніх відповідей, збережених розвідкою
+в `docs/olx-api/samples/` (у контейнер вони монтуються окремим томом). Живі
+запити в OLX позначені маркером `live` і **виключені з `make test`**: чужий
+продакшн не має отримувати трафік з кожного прогону тестів.
 
 Поза Docker: `cd apps/api && uv run pytest`, задавши `TEST_DATABASE_URL`.
 
@@ -252,6 +285,10 @@ make format      # автоформат обох
 | `REFRESH_TOKEN_TTL_SECONDS` | Строк життя refresh-токена (2592000 = 30 днів) |
 | `MAX_ACTIVE_FILTERS_PER_USER` | Ліміт одночасно активних фільтрів на користувача |
 | `MIN_CHECK_INTERVAL_SECONDS` | Нижня межа періодичності перевірки (180 с) |
+| `OLX_BASE_URL` | Базовий URL API OLX (міняти хіба що на тестовий стенд) |
+| `OLX_TIMEOUT_SECONDS` | Таймаут запиту в OLX |
+| `OLX_MIN_REQUEST_INTERVAL_SECONDS` | Мінімальна пауза між запитами одного клієнта до OLX |
+| `OLX_MAX_RETRIES` | Скільки разів повторити запит після 5xx/429/мережевого збою |
 | `WEB_PORT` | Порт фронтенду на хості |
 | `NEXT_PUBLIC_API_URL` | URL API так, як його бачить **браузер**. Вшивається в бандл на збірці → після зміни треба `docker compose build web` |
 | `API_INTERNAL_URL` | URL API так, як його бачить **контейнер web** (server-side fetch у docker-мережі) |

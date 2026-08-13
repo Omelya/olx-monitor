@@ -16,6 +16,10 @@ dependencies = [
     "argon2-cffi>=23.1.0",
     "pyjwt>=2.10.0",
     "email-validator>=2.2.0",
+    # Клієнт до OLX (app/olx). Свідомо БЕЗ extra `http2`: CloudFront ріже
+    # HTTP/2-фінгерпринт 403-ю (docs/olx-api/README.md, §2.1), тому пакет `h2`
+    # у середовищі не потрібен — і його відсутність є другим рубежем захисту.
+    "httpx>=0.28.0",
 ]
 
 [dependency-groups]
@@ -26,7 +30,6 @@ dev = [
     "watchfiles>=1.1.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=1.0.0",
-    "httpx>=0.28.0",
     "fakeredis>=2.26.0",
 ]
 
@@ -91,7 +94,13 @@ asyncio_mode = "auto"
 # Session-scoped фікстура з engine має жити в тому ж циклі, що й тести.
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
-addopts = "-q --strict-markers"
+# `-m "not live"` у дефолтних опціях: тести з маркером `live` ходять у справжній
+# OLX, і `make test` не має стукати в чужий продакшн. Запустити їх свідомо:
+# `pytest -m live` (пізніший -m перекриває цей) або `make test-live`.
+addopts = "-q --strict-markers -m 'not live'"
+markers = [
+    "live: справжні HTTP-запити в OLX; вимкнені за замовчуванням (make test-live)",
+]
 filterwarnings = ["error::DeprecationWarning:app.*"]
 
 # ──────────────────────────────── mypy ────────────────────────────────
