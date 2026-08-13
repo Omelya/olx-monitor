@@ -1,0 +1,290 @@
+"""Запис оголошень OLX у базу: `listings`, `listing_photos`, `listing_snapshots`.
+
+Модуль нічого не знає ні про фільтри, ні про сповіщення — це рівень «зберегти
+те, що побачили». Хто саме побачив, вирішує `app/services/polling.py`.
+
+Три рішення, які варто пояснити.
+
+**Upsert за `olx_id`, а не «спочатку SELECT, потім INSERT або UPDATE».**
+`listings` глобальні: те саме оголошення одночасно бачать фільтри різних
+користувачів, і два воркери легко зайдуть сюди з одним `olx_id`. `INSERT ...
+ON CONFLICT (olx_id) DO UPDATE` робить це атомарним; `first_seen_at` у списку
+оновлюваних колонок навмисно немає — «коли ми побачили його вперше» не
+переписується ніколи.
+
+**Попередній стан читається одним запитом на всю пачку.** Він потрібен лише
+щоб вирішити, чи писати зліпок в історію: порівнювати треба з тим, що було
+**до** upsert-а. Гонка тут можлива (двоє вставляють одночасно й обидва
+вважають оголошення новим) і коштує зайвого дубля в `listing_snapshots` —
+прийнятно, бо лок на фільтр знімає найчастіший випадок, а історія від зайвого
+рядка не псується.
+
+**Зліпок пишеться лише на зміну.** Перший — разом із самим оголошенням, щоб
+історія завжди мала точку відліку; далі — тільки коли змінилися ціна, валюта,
+заголовок, опис або статус. Інакше таблиця росла б на десятки рядків за
+годину на кожне оголошення (`docs/schema.md`).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Final
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Listing, ListingPhoto, ListingSnapshot, ListingStatus
+from app.olx import Offer
+
+logger = logging.getLogger(__name__)
+
+#: Усе, що не буква, не цифра й не пробіл, — у нормалізованому тексті зайве.
+_NON_WORD_RE: Final = re.compile(r"[^\w\s]", re.UNICODE)
+
+
+@dataclass(frozen=True, slots=True)
+class StoredListing:
+    """Що сталося з одним оголошенням під час запису."""
+
+    listing_id: int
+    olx_id: int
+    #: Рядка в `listings` не було — оголошення нове **для всього сервісу**.
+    #: ⚠️ Це не те саме, що «нове для фільтра»: див. `app/services/polling.py`.
+    created: bool
+    #: Змінилися ціна/заголовок/опис — записано новий зліпок в історію.
+    changed: bool
+    #: `created_time` оголошення; за ним працює вторинна відсічка новизни.
+    published_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Snapshot:
+    """Стан оголошення в БД до запису — рівно те, що порівнюємо."""
+
+    listing_id: int
+    title: str
+    description: str | None
+    price: Decimal | None
+    currency: str | None
+    status: ListingStatus
+
+
+class ListingStore:
+    """Збереження оголошень у спільну таблицю `listings`."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def save_many(self, offers: Sequence[Offer]) -> list[StoredListing]:
+        """Зберегти пачку оголошень; порядок результату збігається зі вхідним.
+
+        Один upsert на оголошення, а не один на всю пачку: рішення «писати
+        зліпок / переписувати фото» приймається поштучно, і масовий INSERT його
+        не спрощує. За прохід це десятки запитів раз на кілька хвилин — не та
+        ціна, заради якої варто ускладнювати логіку.
+        """
+        if not offers:
+            return []
+        previous = await self._load_previous(offer.id for offer in offers)
+        return [await self._save(offer, previous.get(offer.id)) for offer in offers]
+
+    async def _save(self, offer: Offer, previous: _Snapshot | None) -> StoredListing:
+        values = _listing_values(offer)
+        insertion = pg_insert(Listing).values(**values)
+        upsert = insertion.on_conflict_do_update(
+            index_elements=[Listing.olx_id],
+            # `first_seen_at` не оновлюємо ніколи — це мітка першої зустрічі.
+            set_={key: insertion.excluded[key] for key in values if key != "olx_id"},
+        ).returning(Listing.id)
+        listing_id = await self._session.scalar(upsert)
+        if listing_id is None:  # pragma: no cover — RETURNING завжди дає рядок
+            raise RuntimeError(f"upsert оголошення {offer.id} не повернув id")
+
+        created = previous is None
+        changed = previous is not None and _content_changed(previous, values)
+        # Перший зліпок пишеться разом із оголошенням, далі — лише на зміну.
+        if created or changed:
+            self._session.add(_snapshot_row(listing_id, values))
+        await self._sync_photos(listing_id, offer)
+
+        return StoredListing(
+            listing_id=listing_id,
+            olx_id=offer.id,
+            created=created,
+            changed=changed,
+            published_at=offer.created_time,
+        )
+
+    async def _load_previous(self, olx_ids: Iterable[int]) -> dict[int, _Snapshot]:
+        """Стан відомих оголошень до запису — одним запитом на всю пачку."""
+        ids = set(olx_ids)
+        if not ids:
+            return {}
+        rows = await self._session.execute(
+            select(
+                Listing.olx_id,
+                Listing.id,
+                Listing.title,
+                Listing.description,
+                Listing.price,
+                Listing.currency,
+                Listing.status,
+            ).where(Listing.olx_id.in_(ids))
+        )
+        return {
+            row.olx_id: _Snapshot(
+                listing_id=row.id,
+                title=row.title,
+                description=row.description,
+                price=row.price,
+                currency=row.currency,
+                status=row.status,
+            )
+            for row in rows
+        }
+
+    async def _sync_photos(self, listing_id: int, offer: Offer) -> None:
+        """Привести `listing_photos` у відповідність до відповіді OLX.
+
+        Зберігається **шаблон** посилання з `{width}x{height}` — підставити
+        розмір можна будь-коли, а відновити шаблон із підставленого URL уже ні.
+
+        Набір фото змінюється рідко, тому спершу порівнюємо і в переважній
+        більшості проходів не робимо нічого. Коли зміна є — оновлюємо фото на
+        своїх позиціях (`ON CONFLICT (listing_id, position)`) і прибираємо
+        хвіст, що лишився від довшого набору. «Видалити все й вставити наново»
+        було б простіше, але два одночасні проходи по спільному оголошенню
+        зійшлися б на унікальному індексі позицій.
+        """
+        urls = [photo.link_template for photo in offer.photos]
+        current = list(
+            await self._session.scalars(
+                select(ListingPhoto.url)
+                .where(ListingPhoto.listing_id == listing_id)
+                .order_by(ListingPhoto.position)
+            )
+        )
+        if current == urls:
+            return
+        if urls:
+            rows = pg_insert(ListingPhoto).values(
+                [
+                    # phash поки NULL — завантаження й хешування картинок це хвиля 3.
+                    {"listing_id": listing_id, "url": url, "position": position}
+                    for position, url in enumerate(urls)
+                ]
+            )
+            await self._session.execute(
+                rows.on_conflict_do_update(
+                    index_elements=[ListingPhoto.listing_id, ListingPhoto.position],
+                    set_={"url": rows.excluded.url},
+                )
+            )
+        if len(current) > len(urls):
+            await self._session.execute(
+                delete(ListingPhoto).where(
+                    ListingPhoto.listing_id == listing_id, ListingPhoto.position >= len(urls)
+                )
+            )
+
+
+def _listing_values(offer: Offer) -> dict[str, Any]:
+    """`Offer` → колонки `listings`.
+
+    `last_seen_at` ставиться завжди: сам факт появи у видачі означає, що
+    оголошення живе. `status` з тієї ж причини — `active`: у пошук потрапляють
+    лише активні (`docs/olx-api/README.md`, §7).
+    """
+    price = offer.price
+    location = offer.location
+    return {
+        "olx_id": offer.id,
+        "url": offer.url,
+        "title": offer.title,
+        "description": offer.description or None,
+        "price": price.value if price else None,
+        "currency": _clip(price.currency, 3) if price else None,
+        "published_at": offer.created_time,
+        "refreshed_at": offer.last_refresh_time,
+        "category_id": offer.category_id,
+        "category_type": _clip(offer.category_type, 64),
+        "region_id": location.region_id,
+        "region_name": _clip(location.region_name, 120),
+        "city_id": location.city_id,
+        "city_name": _clip(location.city_name, 120),
+        "district_id": location.district_id,
+        "district_name": _clip(location.district_name, 120),
+        "latitude": offer.latitude,
+        "longitude": offer.longitude,
+        "seller_id": offer.seller_id,
+        "seller_name": _clip(offer.seller_name, 200),
+        "seller_is_business": offer.business,
+        "raw": offer.raw,
+        "status": ListingStatus.ACTIVE,
+        "last_seen_at": func.now(),
+        # Заділ під дедуплікацію (хвиля 3): самі колонки логікою MVP не
+        # використовуються, але заповнювати їх треба вже зараз — інакше
+        # пошук перепостів стартує з порожньою історією.
+        "description_normalized": _normalized(offer.description),
+        "address_normalized": _normalized(location.as_text),
+    }
+
+
+def _snapshot_row(listing_id: int, values: dict[str, Any]) -> ListingSnapshot:
+    return ListingSnapshot(
+        listing_id=listing_id,
+        price=values["price"],
+        currency=values["currency"],
+        title=values["title"],
+        description=values["description"],
+        status=values["status"],
+    )
+
+
+def _content_changed(previous: _Snapshot, values: dict[str, Any]) -> bool:
+    """Чи змінилося те, заради чого ведеться історія.
+
+    Порівнюються лише поля зліпка. `last_refresh_time` сюди не входить
+    навмисно: підняття оголошення — не зміна його змісту, а якби входило,
+    зліпок писався б мало не на кожну перевірку.
+    """
+    return (
+        previous.title != values["title"]
+        or previous.description != values["description"]
+        # Decimal порівнюється за значенням, тож 4500 == 4500.00.
+        or previous.price != values["price"]
+        or previous.currency != values["currency"]
+        or previous.status is not values["status"]
+    )
+
+
+def _clip(value: str | None, limit: int) -> str | None:
+    """Обрізати рядок під довжину колонки.
+
+    Довжини взяті з обмежень зовнішнього формату (`docs/schema.md`), але API
+    OLX неофіційне: несподівано довга назва міста не має валити весь прохід
+    опитування помилкою вставки.
+    """
+    if value is None:
+        return None
+    if len(value) <= limit:
+        return value
+    logger.warning("Значення довше за %s символів — обрізаю: %r", limit, value[: limit + 20])
+    return value[:limit]
+
+
+def _normalized(value: str | None) -> str | None:
+    """Текст без розділових знаків, зайвих пробілів і регістру.
+
+    Саме в такому вигляді його порівнюватиме `pg_trgm` при пошуку перепостів.
+    """
+    if not value:
+        return None
+    collapsed = " ".join(_NON_WORD_RE.sub(" ", value.lower()).split())
+    return collapsed or None

@@ -25,12 +25,14 @@ apps/
       api/
         deps.py   # спільні залежності, зокрема get_current_user
         routes/   # ендпоінти: health, auth, users, filters
-      core/       # config, db, redis, logging, security, errors, token_store
+      core/       # config, db, redis, logging, security, errors, token_store,
+                  # locks (координація воркерів), loop (event loop воркера)
       models/     # SQLAlchemy-моделі (див. docs/schema.md)
       olx/        # клієнт до API OLX: client, params, models, tls, text
       schemas/    # Pydantic: контракт HTTP-шару
-      services/   # бізнес-логіка, окремо від маршрутів
-      tasks/      # Celery-задачі (поки лише heartbeat)
+      services/   # бізнес-логіка, окремо від маршрутів:
+                  # auth, filters, polling (опитування), listings (запис оголошень)
+      tasks/      # Celery-задачі: polling (планувальник + прохід), heartbeat
     alembic/      # міграції
     tests/        # pytest + httpx.AsyncClient проти справжньої БД
       olx/        # офлайн-тести клієнта проти зразків docs/olx-api/samples
@@ -225,20 +227,59 @@ make test-live     # тести, які реально ходять в OLX (ма
 
 Поза Docker: `cd apps/api && uv run pytest`, задавши `TEST_DATABASE_URL`.
 
-## Черги
+## Черги й опитування фільтрів
 
 `worker` і `beat` — це той самий образ, що й `api`, лише з іншою командою запуску.
-У розкладі є одна демонстраційна задача `heartbeat`: раз на 5 хвилин beat ставить
-її в чергу, worker виконує й пише рядок у лог. Вона потрібна тільки щоб довести,
-що ланцюг beat → Redis → worker живий — наступна хвиля її замінить.
+У розкладі дві задачі: `schedule_due_filters` (те, заради чого існує сервіс) і
+демонстраційний `heartbeat`, який просто доводить, що ланцюг beat → Redis →
+worker живий.
 
-```bash
-make logs-beat     # "Scheduler: Sending due task heartbeat-every-5-minutes"
-make logs-worker   # "heartbeat: ланцюг beat→worker живий (...)"
+```
+beat  ──10 с──▶ schedule_due_filters  ──▶ по задачі poll_filter на кожен фільтр
+                                              │
+                                              ├─ лок на filter_id (Redis, TTL)
+                                              ├─ слот «можна в OLX» (глобальний ліміт)
+                                              ├─ GET /api/v1/offers/ (created_at:desc, 50)
+                                              ├─ listings + photos + snapshots
+                                              ├─ filter_matches  ← що нове ДЛЯ ФІЛЬТРА
+                                              └─ notifications (pending)  → доставка окремою задачею
 ```
 
-Період можна скоротити для перевірки: `CELERY_HEARTBEAT_INTERVAL_SECONDS=15` у
-`.env`, далі `docker compose up -d beat worker`.
+Планувальник свідомо ставить **окрему задачу на кожен фільтр**: одна велика,
+яка обходить усіх послідовно, зупинялася б на першому повільному.
+
+```bash
+make logs-beat     # "Scheduler: Sending due task schedule-due-filters"
+make logs-worker   # "Фільтр 1 «Смартфони»: сторінок=1, оголошень=50, ... сповіщень=3"
+```
+
+### Що вважається новим
+
+Чотири незалежні рубежі — детально в докстрінгу `app/services/polling.py`:
+
+1. **Новизна пофільтрова.** Орієнтир — `filter_matches`, а не наявність рядка в
+   `listings`: оголошення може вже бути в базі через чужий фільтр і при цьому
+   бути новим для цього.
+2. **Відсічка за віком** (`LISTING_MAX_AGE_DAYS`). OLX сортує видачу за часом
+   **підняття**, тож половина «найновішого» — старі оголошення, які щойно
+   підняли. Без цієї відсічки користувач отримав би підняття трирічної давнини.
+3. **Перший прохід нічого не шле.** Новий фільтр знаходить 50 давно існуючих
+   оголошень; надіслати їх усі означає, що бота вимкнуть у першу ж хвилину.
+   Перший прохід тихо засіває `filter_matches`.
+4. **Повторна відправка неможлива структурно** — `UNIQUE (filter_id, listing_id)`
+   на `notifications`.
+
+Опитування дочитує наступну сторінку, поки найстаріше оголошення поточної
+лишається невідомим (до `OLX_MAX_PAGES_PER_POLL` і жорсткої стелі `offset ≤ 1000`).
+
+### Ввічливість до OLX
+
+Три незалежні обмежувачі: пауза між запитами всередині `OlxClient`, рознесення
+задач у часі при постановці в чергу (i-й фільтр стартує через i×2 с) і
+глобальна межа одночасних запитів на весь воркер (`OLX_MAX_CONCURRENT_REQUESTS`,
+слоти в Redis). Фільтр, який падає раз за разом, пригальмовується бекофом, а
+`last_checked_at` оновлюється навіть після невдачі — інакше зламаний фільтр
+опитувався б у нескінченному циклі.
 
 ## Міграції
 
@@ -280,6 +321,10 @@ make format      # автоформат обох
 | `API_PORT` | Порт API на хості |
 | `CORS_ORIGINS` | Origin-и, яким дозволено CORS; кілька — через кому |
 | `CELERY_HEARTBEAT_INTERVAL_SECONDS` | Період демо-задачі heartbeat |
+| `FILTER_SCHEDULER_INTERVAL_SECONDS` | Крок сітки планувальника: як часто beat питає «кому пора» (не плутати з періодичністю самого фільтра) |
+| `OLX_MAX_PAGES_PER_POLL` | Скільки сторінок максимум дочитувати за прохід, поки найстаріше оголошення сторінки невідоме |
+| `OLX_MAX_CONCURRENT_REQUESTS` | Глобальна межа одночасних запитів до OLX на весь воркер |
+| `LISTING_MAX_AGE_DAYS` | Вторинна відсічка новизни: старше — не привід для сповіщення, навіть якщо фільтр бачить його вперше |
 | `JWT_SECRET_KEY` | Секрет підпису JWT. `make env` генерує його при створенні `.env`. Порожній припустимий лише при `ENVIRONMENT=local/dev` (тоді генерується тимчасовий і токени вмирають на рестарті); на `staging`/`prod` застосунок без нього не стартує |
 | `ACCESS_TOKEN_TTL_SECONDS` | Строк життя access-токена (900 = 15 хв) |
 | `REFRESH_TOKEN_TTL_SECONDS` | Строк життя refresh-токена (2592000 = 30 днів) |
