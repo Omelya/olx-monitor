@@ -1,0 +1,19 @@
+{
+  "data": [
+    {
+      "id": 13,
+      "name": "Івано-Франківська область",
+      "normalized_name": "if"
+    },
+    {
+      "id": 24,
+      "name": "Вінницька область",
+      "normalized_name": "vin"
+    },
+    {
+      "id": 22,
+      "name": "Волинська область",
+      "normalized_name": "vol"
+    }
+  ]
+}

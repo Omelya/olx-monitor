@@ -1,0 +1,70 @@
+{
+  "data": [],
+  "metadata": {
+    "total_elements": 0,
+    "visible_total_count": 0,
+    "promoted": [],
+    "search_id": "69B032D8FDE3706521B6994EBCCDBA1C",
+    "adverts": {
+      "places": null,
+      "config": {
+        "targeting": {
+          "env": "production",
+          "lang": "uk",
+          "account": "",
+          "segment": [],
+          "user_status": "0",
+          "cat_l0_id": "37",
+          "cat_l1_id": "44",
+          "cat_l2_id": "85",
+          "cat_l0": "elektronika",
+          "cat_l0_path": "elektronika",
+          "cat_l1": "telefony-i-aksesuary",
+          "cat_l1_path": "telefony-i-aksesuary",
+          "cat_l2": "mobilnye-telefony-smartfony",
+          "cat_l2_path": "mobilnye-telefony-smartfony",
+          "cat_l0_name": "Телефони та аксесуари",
+          "cat_l1_name": "Електроніка",
+          "cat_l2_name": "Смартфони / мобільні телефони",
+          "cat_id": "37|44|85",
+          "private_business": "all",
+          "offer_seek": "all",
+          "view": "list",
+          "region_id": "13",
+          "region": "if",
+          "subregion": "galich",
+          "city_id": "5",
+          "city": "galich",
+          "currency": "UAH",
+          "search_engine_input": "",
+          "page": "1",
+          "app_version": "",
+          "state": [
+            "used"
+          ],
+          "price": [
+            "2000-2999",
+            "3000-4999",
+            "5000-9999",
+            "10000-19999"
+          ]
+        }
+      }
+    },
+    "search_suggestion": {
+      "type": "no_results_delivery",
+      "url": "https://www.olx.ua/api/v1/offers?category_id=85&region_id=17&city_id=5&filter_float_price%3Afrom=2000&filter_float_price%3Ato=12000&filter_enum_state%5B0%5D=used&owner_type=private&sort_by=created_at%3Adesc&currency=UAH&limit=3&strategy=delivery_included&offset=0",
+      "changes": {
+        "strategy": "delivery_included"
+      }
+    }
+  },
+  "links": {
+    "self": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&region_id=17&city_id=5&filter_float_price%3Afrom=2000&filter_float_price%3Ato=12000&filter_enum_state%5B0%5D=used&owner_type=private&sort_by=created_at%3Adesc&currency=UAH&limit=3"
+    },
+    "first": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&region_id=17&city_id=5&filter_float_price%3Afrom=2000&filter_float_price%3Ato=12000&filter_enum_state%5B0%5D=used&owner_type=private&sort_by=created_at%3Adesc&currency=UAH&limit=3&offset=0"
+    }
+  }
+}

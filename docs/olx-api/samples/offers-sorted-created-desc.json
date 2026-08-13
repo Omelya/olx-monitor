@@ -1,0 +1,705 @@
+{
+  "data": [
+    {
+      "id": 930885947,
+      "url": "https://www.olx.ua/d/uk/obyavlenie/samsung-galaxy-a51-64gb-ID10ZTXt.html",
+      "title": "Samsung Galaxy A51 64GB",
+      "last_refresh_time": "2026-08-12T00:34:34+03:00",
+      "created_time": "2026-08-04T21:10:45+03:00",
+      "valid_to_time": "2026-09-03T21:10:46+03:00",
+      "pushup_time": "2026-08-12T00:34:34+03:00",
+      "omnibus_pushup_time": "2026-08-12T00:34:34+03:00",
+      "description": "Продаю Samsung Galaxy A51 64 ГБ у хорошому стані.<br />\n-Екран цілий, без тріщин<br />\n-Телефон працює справно, без нарікань<br />\n- Усі функції (камери, Wi-Fi, Bluetooth, звук, сенсор) працюють<br />\n- Акумулятор тримає добре<br />\n- Скинутий до заводських налаштувань<br />\nКомплектація:<br />\n -Телефон<br />\n - Чохол<br />\n    Відправка OLX Доставкою або Новою поштою. Пишіть у повідомлення OLX — відповім на всі питання.<br />\nЦіна: 3 300 грн (можливий невеликий торг)",
+      "promotion": {
+        "highlighted": true,
+        "urgent": false,
+        "top_ad": true,
+        "options": [
+          "bundle_optimum"
+        ],
+        "b2c_ad_page": false,
+        "premium_ad_page": false
+      },
+      "params": [
+        {
+          "key": "mobile_phone_manufacturer",
+          "name": "Марка телефону",
+          "type": "select",
+          "value": {
+            "key": "2101",
+            "label": "Samsung"
+          }
+        },
+        {
+          "key": "state",
+          "name": "Стан",
+          "type": "select",
+          "value": {
+            "key": "used",
+            "label": "Вживане"
+          }
+        },
+        {
+          "key": "operating_system",
+          "name": "Операційна система",
+          "type": "select",
+          "value": {
+            "key": "1",
+            "label": "Android"
+          }
+        },
+        {
+          "key": "mobile_phone_diagonal",
+          "name": "Діагональ екрану",
+          "type": "select",
+          "value": {
+            "key": "6",
+            "label": "Більше 6\""
+          }
+        },
+        {
+          "key": "price",
+          "name": "Ціна за 1 шт.",
+          "type": "price",
+          "value": {
+            "value": 3300,
+            "type": "arranged",
+            "arranged": true,
+            "budget": false,
+            "currency": "UAH",
+            "negotiable": true,
+            "converted_value": null,
+            "previous_value": 3500,
+            "converted_previous_value": null,
+            "converted_currency": null,
+            "label": "3 300 грн.",
+            "previous_label": "3 500 грн."
+          }
+        }
+      ],
+      "key_params": [],
+      "business": false,
+      "user": {
+        "id": 2095053955,
+        "created": "2026-07-02T23:36:48+03:00",
+        "other_ads_enabled": true,
+        "name": "Valentin",
+        "logo": null,
+        "logo_ad_page": null,
+        "social_network_account_type": null,
+        "photo": null,
+        "banner_mobile": "",
+        "banner_desktop": "",
+        "company_name": "",
+        "about": "",
+        "b2c_business_page": false,
+        "is_online": false,
+        "last_seen": "2026-08-11T14:59:41+03:00",
+        "seller_type": null,
+        "uuid": "2354aa1c-45d0-4650-857e-e1f30a5f5cca"
+      },
+      "status": "active",
+      "contact": {
+        "name": "Valentun",
+        "phone": false,
+        "chat": true,
+        "negotiation": true,
+        "courier": true
+      },
+      "map": {
+        "zoom": 12,
+        "lat": 50.68097,
+        "lon": 30.21794,
+        "radius": 1,
+        "show_detailed": false
+      },
+      "location": {
+        "city": {
+          "id": 31495,
+          "name": "Гаврилівка",
+          "normalized_name": "gavrilovka_31495"
+        },
+        "region": {
+          "id": 25,
+          "name": "Київська область",
+          "normalized_name": "ko"
+        }
+      },
+      "photos": [
+        {
+          "id": 4996216593,
+          "filename": "cq4i0ovqme5h2-UA",
+          "rotation": 0,
+          "width": 1086,
+          "height": 1448,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/cq4i0ovqme5h2-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4996216594,
+          "filename": "eonqg99fgt1k1-UA",
+          "rotation": 0,
+          "width": 1086,
+          "height": 1448,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/eonqg99fgt1k1-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4996216595,
+          "filename": "1zbi2t8nm4jq-UA",
+          "rotation": 0,
+          "width": 1086,
+          "height": 1448,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/1zbi2t8nm4jq-UA/image;s={width}x{height}"
+        }
+      ],
+      "partner": null,
+      "category": {
+        "id": 85,
+        "type": "electronics"
+      },
+      "delivery": {
+        "rock": {
+          "offer_id": null,
+          "active": false,
+          "mode": null
+        }
+      },
+      "safedeal": {
+        "weight": 1,
+        "weight_grams": 1000,
+        "status": "active",
+        "safedeal_blocked": false,
+        "allowed_quantity": []
+      },
+      "shop": {
+        "subdomain": null
+      },
+      "isGpsrAvailable": false,
+      "offer_type": "offer",
+      "protect_phone": true
+    },
+    {
+      "id": 928314499,
+      "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-11-128-gb-ayfon-11-128-gb-ID10P70w.html",
+      "title": "Iphone 11 128 GB. Айфон 11 128 гб",
+      "last_refresh_time": "2026-08-11T22:02:35+03:00",
+      "created_time": "2026-07-07T20:40:43+03:00",
+      "valid_to_time": "2026-09-06T15:39:27+03:00",
+      "pushup_time": "2026-08-11T22:02:35+03:00",
+      "omnibus_pushup_time": "2026-08-11T22:02:35+03:00",
+      "description": "Продам смартфон з операційною системою iOS. Звертайтесь для деталей.<br />\nТелефон в гарному стані. Замінювався дисплей та акумулятор.<br />\nНеверлок. Акб 100%<br />\nВсі функції працюють.<br />\nВ комплекті: телефон+коробка+чохол<br />\nТоргу немає",
+      "promotion": {
+        "highlighted": true,
+        "urgent": false,
+        "top_ad": true,
+        "options": [
+          "bundle_optimum"
+        ],
+        "b2c_ad_page": false,
+        "premium_ad_page": false
+      },
+      "params": [
+        {
+          "key": "mobile_phone_manufacturer",
+          "name": "Марка телефону",
+          "type": "select",
+          "value": {
+            "key": "2065",
+            "label": "Apple"
+          }
+        },
+        {
+          "key": "state",
+          "name": "Стан",
+          "type": "select",
+          "value": {
+            "key": "used",
+            "label": "Вживане"
+          }
+        },
+        {
+          "key": "operating_system",
+          "name": "Операційна система",
+          "type": "select",
+          "value": {
+            "key": "2",
+            "label": "iOS"
+          }
+        },
+        {
+          "key": "mobile_phone_diagonal",
+          "name": "Діагональ екрану",
+          "type": "select",
+          "value": {
+            "key": "6",
+            "label": "Більше 6\""
+          }
+        },
+        {
+          "key": "price",
+          "name": "Ціна за 1 шт.",
+          "type": "price",
+          "value": {
+            "value": 6200,
+            "type": "price",
+            "arranged": false,
+            "budget": false,
+            "currency": "UAH",
+            "negotiable": false,
+            "converted_value": null,
+            "previous_value": 6400,
+            "converted_previous_value": null,
+            "converted_currency": null,
+            "label": "6 200 грн.",
+            "previous_label": "6 400 грн."
+          }
+        }
+      ],
+      "key_params": [],
+      "business": true,
+      "user": {
+        "id": 2067719925,
+        "created": "2025-01-22T21:45:22+02:00",
+        "other_ads_enabled": true,
+        "name": "Олександр",
+        "logo": null,
+        "logo_ad_page": null,
+        "social_network_account_type": null,
+        "photo": null,
+        "banner_mobile": "",
+        "banner_desktop": "",
+        "company_name": "",
+        "about": "",
+        "b2c_business_page": false,
+        "is_online": false,
+        "last_seen": "2026-08-10T19:55:48+03:00",
+        "seller_type": null,
+        "uuid": "aa5e7571-d457-4e0b-997d-bf5595e39663"
+      },
+      "status": "active",
+      "contact": {
+        "name": "Олександр",
+        "phone": true,
+        "chat": true,
+        "negotiation": false,
+        "courier": true
+      },
+      "map": {
+        "zoom": 14,
+        "lat": 50.24474,
+        "lon": 28.6856,
+        "radius": 0,
+        "show_detailed": false
+      },
+      "location": {
+        "city": {
+          "id": 324,
+          "name": "Житомир",
+          "normalized_name": "zhitomir"
+        },
+        "district": {
+          "id": 174,
+          "name": "Музична фабрика"
+        },
+        "region": {
+          "id": 6,
+          "name": "Житомирська область",
+          "normalized_name": "zht"
+        }
+      },
+      "photos": [
+        {
+          "id": 4993797140,
+          "filename": "4itl3cxci3dt2-UA",
+          "rotation": 0,
+          "width": 868,
+          "height": 1160,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/4itl3cxci3dt2-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4993797141,
+          "filename": "sh742wcm8us01-UA",
+          "rotation": 0,
+          "width": 868,
+          "height": 1160,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/sh742wcm8us01-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4993797142,
+          "filename": "0l1ogcaik6dy-UA",
+          "rotation": 0,
+          "width": 868,
+          "height": 1160,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/0l1ogcaik6dy-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4993797143,
+          "filename": "gpdwnicjhpwl2-UA",
+          "rotation": 0,
+          "width": 868,
+          "height": 1160,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/gpdwnicjhpwl2-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4993797144,
+          "filename": "b2eukm7xpeph3-UA",
+          "rotation": 0,
+          "width": 868,
+          "height": 1160,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/b2eukm7xpeph3-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4993797145,
+          "filename": "g7a4xtjp8ht8-UA",
+          "rotation": 0,
+          "width": 1160,
+          "height": 868,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/g7a4xtjp8ht8-UA/image;s={width}x{height}"
+        }
+      ],
+      "partner": null,
+      "category": {
+        "id": 85,
+        "type": "electronics"
+      },
+      "delivery": {
+        "rock": {
+          "offer_id": null,
+          "active": false,
+          "mode": null
+        }
+      },
+      "safedeal": {
+        "weight": 1,
+        "weight_grams": 1000,
+        "status": "active",
+        "safedeal_blocked": false,
+        "allowed_quantity": []
+      },
+      "shop": {
+        "subdomain": null
+      },
+      "isGpsrAvailable": false,
+      "offer_type": "offer",
+      "protect_phone": false
+    },
+    {
+      "id": 931025443,
+      "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-12-64-gb-black-ID110ufp.html",
+      "title": "iPhone 12 64 GB Black",
+      "last_refresh_time": "2026-08-06T14:06:46+03:00",
+      "created_time": "2026-08-06T14:04:22+03:00",
+      "valid_to_time": "2026-09-05T14:04:22+03:00",
+      "pushup_time": null,
+      "description": "Продам iPhone 12 на 64 ГБ у хорошому стані.<br />\n<br />\nХарактеристики:<br />\n<br />\n* Пам’ять: 64 ГБ<br />\n* Колір: Black (чорний)<br />\n* Стан акумулятора: 75%<br />\n* Face ID працює<br />\n* Усі функції повністю справні: камери, динаміки, мікрофони, Wi-Fi, Bluetooth, мобільний зв’язок — без зауважень.<br />\n<br />\nСтан:<br />\nТелефон повністю справний. На корпусі є незначні сліди використання (легкі подряпини), екран без тріщин. Використовувався дбайливо.",
+      "promotion": {
+        "highlighted": true,
+        "urgent": false,
+        "top_ad": true,
+        "options": [
+          "bundle_basic"
+        ],
+        "b2c_ad_page": false,
+        "premium_ad_page": false
+      },
+      "params": [
+        {
+          "key": "mobile_phone_manufacturer",
+          "name": "Марка телефону",
+          "type": "select",
+          "value": {
+            "key": "2065",
+            "label": "Apple"
+          }
+        },
+        {
+          "key": "state",
+          "name": "Стан",
+          "type": "select",
+          "value": {
+            "key": "used",
+            "label": "Вживане"
+          }
+        },
+        {
+          "key": "operating_system",
+          "name": "Операційна система",
+          "type": "select",
+          "value": {
+            "key": "2",
+            "label": "iOS"
+          }
+        },
+        {
+          "key": "mobile_phone_diagonal",
+          "name": "Діагональ екрану",
+          "type": "select",
+          "value": {
+            "key": "6",
+            "label": "Більше 6\""
+          }
+        },
+        {
+          "key": "price",
+          "name": "Ціна за 1 шт.",
+          "type": "price",
+          "value": {
+            "value": 10000,
+            "type": "price",
+            "arranged": false,
+            "budget": false,
+            "currency": "UAH",
+            "negotiable": false,
+            "converted_value": null,
+            "previous_value": 11900,
+            "converted_previous_value": null,
+            "converted_currency": null,
+            "label": "10 000 грн.",
+            "previous_label": "11 900 грн."
+          }
+        }
+      ],
+      "key_params": [],
+      "business": false,
+      "user": {
+        "id": 1091925015,
+        "created": "2023-05-23T17:01:36+03:00",
+        "other_ads_enabled": true,
+        "name": "Anton",
+        "logo": null,
+        "logo_ad_page": null,
+        "social_network_account_type": null,
+        "photo": null,
+        "banner_mobile": "",
+        "banner_desktop": "",
+        "company_name": "",
+        "about": "",
+        "b2c_business_page": false,
+        "is_online": false,
+        "last_seen": "2026-08-11T23:27:04+03:00",
+        "seller_type": null,
+        "uuid": "ee7f11ca-e6e1-4907-8bab-131f48c3e03f"
+      },
+      "status": "active",
+      "contact": {
+        "name": "Anton",
+        "phone": false,
+        "chat": true,
+        "negotiation": false,
+        "courier": true
+      },
+      "map": {
+        "zoom": 12,
+        "lat": 50.45964,
+        "lon": 30.61717,
+        "radius": 3,
+        "show_detailed": false
+      },
+      "location": {
+        "city": {
+          "id": 268,
+          "name": "Київ",
+          "normalized_name": "kiev"
+        },
+        "district": {
+          "id": 7,
+          "name": "Дніпровський"
+        },
+        "region": {
+          "id": 25,
+          "name": "Київська область",
+          "normalized_name": "ko"
+        }
+      },
+      "photos": [
+        {
+          "id": 4997848204,
+          "filename": "ofh00ogv1nsl1-UA",
+          "rotation": 0,
+          "width": 750,
+          "height": 1000,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/ofh00ogv1nsl1-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4997848205,
+          "filename": "p22t5n8320jk-UA",
+          "rotation": 0,
+          "width": 1000,
+          "height": 945,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/p22t5n8320jk-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4997848206,
+          "filename": "hde8iz7cgn5o2-UA",
+          "rotation": 0,
+          "width": 1000,
+          "height": 861,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/hde8iz7cgn5o2-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4997848207,
+          "filename": "59eflezetgp02-UA",
+          "rotation": 0,
+          "width": 963,
+          "height": 1000,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/59eflezetgp02-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4997848208,
+          "filename": "zbv9frkg2zmq-UA",
+          "rotation": 0,
+          "width": 1000,
+          "height": 609,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/zbv9frkg2zmq-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4997848209,
+          "filename": "l1msweomv8kr3-UA",
+          "rotation": 0,
+          "width": 717,
+          "height": 1000,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/l1msweomv8kr3-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4997848210,
+          "filename": "36ktii2iuuub2-UA",
+          "rotation": 0,
+          "width": 964,
+          "height": 1000,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/36ktii2iuuub2-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4997848211,
+          "filename": "c8eb5qdhcj2p3-UA",
+          "rotation": 0,
+          "width": 1000,
+          "height": 782,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/c8eb5qdhcj2p3-UA/image;s={width}x{height}"
+        }
+      ],
+      "partner": null,
+      "category": {
+        "id": 85,
+        "type": "electronics"
+      },
+      "delivery": {
+        "rock": {
+          "offer_id": null,
+          "active": false,
+          "mode": null
+        }
+      },
+      "safedeal": {
+        "weight": 1,
+        "weight_grams": 1000,
+        "status": "active",
+        "safedeal_blocked": false,
+        "allowed_quantity": []
+      },
+      "shop": {
+        "subdomain": null
+      },
+      "isGpsrAvailable": false,
+      "offer_type": "offer",
+      "protect_phone": true
+    }
+  ],
+  "metadata": {
+    "total_elements": 1000,
+    "visible_total_count": 75796,
+    "promoted": [
+      0,
+      1,
+      2,
+      13,
+      14,
+      15,
+      26,
+      27,
+      28
+    ],
+    "search_id": "978A76B7A803F02EA1C25546AA0FF35F",
+    "adverts": {
+      "places": null,
+      "config": {
+        "targeting": {
+          "env": "production",
+          "lang": "uk",
+          "account": "",
+          "segment": [],
+          "user_status": "0",
+          "cat_l0_id": "37",
+          "cat_l1_id": "44",
+          "cat_l2_id": "85",
+          "cat_l0": "elektronika",
+          "cat_l0_path": "elektronika",
+          "cat_l1": "telefony-i-aksesuary",
+          "cat_l1_path": "telefony-i-aksesuary",
+          "cat_l2": "mobilnye-telefony-smartfony",
+          "cat_l2_path": "mobilnye-telefony-smartfony",
+          "cat_l0_name": "Телефони та аксесуари",
+          "cat_l1_name": "Електроніка",
+          "cat_l2_name": "Смартфони / мобільні телефони",
+          "cat_id": "37|44|85",
+          "private_business": "all",
+          "offer_seek": "all",
+          "view": "list",
+          "currency": "UAH",
+          "search_engine_input": "",
+          "page": "1",
+          "app_version": ""
+        }
+      }
+    },
+    "source": {
+      "promoted": [
+        0,
+        1,
+        2,
+        13,
+        14,
+        15,
+        26,
+        27,
+        28
+      ],
+      "organic": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        29,
+        30,
+        31,
+        32,
+        33
+      ]
+    }
+  },
+  "links": {
+    "self": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&limit=25&sort_by=created_at%3Adesc"
+    },
+    "next": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&limit=25&sort_by=created_at%3Adesc&offset=25"
+    },
+    "first": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&limit=25&sort_by=created_at%3Adesc&offset=0"
+    }
+  }
+}
