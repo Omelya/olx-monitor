@@ -130,6 +130,11 @@ def save_sample(name: str, payload, *, trim_data: int | None = 2) -> None:
     os.makedirs(SAMPLES_DIR, exist_ok=True)
     if trim_data and isinstance(payload, dict) and isinstance(payload.get("data"), list):
         payload = dict(payload, data=payload["data"][:trim_data])
+    # metadata.adverts is several KB of ad-serving/targeting config that says
+    # nothing about the offer schema — drop it so the samples stay readable.
+    md = payload.get("metadata") if isinstance(payload, dict) else None
+    if isinstance(md, dict) and "adverts" in md:
+        payload = dict(payload, metadata={**md, "adverts": "<stripped by probe.py>"})
     with open(os.path.join(SAMPLES_DIR, name), "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
     print(f"       -> samples/{name}")
@@ -161,7 +166,7 @@ def probe_offers(cache: bool) -> None:
     report("offset=40 (pagination)", f("/api/v1/offers/", {"query": "iphone", "offset": 40, "limit": 2}))
 
     combined = report("combined realistic filter", f("/api/v1/offers/", {
-        "category_id": 85, "region_id": 17, "city_id": 5,
+        "category_id": 85, "region_id": 25, "city_id": 268,
         "filter_float_price:from": 2000, "filter_float_price:to": 12000,
         "filter_enum_state[0]": "used", "owner_type": "private",
         "sort_by": "created_at:desc", "currency": "UAH", "limit": 3}))
@@ -184,15 +189,26 @@ def probe_single(cache: bool) -> None:
     if single:
         save_sample("offer-single-active.json", single, trim_data=None)
 
-    # A very low id is almost certainly long gone -> shows the "dead" shape.
-    dead = f("/api/v1/offers/1/")
-    report("GET offers/1 (expected dead)", dead, note=dead["body"][:90].replace("\n", " "))
-    save_sample("offer-single-missing.json",
-                as_json(dead) or {"_raw_body": dead["body"], "_status": dead["status"]},
+    # Liveness has THREE distinct outcomes, not two. 893603829 was posted on
+    # 2025-07-14 and is still up; ids adjacent to it were created in the same
+    # second and have since been taken down, which is how a removed ad is
+    # reproducible without knowing one in advance.
+    liveness = {}
+    for label, oid in (("never existed (id=1)", 1),
+                       ("out of range", 999999999999),
+                       ("removed / expired", 893603830),
+                       ("still live", 893603829)):
+        res = f(f"/api/v1/offers/{oid}/")
+        body = res["body"][:120].replace("\n", " ")
+        report(f"GET offers/{oid} — {label}", res, note=body)
+        liveness[label] = {"id": oid, "http_status": res["status"],
+                           "body": as_json(res) if res["status"] != 200 else "<full offer omitted>"}
+    save_sample("offer-liveness-states.json",
+                {"_note": "How the API answers for live vs removed vs non-existent ads. "
+                          "410 + [] means the ad existed and is gone; 404 means the id "
+                          "never resolved at all.",
+                 "outcomes": liveness},
                 trim_data=None)
-
-    bogus = f("/api/v1/offers/999999999999/")
-    report("GET offers/999999999999 (bogus)", bogus, note=bogus["body"][:90].replace("\n", " "))
 
 
 def probe_dictionaries(cache: bool) -> None:
@@ -214,12 +230,20 @@ def probe_dictionaries(cache: bool) -> None:
         ("/api/v1/geo-encoder/cities/", {"region_id": 17}),     # 404 — must nest under region
         ("/api/v1/friendly-links/query-params/list/", {"category_id": 85}),  # 404
     ]
+    geo = {}
     for path, params in candidates:
         res = f(path, params)
         data = report(path, res, note="" if res["status"] == 200 else res["body"][:70])
         if res["status"] == 200 and data is not None:
-            base = path.strip("/").replace("/", "-")
-            save_sample(f"dict-{base}.json", data, trim_data=3)
+            body = data.get("data", data)
+            geo[path] = body[:5] if isinstance(body, list) else body
+    if geo:
+        save_sample("dict-geo.json",
+                    {"_note": "geo-encoder drill-down: regions -> cities -> districts. "
+                              "Lists trimmed to 5 entries each; cities/ defaults to 30 per "
+                              "page and accepts limit/offset.",
+                     "endpoints": geo},
+                    trim_data=None)
 
     # The search endpoint can also return the facet/filter definitions inline.
     filt = f("/api/v1/offers/", {"category_id": 85, "limit": 1,
