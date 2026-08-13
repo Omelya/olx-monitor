@@ -12,6 +12,11 @@ from app.schemas.auth import (
     RegisterRequest,
     TokenPair,
 )
+from app.schemas.channel import (
+    ChannelTestResult,
+    NotificationChannelRead,
+    TelegramLinkRead,
+)
 from app.schemas.filter import (
     FilterActiveUpdate,
     FilterCreate,
@@ -25,6 +30,7 @@ from app.schemas.filter import (
 from app.schemas.user import UserRead
 
 __all__ = [
+    "ChannelTestResult",
     "FilterActiveUpdate",
     "FilterCreate",
     "FilterParams",
@@ -33,10 +39,12 @@ __all__ = [
     "ItemState",
     "LoginRequest",
     "LogoutRequest",
+    "NotificationChannelRead",
     "OwnerType",
     "RefreshRequest",
     "RegisterRequest",
     "SortBy",
+    "TelegramLinkRead",
     "TokenPair",
     "UserRead",
 ]

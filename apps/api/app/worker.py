@@ -25,7 +25,7 @@ celery_app = Celery(
     "olx_monitor",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.tasks.heartbeat", "app.tasks.polling"],
+    include=["app.tasks.heartbeat", "app.tasks.polling", "app.tasks.delivery"],
 )
 
 celery_app.conf.update(
@@ -59,6 +59,13 @@ celery_app.conf.update(
             # Черга могла накопичити пропущені тіки, поки beat лежав; виконувати
             # їх усі підряд немає сенсу — потрібен лише найсвіжіший.
             "options": {"expires": settings.filter_scheduler_interval_seconds},
+        },
+        # Доставка того, що знайшло опитування. Окрема задача, а не хвіст
+        # `poll_filter`: похід в OLX і похід у Telegram не мають падати разом.
+        "deliver-pending-notifications": {
+            "task": "app.tasks.delivery.deliver_pending_notifications",
+            "schedule": float(settings.notification_delivery_interval_seconds),
+            "options": {"expires": settings.notification_delivery_interval_seconds},
         },
     },
 )

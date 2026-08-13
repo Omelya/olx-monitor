@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import Depends, Security
@@ -19,7 +20,9 @@ from app.core.errors import AuthenticationError
 from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.models import User
-from app.services import AuthService, FilterService
+from app.services import AuthService, ChannelService, FilterService
+from app.services.channels import TelegramUnavailableError
+from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
 
 #: `auto_error=False` — щоб на відсутній заголовок відповідав наш конверт
 #: помилки, а не голий `{"detail": "Not authenticated"}` від Starlette.
@@ -42,8 +45,27 @@ def get_filter_service(session: SessionDep) -> FilterService:
     return FilterService(session)
 
 
+def get_channel_service(session: SessionDep) -> ChannelService:
+    return ChannelService(session)
+
+
+async def get_telegram_transport() -> AsyncIterator[TelegramTransport]:
+    """Клієнт Telegram на один запит; сесія закривається після відповіді.
+
+    Без токена — 503 з машиночитним кодом, а не 500: «бот не налаштований» це
+    стан розгортання, який фронтенд має вміти показати словами.
+    """
+    try:
+        async with open_transport() as transport:
+            yield transport
+    except TelegramNotConfiguredError as exc:
+        raise TelegramUnavailableError(str(exc)) from exc
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
+ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
+TelegramDep = Annotated[TelegramTransport, Depends(get_telegram_transport)]
 
 
 def _extract_token(credentials: HTTPAuthorizationCredentials | None) -> str:

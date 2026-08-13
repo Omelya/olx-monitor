@@ -104,6 +104,44 @@ class Settings(BaseSettings):
     #: «найновішої» видачі — саме такі).
     listing_max_age_days: int = 3
 
+    # ── Telegram ─────────────────────────────────────────────────────
+    #: Токен бота від @BotFather. Порожній — штатний стан: бот тоді не
+    #: запускається (див. `app/bot.py`), доставка мовчки пропускає цикл, а
+    #: решта стека працює як завжди.
+    telegram_bot_token: SecretStr | None = None
+    #: @username бота — потрібен рівно для deep link `https://t.me/<bot>?start=`.
+    #: Якщо не заданий, а токен є, застосунок дізнається його сам через `getMe`
+    #: і запам'ятає (`app/telegram/identity.py`).
+    telegram_bot_username: str | None = None
+    #: Скільки живе одноразовий код прив'язки. 15 хв: посилання відкривають
+    #: одразу, а прострочений код — це просто «попроси нове».
+    telegram_link_token_ttl_seconds: int = 15 * 60
+    #: Скільки разів повторити відправку після мережевого збою або 5xx.
+    telegram_send_max_retries: int = 3
+    telegram_retry_backoff_seconds: float = 1.0
+    telegram_retry_backoff_max_seconds: float = 30.0
+    #: Стеля очікування за `retry_after` з 429. Якщо Telegram просить чекати
+    #: довше — тримати процес воркера цим не можна: сповіщення лишається
+    #: `pending` і піде наступним циклом.
+    telegram_max_retry_after_seconds: float = 30.0
+    #: Мінімальна пауза між повідомленнями в ОДИН чат. Ліміт Telegram —
+    #: приблизно одне повідомлення на секунду на чат; беремо з запасом.
+    telegram_min_interval_per_chat_seconds: float = 1.5
+    #: Скільки повідомлень максимум піде в один чат за один прохід доставки.
+    #: Пачка з тридцяти новинок інакше перетворилася б на обстріл; решта
+    #: лишається `pending` і поїде наступним циклом.
+    telegram_max_messages_per_chat_per_run: int = 10
+    #: Скільки символів опису лишати в повідомленні.
+    telegram_description_max_chars: int = 220
+
+    # ── Доставка сповіщень ───────────────────────────────────────────
+    #: Як часто beat запускає доставку `pending`-сповіщень.
+    notification_delivery_interval_seconds: int = 15
+    #: Скільки сповіщень задача бере за один прохід.
+    notification_delivery_batch_size: int = 50
+    #: TTL локу доставки: захист від двох задач, які шлють ту саму чергу.
+    notification_delivery_lock_ttl_seconds: int = 300
+
     # ── Автентифікація ───────────────────────────────────────────────
     #: Секрет для підпису JWT. У коді його немає і бути не може: значення
     #: приходить лише з env (`make env` генерує його при створенні .env).
@@ -212,6 +250,14 @@ class Settings(BaseSettings):
         if self.jwt_secret_key is None:  # pragma: no cover — знято валідатором
             raise RuntimeError("JWT_SECRET_KEY не налаштований")
         return self.jwt_secret_key.get_secret_value()
+
+    @property
+    def telegram_token(self) -> str | None:
+        """Токен бота у відкритому вигляді або `None`, якщо він не заданий."""
+        if self.telegram_bot_token is None:
+            return None
+        token = self.telegram_bot_token.get_secret_value().strip()
+        return token or None
 
     @property
     def database_url(self) -> str:

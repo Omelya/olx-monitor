@@ -65,6 +65,22 @@ services:
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
 
+  bot:
+    build:
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-api:dev
+    # aiogram теж не вміє reload — той самий watchfiles, що й у worker/beat.
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - python -m app.bot
+      - /app/app
+    volumes:
+      - ./apps/api:/app
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+
   web:
     build:
       target: dev

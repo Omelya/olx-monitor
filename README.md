@@ -18,32 +18,37 @@
 
 ```
 apps/
-  api/            # FastAPI + Celery worker + beat (один пакет, різні entrypoint-и)
+  api/            # FastAPI + Celery worker + beat + Telegram-бот (один пакет)
     app/
       main.py     # FastAPI-застосунок, CORS, lifespan, метадані OpenAPI
       worker.py   # інстанс Celery (entrypoint для worker і beat)
+      bot.py      # entrypoint Telegram-бота (long polling)
       api/
         deps.py   # спільні залежності, зокрема get_current_user
-        routes/   # ендпоінти: health, auth, users, filters
+        routes/   # ендпоінти: health, auth, users, filters, channels
       core/       # config, db, redis, logging, security, errors, token_store,
                   # locks (координація воркерів), loop (event loop воркера)
       models/     # SQLAlchemy-моделі (див. docs/schema.md)
       olx/        # клієнт до API OLX: client, params, models, tls, text
+      telegram/   # межа з aiogram: transport, sender (ретраї, 429, темп),
+                  # messages (формат і екранування), handlers (/start), identity
       schemas/    # Pydantic: контракт HTTP-шару
-      services/   # бізнес-логіка, окремо від маршрутів:
-                  # auth, filters, polling (опитування), listings (запис оголошень)
-      tasks/      # Celery-задачі: polling (планувальник + прохід), heartbeat
+      services/   # бізнес-логіка, окремо від маршрутів: auth, filters,
+                  # polling, listings, channels, telegram_link, delivery
+      tasks/      # Celery-задачі: polling, delivery, heartbeat
     alembic/      # міграції
     tests/        # pytest + httpx.AsyncClient проти справжньої БД
       olx/        # офлайн-тести клієнта проти зразків docs/olx-api/samples
   web/            # Next.js 15 (App Router) — див. apps/web/README.md
     src/
-      app/        # (auth): /login, /register · (app): /filters* · api/auth: Route Handler-и
-      components/ # ui/ (shadcn), form/, auth/, filters/
+      app/        # (auth): /login, /register · (app): /filters*, /channels
+                  # api/auth: Route Handler-и
+      components/ # ui/ (shadcn), form/, auth/, filters/, channels/
       lib/
         api/      # schema.d.ts (згенерований з /openapi.json) + клієнт + помилки
         auth/     # httpOnly-куки, сесія, оновлення токена
         filters/  # Server Actions і читання фільтрів
+        channels/ # Server Actions і читання каналів сповіщень
       middleware.ts  # редіректи за станом сесії + оновлення access-токена
 docs/
   schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
@@ -87,6 +92,12 @@ http://localhost:3000 відкриє форму входу. Зареєструй
 
 Швидка перевірка самого бекенду, без UI: `make health`.
 
+Щоб оголошення почали приходити в Telegram, потрібен токен бота: створіть бота
+в [@BotFather](https://t.me/BotFather), покладіть `TELEGRAM_BOT_TOKEN` у `.env`,
+`docker compose up -d bot` — і на сторінці «Сповіщення» натисніть «Підключити
+Telegram». Без токена решта стека працює як завжди (див.
+[«Telegram: прив'язка й доставка»](#telegram-привязка-й-доставка)).
+
 > **Порти зайняті?** `POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `API_PORT`, `WEB_PORT`
 > у `.env` міняють лише хостову сторону — всередині docker-мережі порти незмінні.
 
@@ -96,7 +107,7 @@ http://localhost:3000 відкриє форму входу. Зареєструй
 make help        # усі команди зі описом
 make up-build    # підняти з перезбіркою образів
 make ps          # статус сервісів
-make logs        # логи всіх сервісів (є ще logs-api / logs-worker / logs-beat)
+make logs        # логи всіх сервісів (є ще logs-api / logs-worker / logs-beat / logs-bot)
 make health      # curl до /health
 make down        # зупинити (дані в томах лишаються)
 make clean       # зупинити І знести томи — дані буде втрачено
@@ -140,6 +151,10 @@ make clean       # зупинити І знести томи — дані буд
 | `PUT` | `/filters/{id}` | Оновити |
 | `PATCH` | `/filters/{id}/active` | Увімкнути/вимкнути — окремий маршрут, бо це найчастіша дія |
 | `DELETE` | `/filters/{id}` | Видалити |
+| `GET` | `/channels` | Канали сповіщень користувача |
+| `POST` | `/channels/telegram/link-token` | Одноразовий код + deep link `https://t.me/<bot>?start=…` |
+| `POST` | `/channels/{id}/test` | Тестове повідомлення в канал |
+| `DELETE` | `/channels/{id}` | Від'єднати канал |
 
 ### Автентифікація
 
@@ -153,9 +168,10 @@ refresh — 30 днів; обидва строки задаються env-змі
 
 ### Ізоляція користувачів
 
-Кожен запит до `/filters/*` перевіряє власника **в самому `WHERE`**. Чужий
-фільтр дає **404, а не 403**: 403 підтверджував би, що об'єкт існує, і дозволяв
-би перебором id вивчати чужі дані. На це є окремий тест.
+Кожен запит до `/filters/*` і `/channels/*` перевіряє власника **в самому
+`WHERE`**. Чужий фільтр чи канал дає **404, а не 403**: 403 підтверджував би,
+що об'єкт існує, і дозволяв би перебором id вивчати чужі дані. На це є окремі
+тести.
 
 ### Формат помилок
 
@@ -229,10 +245,10 @@ make test-live     # тести, які реально ходять в OLX (ма
 
 ## Черги й опитування фільтрів
 
-`worker` і `beat` — це той самий образ, що й `api`, лише з іншою командою запуску.
-У розкладі дві задачі: `schedule_due_filters` (те, заради чого існує сервіс) і
-демонстраційний `heartbeat`, який просто доводить, що ланцюг beat → Redis →
-worker живий.
+`worker`, `beat` і `bot` — це той самий образ, що й `api`, лише з іншою командою
+запуску. У розкладі три задачі: `schedule_due_filters` (те, заради чого існує
+сервіс), `deliver_pending_notifications` (доставка знайденого) і демонстраційний
+`heartbeat`, який просто доводить, що ланцюг beat → Redis → worker живий.
 
 ```
 beat  ──10 с──▶ schedule_due_filters  ──▶ по задачі poll_filter на кожен фільтр
@@ -281,6 +297,71 @@ make logs-worker   # "Фільтр 1 «Смартфони»: сторінок=1,
 `last_checked_at` оновлюється навіть після невдачі — інакше зламаний фільтр
 опитувався б у нескінченному циклі.
 
+## Telegram: прив'язка й доставка
+
+Останній крок MVP: користувач прив'язує Telegram і починає отримувати нові
+оголошення.
+
+```
+веб  ──POST /channels/telegram/link-token──▶  одноразовий код (15 хв)
+                                                     │  deep link
+                                                     ▼
+людина ──/start <token>──▶  bot (long polling)  ──▶ telegram_accounts.chat_id
+                                                    notification_channels (telegram, active)
+
+beat ──15 с──▶ deliver_pending_notifications
+                    ├─ лок на всю чергу (Redis, TTL)
+                    ├─ по одному: SELECT … FOR UPDATE SKIP LOCKED
+                    ├─ sendPhoto/sendMessage (HTML, ретраї, 429, темп на чат)
+                    └─ sent / failed + sent_at + error  ← фіксується одразу
+```
+
+**Бот — окремий сервіс, long polling.** Вебхук потребує публічного HTTPS-домену,
+polling працює з коробки. Уся обробка повідомлень — у `app/telegram/handlers.py`,
+тож перехід на вебхук колись торкнеться лише `app/bot.py`.
+
+**Без токена нічого не падає.** `TELEGRAM_BOT_TOKEN` порожній — сервіс `bot`
+чесно виходить із поясненням у лозі (код 0, без рестарт-циклу), задача доставки
+пише попередження й пропускає цикл, `POST /channels/{id}/test` віддає 503
+`telegram_not_configured`. Решта стека працює як завжди, сповіщення
+накопичуються `pending`.
+
+**Формат повідомлення** (`app/telegram/messages.py`): заголовок, ціна з
+позначкою «договірна», місто й район, приватна особа чи компанія, час, назва
+фільтра, обрізаний опис, посилання й перше фото (`{width}x{height}` → 1000×1000).
+Розмітка **HTML**, а не Markdown: у заголовках OLX регулярно трапляються `<`,
+`&` і `_`, і в HTML екранувати треба рівно три символи замість чотирнадцяти.
+Неекранований заголовок — це не «трохи негарно», а `can't parse entities`, тобто
+сповіщення, яке не дійшло.
+
+**Що робиться з відмовами Telegram** (`app/telegram/transport.py` перекладає
+статус у рішення):
+
+| Відповідь | Рішення |
+| --- | --- |
+| 429 з `retry_after` | Чекаємо рівно стільки, скільки просять. Якщо довше за `TELEGRAM_MAX_RETRY_AFTER_SECONDS` — лишаємо `pending` до наступного циклу, а не тримаємо процес воркера |
+| 403 (заблокували бота), «chat not found» | Канал **деактивується**, сповіщення → `failed`. Решта черги цього користувача цього проходу не чіпається |
+| Мережа, 5xx | Ретраї з бекофом 1→2→4 с; коли спроби скінчилися — `failed` із текстом помилки |
+| 400 на фото | Те саме повідомлення йде текстом: втратити сповіщення через картинку безглуздо |
+| 401 (зіпсований токен) | Прохід зупиняється; чужі канали не вимикаються — це наша поломка конфігурації |
+
+**Двічі одне й те саме не надсилається.** Рядок береться під лок і його статус
+фіксується **одразу після відправки**, а не в кінці пачки: падіння процесу
+посеред проходу коштує щонайбільше одного повтору, а не всієї черги. Зверху —
+`UNIQUE (filter_id, listing_id)` на `notifications` з попередньої задачі.
+
+**Темп.** Пауза між повідомленнями в один чат (`TelegramSender`) і стеля
+`TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN` на прохід: пачка з тридцяти новинок
+приходить порціями, а не обстрілом на 429.
+
+Користувач без активного каналу отримує `failed` з поясненням, а не вічний
+`pending`: інакше в день підключення Telegram на нього вивалилася б уся історія.
+
+```bash
+make logs-bot      # "Бот @… запущений: long polling" або чому не запустився
+make logs-worker   # "Доставка: надіслано=3, невдало=0, відкладено=0, каналів вимкнено=0"
+```
+
 ## Міграції
 
 Alembic налаштований на async engine. Уся схема створюється однією початковою
@@ -325,6 +406,10 @@ make format      # автоформат обох
 | `OLX_MAX_PAGES_PER_POLL` | Скільки сторінок максимум дочитувати за прохід, поки найстаріше оголошення сторінки невідоме |
 | `OLX_MAX_CONCURRENT_REQUESTS` | Глобальна межа одночасних запитів до OLX на весь воркер |
 | `LISTING_MAX_AGE_DAYS` | Вторинна відсічка новизни: старше — не привід для сповіщення, навіть якщо фільтр бачить його вперше |
+| `TELEGRAM_BOT_TOKEN` | Токен бота від @BotFather. Порожній припустимий: бот не стартує, доставка пропускає цикли, решта стека працює |
+| `TELEGRAM_BOT_USERNAME` | @username бота для deep link. Не заданий — застосунок спитає Telegram сам (`getMe`) і запам'ятає |
+| `NOTIFICATION_DELIVERY_INTERVAL_SECONDS` | Як часто beat запускає розсилку накопичених сповіщень |
+| `TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN` | Стеля повідомлень в один чат за прохід; решта чекає наступного циклу |
 | `JWT_SECRET_KEY` | Секрет підпису JWT. `make env` генерує його при створенні `.env`. Порожній припустимий лише при `ENVIRONMENT=local/dev` (тоді генерується тимчасовий і токени вмирають на рестарті); на `staging`/`prod` застосунок без нього не стартує |
 | `ACCESS_TOKEN_TTL_SECONDS` | Строк життя access-токена (900 = 15 хв) |
 | `REFRESH_TOKEN_TTL_SECONDS` | Строк життя refresh-токена (2592000 = 30 днів) |
@@ -359,7 +444,11 @@ standalone-збірка на `node server.js`.
 
 ## Що далі
 
-- Реальні Celery-задачі замість `heartbeat`: fetcher, який ходить в OLX за
-  активними фільтрами
-- Прив'язка Telegram і доставка сповіщень
-- Фронтенд поверх згенерованого з OpenAPI клієнта
+MVP замкнений: фільтр → опитування OLX → нове оголошення → повідомлення в
+Telegram. Далі напрошується:
+
+- історія сповіщень у веб-інтерфейсі (`notifications` уже все зберігають)
+- дедуплікація перепостів (`description_normalized`, `phash` — колонки готові)
+- сповіщення про зміну ціни (`listing_snapshots` уже пишуться)
+- довідники категорій і регіонів як власні ендпоінти-проксі — щоб у формі
+  фільтра з'явилися списки замість числових id

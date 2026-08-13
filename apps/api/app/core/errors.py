@@ -280,6 +280,22 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
             ],
         },
     ),
+    status.HTTP_502_BAD_GATEWAY: (
+        "Зовнішній сервіс не виконав запит",
+        {
+            "code": "telegram_send_failed",
+            "message": "Не вдалося надіслати повідомлення в Telegram",
+            "details": None,
+        },
+    ),
+    status.HTTP_503_SERVICE_UNAVAILABLE: (
+        "Функція недоступна в поточній конфігурації",
+        {
+            "code": "telegram_not_configured",
+            "message": "Telegram-бот не налаштований на сервері",
+            "details": None,
+        },
+    ),
 }
 
 
