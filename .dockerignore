@@ -1,0 +1,27 @@
+# Контекст збірки — корінь репо, тому вирізаємо все, що не потрібно образам.
+.git/
+.github/
+.env
+.env.*
+!.env.example
+
+**/node_modules/
+**/.next/
+**/out/
+**/build/
+
+**/__pycache__/
+**/*.py[cod]
+**/.venv/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.pytest_cache/
+**/celerybeat-schedule*
+
+**/.DS_Store
+**/*.log
+
+README.md
+NIGHTWORKER_REPORT.md
+Makefile
+docker-compose*.yml

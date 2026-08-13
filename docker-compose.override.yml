@@ -1,0 +1,70 @@
+# Dev-режим. Docker Compose підхоплює цей файл автоматично, тому локально
+# достатньо `docker compose up`. Що він додає:
+#   • hot reload для api/worker/beat/web (код монтується томом);
+#   • dev-стадії образів (ruff, mypy, watchfiles всередині);
+#   • проброс портів postgres і redis на хост — для psql / redis-cli / GUI.
+#
+# На проді цей файл НЕ використовується:
+#   docker compose -f docker-compose.yml up -d --build
+
+services:
+  postgres:
+    ports:
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+
+  redis:
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+
+  api:
+    build:
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-api:dev
+    command:
+      ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    volumes:
+      - ./apps/api:/app
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+
+  worker:
+    build:
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-api:dev
+    # У Celery немає вбудованого reload — перезапускаємо процес через watchfiles.
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - celery -A app.worker.celery_app worker --loglevel=info
+      - /app/app
+    volumes:
+      - ./apps/api:/app
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+
+  beat:
+    build:
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-api:dev
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - celery -A app.worker.celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule --pidfile=
+      - /app/app
+    volumes:
+      - ./apps/api:/app
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+
+  web:
+    build:
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-web:dev
+    command: ["pnpm", "dev"]
+    volumes:
+      - ./apps/web:/app
+      # Анонімні томи: node_modules і .next з образу не перетираються хостом.
+      - /app/node_modules
+      - /app/.next
