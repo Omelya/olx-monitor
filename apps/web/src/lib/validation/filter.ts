@@ -1,0 +1,118 @@
+import { z } from "zod";
+
+import type { Currency } from "@/lib/api/types";
+
+/**
+ * Валідація форми фільтра.
+ *
+ * Межі повторюють ті, що віддає `/openapi.json` (`FilterCreate`, `FilterParams`):
+ * так користувач бачить помилку одразу, без походу на бекенд. Бекенд усе одно
+ * перевіряє все повторно — тут це лише зручність.
+ *
+ * Усі поля в формі — рядки (так їх віддає `<input>`), а на виході схеми вже
+ * `number | null`: рівно те, що чекає API.
+ */
+
+export const NAME_MAX_LENGTH = 200;
+export const QUERY_MAX_LENGTH = 200;
+export const MAX_PRICE = 1_000_000_000_000;
+export const MIN_CHECK_INTERVAL_SECONDS = 180;
+export const MAX_CHECK_INTERVAL_SECONDS = 86_400;
+
+export const CURRENCIES: readonly Currency[] = ["UAH", "USD", "EUR"];
+
+/** Пресети інтервалу перевірки. Довільне число тут не потрібне — це не налаштування для інженера. */
+export const CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[] = [
+  { value: 180, label: "кожні 3 хвилини" },
+  { value: 300, label: "кожні 5 хвилин" },
+  { value: 600, label: "кожні 10 хвилин" },
+  { value: 1800, label: "кожні 30 хвилин" },
+  { value: 3600, label: "щогодини" },
+  { value: 10800, label: "кожні 3 години" },
+  { value: 43200, label: "двічі на добу" },
+  { value: 86400, label: "раз на добу" },
+];
+
+const DIGITS_ONLY = /^\d+$/;
+const PRICE_PATTERN = /^\d+([.,]\d{1,2})?$/;
+
+/** Порожній рядок = «не задано». Інакше — додатний цілий ідентифікатор OLX. */
+function optionalOlxId(label: string) {
+  return z
+    .string()
+    .trim()
+    .refine((value) => value === "" || DIGITS_ONLY.test(value), `${label}: тільки цифри`)
+    .refine(
+      (value) => value === "" || (Number(value) > 0 && Number.isSafeInteger(Number(value))),
+      `${label}: має бути числом більшим за нуль`,
+    )
+    .transform((value) => (value === "" ? null : Number(value)));
+}
+
+function optionalPrice(label: string) {
+  return z
+    .string()
+    .trim()
+    .refine(
+      (value) => value === "" || PRICE_PATTERN.test(value),
+      `${label}: введіть число, наприклад 15000`,
+    )
+    .refine(
+      (value) => value === "" || Number(value.replace(",", ".")) <= MAX_PRICE,
+      `${label}: завелике значення`,
+    )
+    .transform((value) => (value === "" ? null : Number(value.replace(",", "."))));
+}
+
+export const filterFormSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, "Дайте фільтру назву — за нею ви впізнаєте його у списку")
+      .max(NAME_MAX_LENGTH, `Назва задовга — максимум ${NAME_MAX_LENGTH} символів`),
+    query: z
+      .string()
+      .trim()
+      .max(QUERY_MAX_LENGTH, `Запит задовгий — максимум ${QUERY_MAX_LENGTH} символів`),
+    category_id: optionalOlxId("Категорія"),
+    region_id: optionalOlxId("Регіон"),
+    city_id: optionalOlxId("Місто"),
+    price_from: optionalPrice("Ціна від"),
+    price_to: optionalPrice("Ціна до"),
+    currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
+    // Рядком, бо саме так значення приходить із `<select>`; на виході — число.
+    check_interval_seconds: z
+      .string()
+      .refine((value) => DIGITS_ONLY.test(value), "Оберіть, як часто перевіряти")
+      .refine(
+        (value) =>
+          Number(value) >= MIN_CHECK_INTERVAL_SECONDS &&
+          Number(value) <= MAX_CHECK_INTERVAL_SECONDS,
+        `Інтервал має бути від ${MIN_CHECK_INTERVAL_SECONDS} до ${MAX_CHECK_INTERVAL_SECONDS} секунд`,
+      )
+      .transform(Number),
+    is_active: z.boolean(),
+  })
+  .refine(
+    (values) =>
+      values.price_from === null ||
+      values.price_to === null ||
+      values.price_from <= values.price_to,
+    { message: "Ціна «від» більша за ціну «до»", path: ["price_to"] },
+  )
+  .refine(
+    (values) =>
+      values.query !== "" ||
+      values.category_id !== null ||
+      values.region_id !== null ||
+      values.city_id !== null,
+    {
+      message:
+        "Заповніть хоча б пошуковий запит, категорію, регіон або місто — інакше фільтр охопить усе OLX",
+      path: ["query"],
+    },
+  );
+
+export type FilterFormInput = z.input<typeof filterFormSchema>;
+export type FilterFormValues = z.output<typeof filterFormSchema>;

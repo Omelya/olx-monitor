@@ -6,7 +6,7 @@ import { useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 
-/** Перезапитує серверний компонент, який ходить у `/health`. */
+/** Перезапитує серверні компоненти поточного маршруту — «спробувати ще раз». */
 export function RefreshButton() {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
