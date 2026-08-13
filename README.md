@@ -32,7 +32,15 @@ apps/
       tasks/      # Celery-задачі (поки лише heartbeat)
     alembic/      # міграції
     tests/        # pytest + httpx.AsyncClient проти справжньої БД
-  web/            # Next.js 15
+  web/            # Next.js 15 (App Router) — див. apps/web/README.md
+    src/
+      app/        # (auth): /login, /register · (app): /filters* · api/auth: Route Handler-и
+      components/ # ui/ (shadcn), form/, auth/, filters/
+      lib/
+        api/      # schema.d.ts (згенерований з /openapi.json) + клієнт + помилки
+        auth/     # httpOnly-куки, сесія, оновлення токена
+        filters/  # Server Actions і читання фільтрів
+      middleware.ts  # редіректи за станом сесії + оновлення access-токена
 docs/
   schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
 docker/           # Dockerfile.api, Dockerfile.web
@@ -69,9 +77,11 @@ make migrate             # alembic upgrade head
 | Health-check    | http://localhost:8000/health    |
 | OpenAPI (Swagger) | http://localhost:8000/docs    |
 
-Сторінка на http://localhost:3000 робить серверний запит до `GET /health` і показує
-стан PostgreSQL і Redis — якщо там зелено, увесь ланцюг web → api → (postgres, redis)
-працює.
+http://localhost:3000 відкриє форму входу. Зареєструйтеся, і одразу потрапите до
+списку фільтрів — далі створення, редагування, вмикання й видалення. Якщо
+реєстрація проходить, значить увесь ланцюг web → api → (postgres, redis) працює.
+
+Швидка перевірка самого бекенду, без UI: `make health`.
 
 > **Порти зайняті?** `POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `API_PORT`, `WEB_PORT`
 > у `.env` міняють лише хостову сторону — всередині docker-мережі порти незмінні.

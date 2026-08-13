@@ -9,7 +9,7 @@ WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 
 .PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat ps \
         health migrate migration downgrade shell psql redis-cli \
-        test test-verbose lint lint-api lint-web format typecheck check clean
+        test test-verbose generate-api lint lint-api lint-web format typecheck check clean
 
 help: ## Показати цей список команд
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -89,6 +89,12 @@ test: ## Тести API (pytest) в контейнері
 
 test-verbose: ## Те саме, але з переліком кожного тесту
 	$(COMPOSE) run --rm --build api pytest -v
+
+# ───────────────────────── Клієнт до API ──────────────────────────────
+# Типи фронтенду генеруються зі схеми живого API, а не пишуться руками —
+# інакше вони мовчки розійдуться з бекендом. Потрібен піднятий `api`.
+generate-api: ## Перегенерувати apps/web/src/lib/api/schema.d.ts з /openapi.json
+	$(COMPOSE) exec -e OPENAPI_URL=http://api:8000/openapi.json web pnpm generate:api
 
 # ──────────────────────────── Якість коду ─────────────────────────────
 lint: lint-api lint-web ## Лінтери на обох застосунках

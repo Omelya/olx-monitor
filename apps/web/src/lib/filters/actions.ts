@@ -1,0 +1,164 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+
+import type { ApiFailure, FieldErrors } from "@/lib/api/errors";
+import { apiMutate } from "@/lib/api/server";
+import type { FilterRead } from "@/lib/api/types";
+import { FILTERS_ROUTE, filterRoute } from "@/lib/routes";
+import { filterFormSchema } from "@/lib/validation/filter";
+
+import { formFieldsToParams } from "./params";
+
+/**
+ * Мутації фільтрів. Викликаються з клієнтських компонентів, виконуються на
+ * сервері — токен лишається в httpOnly-куці й до браузера не потрапляє.
+ *
+ * Дані з форми валідуються **тут ще раз**, тією самою zod-схемою: клієнтська
+ * валідація — це зручність, а не захист, і в Server Action може прилетіти
+ * що завгодно.
+ */
+
+export type ActionResult =
+  | { ok: true; filter: FilterRead }
+  | { ok: false; code: string; message: string; fieldErrors: FieldErrors };
+
+export type VoidActionResult =
+  { ok: true } | { ok: false; code: string; message: string; fieldErrors: FieldErrors };
+
+/**
+ * `params.price_to` → `price_to`.
+ *
+ * Бекенд адресує поля так, як вони лежать у тілі запиту, а у формі вкладеності
+ * немає: `params` там розкладені в плоскі поля.
+ */
+function mapFieldErrors(fieldErrors: FieldErrors): FieldErrors {
+  const mapped: FieldErrors = {};
+  for (const [field, message] of Object.entries(fieldErrors)) {
+    mapped[field.startsWith("params.") ? field.slice("params.".length) : field] = message;
+  }
+  return mapped;
+}
+
+function toFailure(failure: ApiFailure): {
+  ok: false;
+  code: string;
+  message: string;
+  fieldErrors: FieldErrors;
+} {
+  return {
+    ok: false,
+    code: failure.code,
+    message: failure.message,
+    fieldErrors: mapFieldErrors(failure.fieldErrors),
+  };
+}
+
+/** Помилки zod у той самий формат, що й помилки бекенду. */
+function toValidationFailure(issues: { path: PropertyKey[]; message: string }[]) {
+  const fieldErrors: FieldErrors = {};
+  for (const issue of issues) {
+    const field = issue.path.map(String).join(".");
+    if (field) {
+      fieldErrors[field] ??= issue.message;
+    }
+  }
+  return {
+    ok: false as const,
+    code: "validation_error",
+    message: "Перевірте заповнені поля",
+    fieldErrors,
+  };
+}
+
+export async function createFilterAction(input: unknown): Promise<ActionResult> {
+  const parsed = filterFormSchema.safeParse(input);
+  if (!parsed.success) {
+    return toValidationFailure(parsed.error.issues);
+  }
+  const values = parsed.data;
+
+  const result = await apiMutate((client) =>
+    client.POST("/filters", {
+      body: {
+        name: values.name,
+        params: formFieldsToParams(values),
+        check_interval_seconds: values.check_interval_seconds,
+        is_active: values.is_active,
+      },
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(FILTERS_ROUTE);
+  return { ok: true, filter: result.data };
+}
+
+export async function updateFilterAction(filterId: number, input: unknown): Promise<ActionResult> {
+  const parsed = filterFormSchema.safeParse(input);
+  if (!parsed.success) {
+    return toValidationFailure(parsed.error.issues);
+  }
+  const values = parsed.data;
+
+  // Поточні параметри читаємо на сервері, а не приймаємо від клієнта: `PUT`
+  // замінює `params` цілком, і саме з цього об'єкта переносяться поля, яких
+  // у формі немає (`state`, `sort_by`, категорійні фільтри OLX).
+  const current = await apiMutate((client) =>
+    client.GET("/filters/{filter_id}", { params: { path: { filter_id: filterId } } }),
+  );
+  if (!current.ok) {
+    return toFailure(current.failure);
+  }
+
+  const result = await apiMutate((client) =>
+    client.PUT("/filters/{filter_id}", {
+      params: { path: { filter_id: filterId } },
+      body: {
+        name: values.name,
+        params: formFieldsToParams(values, current.data.params),
+        check_interval_seconds: values.check_interval_seconds,
+        is_active: values.is_active,
+      },
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(FILTERS_ROUTE);
+  revalidatePath(filterRoute(filterId));
+  return { ok: true, filter: result.data };
+}
+
+export async function setFilterActiveAction(
+  filterId: number,
+  isActive: boolean,
+): Promise<ActionResult> {
+  const result = await apiMutate((client) =>
+    client.PATCH("/filters/{filter_id}/active", {
+      params: { path: { filter_id: filterId } },
+      body: { is_active: isActive },
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(FILTERS_ROUTE);
+  return { ok: true, filter: result.data };
+}
+
+export async function deleteFilterAction(filterId: number): Promise<VoidActionResult> {
+  const result = await apiMutate((client) =>
+    client.DELETE("/filters/{filter_id}", { params: { path: { filter_id: filterId } } }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(FILTERS_ROUTE);
+  return { ok: true };
+}
