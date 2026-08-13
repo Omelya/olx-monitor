@@ -24,8 +24,15 @@ services:
       ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     volumes:
       - ./apps/api:/app
+      # Зразки відповідей OLX із розвідки — фікстури офлайн-тестів клієнта.
+      # Лежать поза apps/api, тому монтуються окремо і тільки для читання.
+      # Навмисно НЕ всередину /app: точка монтування створилася б як порожній
+      # каталог у самому репо (там же змонтований ./apps/api).
+      - ./docs/olx-api/samples:/opt/olx-samples:ro
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+      # Де тести шукатимуть ці зразки (див. apps/api/tests/olx/conftest.py).
+      OLX_SAMPLES_DIR: /opt/olx-samples
 
   worker:
     build:
