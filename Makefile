@@ -9,15 +9,23 @@ WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 
 .PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat ps \
         health migrate migration downgrade shell psql redis-cli \
-        lint lint-api lint-web format typecheck check clean
+        test test-verbose lint lint-api lint-web format typecheck check clean
 
 help: ## Показати цей список команд
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 # ────────────────────────────── Оточення ──────────────────────────────
-env: ## Створити .env з .env.example (наявний не чіпає)
-	@test -f .env && echo ".env вже існує — пропускаю" || (cp .env.example .env && echo "Створено .env")
+env: ## Створити .env з .env.example і згенерувати JWT_SECRET_KEY (наявний не чіпає)
+	@if [ -f .env ]; then \
+		echo ".env вже існує — пропускаю"; \
+	else \
+		cp .env.example .env; \
+		secret=$$(openssl rand -hex 32); \
+		tmp=$$(mktemp); \
+		sed "s|^JWT_SECRET_KEY=.*|JWT_SECRET_KEY=$$secret|" .env > "$$tmp" && mv "$$tmp" .env; \
+		echo "Створено .env (JWT_SECRET_KEY згенеровано)"; \
+	fi
 
 # ──────────────────────────────── Стек ────────────────────────────────
 up: env ## Підняти весь стек у dev-режимі (hot reload)
@@ -70,6 +78,17 @@ psql: ## psql до бази
 
 redis-cli: ## redis-cli до брокера
 	$(COMPOSE) exec redis redis-cli
+
+# ─────────────────────────────── Тести ────────────────────────────────
+# Тести працюють з окремою базою `<POSTGRES_DB>_test` на тому ж контейнері
+# postgres: створюють її самі, схему розгортають тією ж Alembic-міграцією,
+# що й прод, а кожен тест відкочують транзакцією. Робочі дані не чіпаються.
+# --build — щоб у образі гарантовано були свіжі dev-залежності (pytest та ін.).
+test: ## Тести API (pytest) в контейнері
+	$(COMPOSE) run --rm --build api pytest
+
+test-verbose: ## Те саме, але з переліком кожного тесту
+	$(COMPOSE) run --rm --build api pytest -v
 
 # ──────────────────────────── Якість коду ─────────────────────────────
 lint: lint-api lint-web ## Лінтери на обох застосунках

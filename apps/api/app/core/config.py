@@ -6,14 +6,23 @@
 
 from __future__ import annotations
 
+import logging
+import secrets
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+logger = logging.getLogger(__name__)
+
 Environment = Literal["local", "dev", "staging", "prod"]
+
+#: Оточення, у яких відсутній JWT_SECRET_KEY — це помилка розгортання, а не
+#: дрібна незручність: без сталого секрету всі видані токени вмирають на
+#: рестарті, а два процеси API не приймають токени один одного.
+_SECRET_REQUIRED_ENVIRONMENTS: frozenset[str] = frozenset({"staging", "prod"})
 
 
 class Settings(BaseSettings):
@@ -59,6 +68,40 @@ class Settings(BaseSettings):
     #: Періодичність демо-задачі `heartbeat`. 300 с = 5 хв.
     celery_heartbeat_interval_seconds: int = 300
 
+    # ── Автентифікація ───────────────────────────────────────────────
+    #: Секрет для підпису JWT. У коді його немає і бути не може: значення
+    #: приходить лише з env (`make env` генерує його при створенні .env).
+    #: Порожнє значення допускається тільки локально — див. `_check_jwt_secret`.
+    jwt_secret_key: SecretStr | None = None
+    jwt_algorithm: str = "HS256"
+    #: `iss`/`aud` у токенах — щоб токен від сусіднього сервісу з тим самим
+    #: секретом не вважався нашим.
+    jwt_issuer: str = "olx-monitor"
+    jwt_audience: str = "olx-monitor-api"
+
+    #: Access живе коротко: його не можна відкликати миттєво без звернення до
+    #: Redis на кожен запит, тому головний захист — короткий строк життя.
+    access_token_ttl_seconds: int = 15 * 60
+    #: Refresh довгий, але одноразовий: кожне оновлення ротує пару й гасить
+    #: попередній refresh (див. `AuthService.refresh`).
+    refresh_token_ttl_seconds: int = 30 * 24 * 60 * 60
+
+    #: Мінімальна довжина пароля. Без екзотики на кшталт «обов'язковий
+    #: спецсимвол»: довжина працює краще, а складність люди обходять «Password1!».
+    password_min_length: int = 8
+    #: Верхня межа — захист від DoS: argon2 на 10 МБ вводу рахується довго.
+    password_max_length: int = 128
+
+    # ── Фільтри ──────────────────────────────────────────────────────
+    #: Скільки одночасно активних фільтрів дозволено одному користувачу.
+    #: Захист і від зловживання, і від навантаження на OLX.
+    max_active_filters_per_user: int = 20
+    #: Нижня межа періодичності перевірки. 180 с — домовленість ходити в OLX
+    #: консервативно (див. `docs/olx-api/README.md`, §10: інтервал 3–5 хв).
+    min_check_interval_seconds: int = 180
+    #: Верхня межа — доба; більше означає, що моніторинг уже не моніторинг.
+    max_check_interval_seconds: int = 24 * 60 * 60
+
     # ── Health ───────────────────────────────────────────────────────
     #: Скільки чекати на відповідь від БД/Redis у `GET /health`.
     health_check_timeout_seconds: float = 5.0
@@ -74,6 +117,40 @@ class Settings(BaseSettings):
                 return json.loads(raw)
             return [origin.strip() for origin in raw.split(",") if origin.strip()]
         return value
+
+    @model_validator(mode="after")
+    def _check_jwt_secret(self) -> Settings:
+        """Секрет обов'язковий на staging/prod; локально — генерується разовий.
+
+        Свідомий компроміс: `docker compose up` без жодних налаштувань має
+        працювати, але «працювати» тут означає «токени живуть до рестарту» і
+        супроводжується гучним попередженням у логах.
+        """
+        if self.jwt_secret_key and self.jwt_secret_key.get_secret_value().strip():
+            return self
+        if self.environment in _SECRET_REQUIRED_ENVIRONMENTS:
+            raise ValueError(
+                f"JWT_SECRET_KEY обов'язковий при ENVIRONMENT={self.environment}. "
+                "Згенеруй: openssl rand -hex 32"
+            )
+        object.__setattr__(self, "jwt_secret_key", SecretStr(secrets.token_urlsafe(64)))
+        logger.warning(
+            "JWT_SECRET_KEY не заданий — згенеровано тимчасовий секрет. Усі видані "
+            "токени стануть невалідними після рестарту й не працюватимуть між "
+            "процесами. Для нормальної роботи: make env або openssl rand -hex 32."
+        )
+        return self
+
+    @property
+    def jwt_secret(self) -> str:
+        """Секрет підпису у відкритому вигляді.
+
+        Після `_check_jwt_secret` він завжди заданий; перевірка тут — щоб
+        помилка була зрозумілою, якщо валідатор колись обійдуть.
+        """
+        if self.jwt_secret_key is None:  # pragma: no cover — знято валідатором
+            raise RuntimeError("JWT_SECRET_KEY не налаштований")
+        return self.jwt_secret_key.get_secret_value()
 
     @property
     def database_url(self) -> str:

@@ -13,6 +13,9 @@ dependencies = [
     "alembic>=1.19.1",
     "celery[redis]>=5.6.3",
     "redis>=6.4.0",
+    "argon2-cffi>=23.1.0",
+    "pyjwt>=2.10.0",
+    "email-validator>=2.2.0",
 ]
 
 [dependency-groups]
@@ -21,6 +24,10 @@ dev = [
     "mypy>=2.3.0",
     # Автоперезапуск Celery worker/beat у dev-режимі (у Celery немає вбудованого reload).
     "watchfiles>=1.1.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=1.0.0",
+    "httpx>=0.28.0",
+    "fakeredis>=2.26.0",
 ]
 
 [build-system]
@@ -76,10 +83,21 @@ known-third-party = ["alembic"]
 quote-style = "double"
 docstring-code-format = true
 
+# ─────────────────────────────── pytest ───────────────────────────────
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Усі тести тут асинхронні — не позначати кожен окремо `@pytest.mark.asyncio`.
+asyncio_mode = "auto"
+# Session-scoped фікстура з engine має жити в тому ж циклі, що й тести.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+addopts = "-q --strict-markers"
+filterwarnings = ["error::DeprecationWarning:app.*"]
+
 # ──────────────────────────────── mypy ────────────────────────────────
 [tool.mypy]
 python_version = "3.12"
-files = ["app"]
+files = ["app", "tests"]
 strict = true
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
