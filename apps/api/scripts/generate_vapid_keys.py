@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.webpush import generate_keys  # noqa: E402
+from app.webpush import generate_keys
 
 
 def main() -> int:

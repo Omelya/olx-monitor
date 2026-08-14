@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from app.services.channels import WebPushSubscription
+from app.webpush import PushSubscription
 
 #: Ключі підписки з RFC 8291, §5 — валідна пара, яку можна зашифрувати.
 UA_PUBLIC_KEY: Final = (
@@ -57,7 +58,7 @@ class FakeWebPushTransport:
         self.sent: list[SentPush] = []
         self.attempts = 0
 
-    async def send(self, subscription: WebPushSubscription, payload: bytes) -> None:
+    async def send(self, subscription: PushSubscription, payload: bytes) -> None:
         self.attempts += 1
         error = self.errors.pop(0) if self.errors else self.always
         if error is not None:

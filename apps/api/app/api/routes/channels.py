@@ -50,9 +50,9 @@ from app.services.channels import (
     EmailConfirmationExpiredError,
     EmailConfirmationNotFoundError,
     EmailUnavailableError,
+    WebPushSubscription,
     WebPushSubscriptionInvalidError,
     WebPushUnavailableError,
-    WebPushSubscription,
     channel_email,
     channel_subscription,
     telegram_chat_id,
@@ -65,6 +65,8 @@ from app.webpush import (
     WebPushNotConfiguredError,
     b64url_decode,
     load_public_key,
+)
+from app.webpush import (
     public_key as vapid_public_key,
 )
 
@@ -312,8 +314,7 @@ def _validate_subscription(subscription: WebPushSubscription) -> None:
         raise WebPushSubscriptionInvalidError(f"keys.auth: {exc}") from exc
     if len(auth) != 16:
         raise WebPushSubscriptionInvalidError(
-            f"keys.auth має бути 16 байтів, а не {len(auth)} "
-            f"(p256dh — {PUBLIC_KEY_LENGTH} байтів)"
+            f"keys.auth має бути 16 байтів, а не {len(auth)} (p256dh — {PUBLIC_KEY_LENGTH} байтів)"
         )
 
 
@@ -352,8 +353,7 @@ async def unsubscribe_webpush(
         "Працює для всіх трьох каналів: у Telegram піде повідомлення, на "
         "пошту — лист, у браузер — push.\n\n"
         "Успішна перевірка вмикає канал назад, якщо його було вимкнено через "
-        "блокування бота, відмову поштового сервера або протухлу підписку."
-        + _OWNERSHIP_NOTE
+        "блокування бота, відмову поштового сервера або протухлу підписку." + _OWNERSHIP_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,

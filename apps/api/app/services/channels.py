@@ -503,17 +503,19 @@ class ChannelService:
         Помилки тут немає навіть якщо каналу не знайшлося: людина, яка
         натиснула «відписатися» двічі, має обидва рази побачити «готово».
         """
-        deleted = await self._session.execute(
-            delete(NotificationChannel).where(
+        channel = await self._session.scalar(
+            select(NotificationChannel).where(
                 NotificationChannel.user_id == user_id,
                 NotificationChannel.type == ChannelType.WEBPUSH,
                 NotificationChannel.config["endpoint"].astext == endpoint,
             )
         )
+        if channel is None:
+            return False
+        await self._session.delete(channel)
         await self._session.commit()
-        if deleted.rowcount:
-            logger.info("Підписку web-push видалено (user_id=%s)", user_id)
-        return bool(deleted.rowcount)
+        logger.info("Підписку web-push видалено (user_id=%s)", user_id)
+        return True
 
     async def _guard_confirmation_rate(self, user_id: int) -> None:
         """Не давати слати листи на чужі адреси частіше, ніж раз на хвилину."""

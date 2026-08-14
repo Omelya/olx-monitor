@@ -85,12 +85,12 @@ OTHER_ENDPOINT = "https://updates.push.services.mozilla.com/wpush/v2/gAAAAAother
 def push_sender(transport: FakeWebPushTransport, **kwargs: Any) -> WebPushChannelSender:
     """Канал із підставним push-сервісом і сном, який не спить."""
     kwargs.setdefault("sleep", RecordingSleeper())
-    return WebPushChannelSender(
-        WebPushSender(transport, min_interval_per_subscription=0, **kwargs)
-    )
+    return WebPushChannelSender(WebPushSender(transport, min_interval_per_subscription=0, **kwargs))
 
 
-async def _current_user(client: AsyncClient, session: AsyncSession, email: str) -> tuple[User, dict[str, str]]:
+async def _current_user(
+    client: AsyncClient, session: AsyncSession, email: str
+) -> tuple[User, dict[str, str]]:
     tokens = await create_user_with_tokens(client, email)
     headers = auth_headers(tokens["access_token"])
     user = await session.get(User, int((await client.get("/me", headers=headers)).json()["id"]))
@@ -138,9 +138,7 @@ async def test_different_devices_are_different_channels(
     _, headers = await _current_user(client, db_session, "devices@example.com")
 
     await client.post("/channels/webpush", json=subscription_json(), headers=headers)
-    await client.post(
-        "/channels/webpush", json=subscription_json(OTHER_ENDPOINT), headers=headers
-    )
+    await client.post("/channels/webpush", json=subscription_json(OTHER_ENDPOINT), headers=headers)
 
     channels = (await client.get("/channels", headers=headers)).json()
     assert {channel["webpush_endpoint"] for channel in channels} == {ENDPOINT, OTHER_ENDPOINT}
@@ -165,9 +163,7 @@ async def test_resubscribing_switches_a_dead_channel_back_on(
         # Правильна довжина, але це не пойнт P-256: перший байт не 0x04.
         pytest.param({"p256dh": f"C{UA_PUBLIC_KEY[1:]}", "auth": UA_AUTH_SECRET}, id="p256dh"),
         # Формально base64url, але 20 байтів замість 16.
-        pytest.param(
-            {"p256dh": UA_PUBLIC_KEY, "auth": b64url_encode(b"x" * 20)}, id="auth-length"
-        ),
+        pytest.param({"p256dh": UA_PUBLIC_KEY, "auth": b64url_encode(b"x" * 20)}, id="auth-length"),
     ],
 )
 async def test_a_broken_subscription_never_reaches_the_database(
@@ -267,9 +263,7 @@ async def test_unsubscribing_twice_is_still_success(
     user, headers = await _current_user(client, db_session, "unsub2@example.com")
     await make_webpush_channel(db_session, user)
 
-    await client.post(
-        "/channels/webpush/unsubscribe", json={"endpoint": ENDPOINT}, headers=headers
-    )
+    await client.post("/channels/webpush/unsubscribe", json={"endpoint": ENDPOINT}, headers=headers)
     repeat = await client.post(
         "/channels/webpush/unsubscribe", json={"endpoint": ENDPOINT}, headers=headers
     )
@@ -286,9 +280,7 @@ async def test_unsubscribing_touches_only_this_device(
     await make_webpush_channel(db_session, user)
     await make_webpush_channel(db_session, user, endpoint=OTHER_ENDPOINT)
 
-    await client.post(
-        "/channels/webpush/unsubscribe", json={"endpoint": ENDPOINT}, headers=headers
-    )
+    await client.post("/channels/webpush/unsubscribe", json={"endpoint": ENDPOINT}, headers=headers)
 
     left = (await client.get("/channels", headers=headers)).json()
     assert [channel["webpush_endpoint"] for channel in left] == [OTHER_ENDPOINT]
@@ -365,9 +357,7 @@ async def test_test_push_reaches_the_subscription(
     assert b"OLX Monitor" in push.last.payload
 
 
-async def test_test_push_without_keys_is_503(
-    client: AsyncClient, db_session: AsyncSession
-) -> None:
+async def test_test_push_without_keys_is_503(client: AsyncClient, db_session: AsyncSession) -> None:
     """І це саме `webpush_not_configured`, а не «телеграм не налаштований»."""
     user, headers = await _current_user(client, db_session, "nokeys-test@example.com")
     channel = await make_webpush_channel(db_session, user)
@@ -455,9 +445,7 @@ async def test_temporary_failure_is_retried_then_reported(db_session: AsyncSessi
     user = await make_user(db_session, "flaky@example.com")
     channel = await make_webpush_channel(db_session, user)
     listing = await make_listing(db_session, 6002)
-    transport = FakeWebPushTransport(
-        WebPushTemporaryError("503"), WebPushTemporaryError("503")
-    )
+    transport = FakeWebPushTransport(WebPushTemporaryError("503"), WebPushTemporaryError("503"))
 
     await _send(channel, push_sender(transport, max_retries=2), listing)
 
@@ -512,9 +500,7 @@ async def test_a_long_pause_leaves_the_notification_in_the_queue(
     assert throttled.value.retry_after == 120.0
 
 
-@pytest.mark.parametrize(
-    "failure", [WebPushAuthError("401"), WebPushNotConfiguredError()]
-)
+@pytest.mark.parametrize("failure", [WebPushAuthError("401"), WebPushNotConfiguredError()])
 async def test_our_configuration_stops_the_run(
     db_session: AsyncSession, failure: Exception
 ) -> None:
@@ -543,7 +529,8 @@ async def test_a_dead_subscription_deactivates_the_channel(db_session: AsyncSess
     notification = await make_notification(db_session, user, instance, listing)
     transport = FakeWebPushTransport(always=WebPushGoneError("410 NotRegistered"))
 
-    report = await NotificationDispatcher(db_session, ChannelRegistry([push_sender(transport)])).run()
+    registry = ChannelRegistry([push_sender(transport)])
+    report = await NotificationDispatcher(db_session, registry).run()
 
     assert report.failed == 1
     assert report.deactivated == 1
@@ -570,7 +557,8 @@ async def test_a_dead_device_does_not_take_the_live_one_down(db_session: AsyncSe
             await super().send(subscription, payload)
 
     transport = OnlyFirstIsDead()
-    report = await NotificationDispatcher(db_session, ChannelRegistry([push_sender(transport)])).run()
+    registry = ChannelRegistry([push_sender(transport)])
+    report = await NotificationDispatcher(db_session, registry).run()
 
     assert report.sent == 1
     assert report.deactivated == 1
@@ -634,7 +622,8 @@ async def test_one_users_push_never_reaches_another(db_session: AsyncSession) ->
     await make_notification(db_session, first, instance, listing)
 
     transport = FakeWebPushTransport()
-    report = await NotificationDispatcher(db_session, ChannelRegistry([push_sender(transport)])).run()
+    registry = ChannelRegistry([push_sender(transport)])
+    report = await NotificationDispatcher(db_session, registry).run()
 
     assert report.sent == 1
     assert transport.endpoints == [ENDPOINT]
@@ -653,7 +642,8 @@ async def test_pushes_are_capped_per_subscription_per_run(
         await make_notification(db_session, user, instance, listing)
 
     transport = FakeWebPushTransport()
-    report = await NotificationDispatcher(db_session, ChannelRegistry([push_sender(transport)])).run()
+    registry = ChannelRegistry([push_sender(transport)])
+    report = await NotificationDispatcher(db_session, registry).run()
 
     assert report.sent == 2
     assert report.postponed == 2

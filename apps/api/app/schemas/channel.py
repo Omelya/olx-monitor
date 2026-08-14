@@ -17,7 +17,9 @@ _ENDPOINT_MAX_LENGTH = 2000
 #: Ключі підписки в base64url: `p256dh` — 65 байтів (88 символів із padding-ом),
 #: `auth` — 16 (24). Беремо з запасом, а точну довжину перевіряє вже розбір у
 #: `app/webpush/crypto.py`: там вона в байтах, а не в символах.
-Base64UrlKey = Annotated[str, StringConstraints(min_length=16, max_length=256, strip_whitespace=True)]
+Base64UrlKey = Annotated[
+    str, StringConstraints(min_length=16, max_length=256, strip_whitespace=True)
+]
 
 
 class NotificationChannelRead(BaseModel):
@@ -239,7 +241,12 @@ class WebPushKeys(BaseModel):
 
     model_config = ConfigDict(
         json_schema_extra={
-            "examples": [{"p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…", "auth": "tBHItJI5svbpez7KI4CCXg"}]
+            "examples": [
+                {
+                    "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…",
+                    "auth": "tBHItJI5svbpez7KI4CCXg",
+                }
+            ]
         }
     )
 

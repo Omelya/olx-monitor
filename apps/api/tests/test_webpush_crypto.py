@@ -22,7 +22,8 @@ from urllib.parse import urlsplit
 
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils as asym_utils
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
 
 from app.notifications import ListingView
 from app.webpush import (
@@ -158,9 +159,7 @@ def test_vapid_token_lives_no_longer_than_a_day() -> None:
 
 
 def _claims(header: str) -> dict[str, object]:
-    token = dict(
-        item.strip().split("=", 1) for item in header.partition(" ")[2].split(",")
-    )["t"]
+    token = dict(item.strip().split("=", 1) for item in header.partition(" ")[2].split(","))["t"]
     payload: dict[str, object] = json.loads(b64url_decode(token.split(".")[1]))
     return payload
 
@@ -203,9 +202,10 @@ def test_notifications_about_one_listing_collapse_into_one() -> None:
     second = build_listing_push(_view(filter_name="Інший фільтр")).as_dict()
 
     assert first["tag"] == second["tag"]
-    assert first["tag"] != build_listing_push(_view(url="https://olx.ua/d/x-IDzzz.html")).as_dict()[
-        "tag"
-    ]
+    assert (
+        first["tag"]
+        != build_listing_push(_view(url="https://olx.ua/d/x-IDzzz.html")).as_dict()["tag"]
+    )
 
 
 def test_an_absurd_listing_still_fits_in_the_budget() -> None:
