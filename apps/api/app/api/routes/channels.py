@@ -1,21 +1,43 @@
-"""`/channels/*` — канали сповіщень і прив'язка Telegram.
+"""`/channels/*` — канали сповіщень, прив'язка Telegram і підтвердження пошти.
 
 Ізоляція користувачів тут така сама сувора, як у фільтрах: власник входить у
 `WHERE` кожного запиту, а чужий канал дає **404**, а не 403.
 
-Другу половину прив'язки — `/start <token>` — робить бот (`app/bot.py`), і в
-неї немає жодного HTTP-запиту: єдиний доказ, хто ти, — одноразовий код.
+Другу половину прив'язки робить не HTTP-клієнт із токеном, а той, хто отримав
+одноразовий код: для Telegram це бот (`/start <token>`, `app/bot.py`), для
+пошти — два **публічні** маршрути нижче (`/channels/email/confirm` і
+`/channels/email/unsubscribe`). Автентифікації в них немає навмисно: лист
+відкривають у поштовому клієнті на телефоні, де жодної сесії немає, а єдиний
+доказ, хто ти, — код із посилання.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Path, Response, status
 
-from app.api.deps import ChannelServiceDep, CurrentUser, TelegramDep
+from app.api.deps import ChannelServiceDep, CurrentUser, MailDep, SessionDep, TelegramDep
 from app.core.config import settings
 from app.core.errors import error_responses
-from app.schemas.channel import ChannelTestResult, NotificationChannelRead, TelegramLinkRead
-from app.services.channels import ChannelView, telegram_chat_id
+from app.mail import MailSender
+from app.schemas.channel import (
+    ChannelTestResult,
+    EmailChannelCreate,
+    EmailConfirmationRead,
+    EmailConfirmResult,
+    EmailTokenRequest,
+    EmailUnsubscribeResult,
+    NotificationChannelRead,
+    TelegramLinkRead,
+)
+from app.services.channels import (
+    ChannelView,
+    EmailConfirmationExpiredError,
+    EmailConfirmationNotFoundError,
+    EmailUnavailableError,
+    channel_email,
+    telegram_chat_id,
+)
+from app.services.email_link import ConfirmStatus, confirm_email_address, unsubscribe_by_token
 from app.telegram import build_deep_link
 
 router = APIRouter(prefix="/channels", tags=["channels"])
@@ -33,8 +55,8 @@ _OWNERSHIP_NOTE = (
     response_model=list[NotificationChannelRead],
     summary="Список своїх каналів сповіщень",
     description=(
-        "Тільки канали власника токена. У MVP реально працює лише `telegram`; "
-        "`email` і `webpush` існують у схемі, але не створюються."
+        "Тільки канали власника токена. Працюють `telegram` і `email`; "
+        "`webpush` існує в схемі, але не створюється."
     ),
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
 )
@@ -46,7 +68,7 @@ async def list_channels(
 
 
 def _to_read(view: ChannelView) -> NotificationChannelRead:
-    """Канал + прив'язаний акаунт → відповідь API.
+    """Канал + прив'язаний акаунт чи адреса → відповідь API.
 
     Складання тут, а не в схемі: `app.schemas` навмисно нічого не знає про
     сервіси, інакше пакети імпортували б одне одного по колу.
@@ -58,7 +80,8 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
         is_active=view.channel.is_active,
         telegram_chat_id=account.telegram_chat_id if account else telegram_chat_id(view.channel),
         telegram_username=account.telegram_username if account else None,
-        linked_at=account.linked_at if account else None,
+        email=view.email.email if view.email else channel_email(view.channel),
+        linked_at=view.linked_at,
         created_at=view.channel.created_at,
     )
 
@@ -92,13 +115,99 @@ async def create_telegram_link_token(
 
 
 @router.post(
+    "/email",
+    response_model=EmailConfirmationRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Додати адресу й надіслати лист підтвердження",
+    description=(
+        "Створює запрошення підтвердити адресу й одразу надсилає на неї лист "
+        "із посиланням. **Каналу до підтвердження не існує**: поки людина не "
+        "перейшла за посиланням, на цю адресу не йде нічого, крім цього листа.\n\n"
+        f"Посилання живе **{settings.email_confirm_token_ttl_seconds // 3600} годин** і "
+        "гасне після першого використання. Попереднє непідтверджене запрошення "
+        "перестає діяти: живий код у користувача завжди один.\n\n"
+        "202, а не 201: ресурс з'явиться, коли адресу підтвердять, а не зараз.\n\n"
+        "Повторний запит частіше ніж раз на хвилину дає **429** — інакше форма "
+        "перетворилася б на спосіб слати листи на чужу адресу циклом."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_409_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        status.HTTP_502_BAD_GATEWAY,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ),
+)
+async def create_email_channel(
+    user: CurrentUser,
+    channels: ChannelServiceDep,
+    mail: MailDep,
+    payload: EmailChannelCreate,
+) -> EmailConfirmationRead:
+    if mail is None:
+        raise EmailUnavailableError
+    invitation = await channels.issue_email_confirmation(
+        user.id, str(payload.email), MailSender(mail)
+    )
+    return EmailConfirmationRead(email=invitation.email, expires_at=invitation.expires_at)
+
+
+@router.post(
+    "/email/confirm",
+    response_model=EmailConfirmResult,
+    summary="Підтвердити адресу за кодом із листа",
+    description=(
+        "**Без автентифікації**: лист відкривають у поштовому клієнті, де сесії "
+        "немає, і єдиний доказ, хто ти, — сам код.\n\n"
+        "Успіх створює або вмикає канал `email`. Код гасне після використання, "
+        "тож повторний запит дає **404** — так само, як вигаданий код."
+    ),
+    responses=error_responses(
+        status.HTTP_404_NOT_FOUND,
+        status.HTTP_409_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ),
+)
+async def confirm_email_channel(
+    session: SessionDep, payload: EmailTokenRequest
+) -> EmailConfirmResult:
+    result = await confirm_email_address(session, token=payload.token)
+    if result.status is ConfirmStatus.EXPIRED:
+        raise EmailConfirmationExpiredError
+    if not result.ok or result.email is None:
+        raise EmailConfirmationNotFoundError
+    return EmailConfirmResult(email=result.email)
+
+
+@router.post(
+    "/email/unsubscribe",
+    response_model=EmailUnsubscribeResult,
+    summary="Відписатися за посиланням із листа",
+    description=(
+        "**Без автентифікації** — з тієї ж причини, що й підтвердження.\n\n"
+        "Канал `email` зникає, адреса забувається. Відповідь **завжди 200**, "
+        "навіть якщо коду не існує: людина, яка натиснула «відписатися» двічі, "
+        "має обидва рази побачити «готово», а не помилку. Що саме сталося, "
+        "видно з поля `email` (`null` — відписка вже була)."
+    ),
+    responses=error_responses(status.HTTP_422_UNPROCESSABLE_CONTENT),
+)
+async def unsubscribe_email_channel(
+    session: SessionDep, payload: EmailTokenRequest
+) -> EmailUnsubscribeResult:
+    return EmailUnsubscribeResult(email=await unsubscribe_by_token(session, token=payload.token))
+
+
+@router.post(
     "/{channel_id}/test",
     response_model=ChannelTestResult,
     summary="Надіслати тестове повідомлення",
     description=(
-        "Найшвидший спосіб перевірити, що зв'язка «бот → чат» жива.\n\n"
+        "Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. "
+        "Працює для обох каналів: у Telegram піде повідомлення, на пошту — лист.\n\n"
         "Успішна перевірка вмикає канал назад, якщо його було вимкнено через "
-        "блокування бота." + _OWNERSHIP_NOTE
+        "блокування бота або відмову поштового сервера." + _OWNERSHIP_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
@@ -113,9 +222,10 @@ async def send_channel_test(
     user: CurrentUser,
     channels: ChannelServiceDep,
     telegram: TelegramDep,
+    mail: MailDep,
     channel_id: int = ChannelId,
 ) -> ChannelTestResult:
-    await channels.send_test(user.id, channel_id, telegram)
+    await channels.send_test(user.id, channel_id, telegram=telegram, mail=mail)
     return ChannelTestResult(delivered=True, message="Тестове повідомлення надіслано")
 
 

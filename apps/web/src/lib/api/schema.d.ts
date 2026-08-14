@@ -229,7 +229,7 @@ export interface paths {
     };
     /**
      * Список своїх каналів сповіщень
-     * @description Тільки канали власника токена. У MVP реально працює лише `telegram`; `email` і `webpush` існують у схемі, але не створюються.
+     * @description Тільки канали власника токена. Працюють `telegram` і `email`; `webpush` існує в схемі, але не створюється.
      */
     get: operations["list_channels"];
     put?: never;
@@ -264,6 +264,76 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/channels/email": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Додати адресу й надіслати лист підтвердження
+     * @description Створює запрошення підтвердити адресу й одразу надсилає на неї лист із посиланням. **Каналу до підтвердження не існує**: поки людина не перейшла за посиланням, на цю адресу не йде нічого, крім цього листа.
+     *
+     *     Посилання живе **24 годин** і гасне після першого використання. Попереднє непідтверджене запрошення перестає діяти: живий код у користувача завжди один.
+     *
+     *     202, а не 201: ресурс з'явиться, коли адресу підтвердять, а не зараз.
+     *
+     *     Повторний запит частіше ніж раз на хвилину дає **429** — інакше форма перетворилася б на спосіб слати листи на чужу адресу циклом.
+     */
+    post: operations["create_email_channel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/email/confirm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підтвердити адресу за кодом із листа
+     * @description **Без автентифікації**: лист відкривають у поштовому клієнті, де сесії немає, і єдиний доказ, хто ти, — сам код.
+     *
+     *     Успіх створює або вмикає канал `email`. Код гасне після використання, тож повторний запит дає **404** — так само, як вигаданий код.
+     */
+    post: operations["confirm_email_channel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/email/unsubscribe": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Відписатися за посиланням із листа
+     * @description **Без автентифікації** — з тієї ж причини, що й підтвердження.
+     *
+     *     Канал `email` зникає, адреса забувається. Відповідь **завжди 200**, навіть якщо коду не існує: людина, яка натиснула «відписатися» двічі, має обидва рази побачити «готово», а не помилку. Що саме сталося, видно з поля `email` (`null` — відписка вже була).
+     */
+    post: operations["unsubscribe_email_channel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/channels/{channel_id}/test": {
     parameters: {
       query?: never;
@@ -275,9 +345,9 @@ export interface paths {
     put?: never;
     /**
      * Надіслати тестове повідомлення
-     * @description Найшвидший спосіб перевірити, що зв'язка «бот → чат» жива.
+     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для обох каналів: у Telegram піде повідомлення, на пошту — лист.
      *
-     *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота.
+     *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота або відмову поштового сервера.
      *
      *     Канал іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
      */
@@ -522,7 +592,7 @@ export interface components {
     ChannelTestResult: {
       /**
        * Delivered
-       * @description Чи прийняв Telegram повідомлення
+       * @description Чи прийняв канал повідомлення
        * @example true
        */
       delivered: boolean;
@@ -691,6 +761,96 @@ export interface components {
        * @example Голосіївський
        */
       name: string;
+    };
+    /**
+     * EmailChannelCreate
+     * @description Тіло `POST /channels/email` — адреса, на яку слати сповіщення.
+     * @example {
+     *       "email": "vlad@example.com"
+     *     }
+     */
+    EmailChannelCreate: {
+      /**
+       * Email
+       * Format: email
+       * @description Адреса для сповіщень. Підтвердження обов'язкове: до переходу за посиланням з листа на цю адресу нічого не надсилається.
+       * @example vlad@example.com
+       */
+      email: string;
+    };
+    /**
+     * EmailConfirmResult
+     * @description Відповідь `POST /channels/email/confirm`.
+     * @example {
+     *       "email": "vlad@example.com"
+     *     }
+     */
+    EmailConfirmResult: {
+      /**
+       * Email
+       * @description Підтверджена адреса
+       * @example vlad@example.com
+       */
+      email: string;
+    };
+    /**
+     * EmailConfirmationRead
+     * @description Відповідь `POST /channels/email` — лист поїхав.
+     * @example {
+     *       "email": "vlad@example.com",
+     *       "expires_at": "2026-08-15T18:30:00Z"
+     *     }
+     */
+    EmailConfirmationRead: {
+      /**
+       * Email
+       * @description Адреса, на яку надіслано лист
+       * @example vlad@example.com
+       */
+      email: string;
+      /**
+       * Expires At
+       * Format: date-time
+       * @description Коли посилання в листі перестане діяти (UTC)
+       */
+      expires_at: string;
+    };
+    /**
+     * EmailTokenRequest
+     * @description Тіло публічних `POST /channels/email/confirm` і `.../unsubscribe`.
+     *
+     *     Код — єдиний доказ, хто ти: ці два маршрути доступні без автентифікації,
+     *     бо лист відкривають у поштовому клієнті, де сесії немає.
+     * @example {
+     *       "token": "8Xk2mQ9vRt4LpZ7nBc1WfY3s"
+     *     }
+     */
+    EmailTokenRequest: {
+      /**
+       * Token
+       * @description Код із посилання в листі
+       * @example 8Xk2mQ9vRt4LpZ7nBc1WfY3s
+       */
+      token: string;
+    };
+    /**
+     * EmailUnsubscribeResult
+     * @description Відповідь `POST /channels/email/unsubscribe`.
+     *
+     *     `email` буває `null`: коду немає або ним уже скористалися. Це **не**
+     *     помилка — людина, яка натиснула «відписатися» двічі, має обидва рази
+     *     побачити «готово», а не «щось пішло не так».
+     * @example {
+     *       "email": "vlad@example.com"
+     *     }
+     */
+    EmailUnsubscribeResult: {
+      /**
+       * Email
+       * @description Адреса, яку відключили. `null` — коду немає або відписка вже сталася.
+       * @example vlad@example.com
+       */
+      email?: string | null;
     };
     /**
      * ErrorBody
@@ -1114,8 +1274,14 @@ export interface components {
        */
       telegram_username?: string | null;
       /**
+       * Email
+       * @description Підтверджена адреса, на яку йдуть листи (лише для `type = email`)
+       * @example vlad@example.com
+       */
+      email?: string | null;
+      /**
        * Linked At
-       * @description Коли прив'язали Telegram (UTC)
+       * @description Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти
        */
       linked_at?: string | null;
       /**
@@ -2507,6 +2673,266 @@ export interface operations {
       };
     };
   };
+  create_email_channel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailChannelCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailConfirmationRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Забагато запитів — спробуйте пізніше */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_confirmation_throttled",
+           *         "message": "Лист підтвердження вже надіслано. Перевірте пошту або спробуйте за хвилину."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішній сервіс не виконав запит */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "telegram_send_failed",
+           *         "message": "Не вдалося надіслати повідомлення в Telegram"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  confirm_email_channel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailTokenRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailConfirmResult"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  unsubscribe_email_channel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailTokenRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailUnsubscribeResult"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   send_channel_test: {
     parameters: {
       query?: never;
@@ -2619,7 +3045,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -2841,7 +3267,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -2921,7 +3347,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -3001,7 +3427,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -3055,7 +3481,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;

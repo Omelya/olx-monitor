@@ -21,6 +21,7 @@ from app.core.errors import AuthenticationError
 from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
 from app.core.token_store import TokenDenylist, get_token_denylist
+from app.mail import MailNotConfiguredError, MailTransport, build_transport
 from app.models import User
 from app.services import (
     AuthService,
@@ -29,7 +30,6 @@ from app.services import (
     FilterService,
     NotificationService,
 )
-from app.services.channels import TelegramUnavailableError
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
 
 #: `auto_error=False` — щоб на відсутній заголовок відповідав наш конверт
@@ -67,17 +67,28 @@ def get_dictionary_service(redis: RedisDep) -> DictionaryService:
     return DictionaryService(redis)
 
 
-async def get_telegram_transport() -> AsyncIterator[TelegramTransport]:
+async def get_telegram_transport() -> AsyncIterator[TelegramTransport | None]:
     """Клієнт Telegram на один запит; сесія закривається після відповіді.
 
-    Без токена — 503 з машиночитним кодом, а не 500: «бот не налаштований» це
-    стан розгортання, який фронтенд має вміти показати словами.
+    Без токена — `None`, а не виняток. Залежності FastAPI обчислюються **до**
+    входу в тіло маршруту, тобто до того, як стало відомо, про який канал
+    ідеться, і падати 503-ю на перевірці поштового каналу лише тому, що на
+    сервері немає бота, було б абсурдом. 503 з машиночитним кодом віддає той,
+    кому транспорт справді знадобився (`ChannelService.send_test`).
     """
     try:
         async with open_transport() as transport:
             yield transport
-    except TelegramNotConfiguredError as exc:
-        raise TelegramUnavailableError(str(exc)) from exc
+    except TelegramNotConfiguredError:
+        yield None
+
+
+def get_mail_transport() -> MailTransport | None:
+    """SMTP-транспорт на один запит. Без `SMTP_HOST` — `None`, як і в Telegram."""
+    try:
+        return build_transport()
+    except MailNotConfiguredError:
+        return None
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
@@ -85,7 +96,8 @@ FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
-TelegramDep = Annotated[TelegramTransport, Depends(get_telegram_transport)]
+TelegramDep = Annotated[TelegramTransport | None, Depends(get_telegram_transport)]
+MailDep = Annotated[MailTransport | None, Depends(get_mail_transport)]
 
 
 def _extract_token(credentials: HTTPAuthorizationCredentials | None) -> str:

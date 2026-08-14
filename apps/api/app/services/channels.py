@@ -1,12 +1,14 @@
-"""Канали доставки: видача коду прив'язки, список, від'єднання.
+"""Канали доставки: видача коду прив'язки, список, перевірка, від'єднання.
 
 Правило те саме, що й у фільтрах (`app/services/filters.py`): **жоден метод не
 приймає просто `channel_id`** — лише пару `(user_id, channel_id)`, і власник
 входить у `WHERE`, а не перевіряється окремим `if` після вибірки. Чужий канал
 дає 404, а не 403: 403 підтвердив би, що об'єкт існує.
 
-Прив'язку завершує бот — це окремий модуль (`app/services/telegram_link.py`),
-бо там немає жодного `user_id`: єдиний доказ, хто ти, — одноразовий токен.
+Другу половину прив'язки завершують окремі модулі, бо в них немає жодного
+`user_id`: єдиний доказ, хто ти, — одноразовий код. Для Telegram це
+`app/services/telegram_link.py` (`/start <token>` боту), для пошти —
+`app/services/email_link.py` (посилання в листі).
 """
 
 from __future__ import annotations
@@ -23,7 +25,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import APIError, ConflictError, NotFoundError
-from app.models import ChannelType, NotificationChannel, TelegramAccount
+from app.mail import (
+    MailConfigError,
+    MailError,
+    MailNotConfiguredError,
+    MailRejectedError,
+    MailSender,
+    MailTransport,
+    build_confirmation_email,
+    build_test_email,
+    confirm_url,
+    unsubscribe_url,
+)
+from app.models import ChannelType, EmailAddress, NotificationChannel, TelegramAccount
 from app.telegram import (
     TelegramAuthError,
     TelegramBlockedError,
@@ -39,6 +53,11 @@ logger = logging.getLogger(__name__)
 #: з алфавіту `[A-Za-z0-9_-]` — рівно те, що Telegram приймає в `?start=`
 #: (до 64 символів, лише ці символи), і те, що влазить у `varchar(64)`.
 _TOKEN_BYTES = 24
+
+#: Як часто одному користувачу можна просити лист підтвердження. Без цієї
+#: паузи авторизований користувач перетворив би сервіс на «надішли N листів на
+#: будь-яку чужу адресу» простим циклом по формі.
+_CONFIRMATION_MIN_INTERVAL = timedelta(seconds=60)
 
 
 class ChannelNotFoundError(NotFoundError):
@@ -78,16 +97,88 @@ class TelegramChannelBlockedError(ConflictError):
     )
 
 
+class EmailUnavailableError(APIError):
+    """SMTP не налаштований на сервері — надсилати нічим.
+
+    503, як і для бота без токена: це стан розгортання, а не поломка, і
+    клієнт має право відрізнити «адмін не додав SMTP» від «щось зламалося».
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "email_not_configured"
+    message = "Надсилання пошти не налаштоване на сервері"
+
+
+class EmailSendFailedError(APIError):
+    """SMTP не прийняв лист (мережа, 4xx, таймаут)."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    code = "email_send_failed"
+    message = "Не вдалося надіслати лист"
+
+
+class EmailChannelRejectedError(ConflictError):
+    """Адресу відхилено остаточно — канал щойно вимкнено."""
+
+    code = "email_rejected"
+    message = (
+        "Поштовий сервер остаточно відхилив цю адресу, тому канал вимкнено. "
+        "Перевірте адресу й підключіть пошту заново."
+    )
+
+
+class EmailAlreadyConfirmedError(ConflictError):
+    """Цю адресу користувач уже підтвердив — другого разу не треба."""
+
+    code = "email_already_confirmed"
+    message = "Ця адреса вже підтверджена й підключена"
+
+
+class EmailConfirmationThrottledError(APIError):
+    """Лист підтвердження щойно надсилали.
+
+    429, а не 409: це саме «забагато запитів», і клієнт має право показати
+    «зачекайте хвилину», а не «щось не так з адресою».
+    """
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = "email_confirmation_throttled"
+    message = "Лист підтвердження вже надіслано. Перевірте пошту або спробуйте за хвилину."
+
+
+class EmailConfirmationNotFoundError(NotFoundError):
+    """Коду підтвердження не існує — вигаданий або вже використаний."""
+
+    code = "email_confirmation_not_found"
+    message = "Посилання підтвердження недійсне або вже використане"
+
+
+class EmailConfirmationExpiredError(ConflictError):
+    """Код був, але його час минув."""
+
+    code = "email_confirmation_expired"
+    message = "Термін дії посилання минув. Замовте підтвердження ще раз."
+
+
 @dataclass(frozen=True, slots=True)
 class ChannelView:
-    """Канал разом із прив'язаним Telegram-акаунтом (якщо він є).
+    """Канал разом із прив'язаним акаунтом (якщо він є).
 
     Потрібен рівно для відповіді API: сам по собі `notification_channels` знає
-    про Telegram лише `chat_id` у JSONB, а показати людині треба @username.
+    про Telegram лише `chat_id` у JSONB, а показати людині треба @username і
+    коли саме прив'язку завершено.
     """
 
     channel: NotificationChannel
     telegram: TelegramAccount | None
+    email: EmailAddress | None = None
+
+    @property
+    def linked_at(self) -> datetime | None:
+        """Коли прив'язку завершено — у кожного каналу це своя колонка."""
+        if self.telegram is not None:
+            return self.telegram.linked_at
+        return self.email.confirmed_at if self.email is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +186,14 @@ class LinkToken:
     """Одноразовий код прив'язки й коли він згорить."""
 
     token: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class EmailInvitation:
+    """Надіслане запрошення підтвердити адресу."""
+
+    email: str
     expires_at: datetime
 
 
@@ -115,16 +214,26 @@ class ChannelService:
         )
         if not channels:
             return []
-        # Акаунтів у користувача одиниці, тож зіставляємо в пам'яті, а не
-        # приводимо JSONB до bigint у SQL заради JOIN.
+        # Акаунтів і адрес у користувача одиниці, тож зіставляємо в пам'яті, а
+        # не приводимо JSONB до bigint у SQL заради JOIN.
         accounts = {
             account.id: account
             for account in await self._session.scalars(
                 select(TelegramAccount).where(TelegramAccount.user_id == user_id)
             )
         }
+        addresses = {
+            address.id: address
+            for address in await self._session.scalars(
+                select(EmailAddress).where(EmailAddress.user_id == user_id)
+            )
+        }
         return [
-            ChannelView(channel=channel, telegram=_matching_account(channel, accounts))
+            ChannelView(
+                channel=channel,
+                telegram=_matching(channel, "telegram_account_id", accounts),
+                email=_matching(channel, "email_address_id", addresses),
+            )
             for channel in channels
         ]
 
@@ -143,9 +252,12 @@ class ChannelService:
     async def disconnect(self, user_id: int, channel_id: int) -> None:
         """Від'єднати канал: він зникає, історія сповіщень лишається.
 
-        Разом з каналом видаляється й запис `telegram_accounts` — інакше
-        `telegram_chat_id` (він UNIQUE на всю базу) назавжди лишився б за цим
-        користувачем, і прив'язати той самий чат ще раз не вийшло б.
+        Разом з каналом видаляється і його прив'язка — рядок `telegram_accounts`
+        або `email_addresses`. Для Telegram інакше `telegram_chat_id` (він
+        UNIQUE на всю базу) назавжди лишився б за цим користувачем, і
+        прив'язати той самий чат ще раз не вийшло б. Для пошти інакше лишилася б
+        підтверджена адреса без каналу — тобто мовчазна згода на розсилку, яку
+        людина щойно скасувала.
 
         `notification_deliveries.channel_id` — `ON DELETE SET NULL`, тож рядки
         історії лишаються (а разом з ними й `channel_type` — чим саме тоді
@@ -154,11 +266,18 @@ class ChannelService:
         """
         channel = await self.get_owned(user_id, channel_id)
         account_id = telegram_account_id(channel)
+        address_id = email_address_id(channel)
         await self._session.delete(channel)
         if account_id is not None:
             await self._session.execute(
                 delete(TelegramAccount).where(
                     TelegramAccount.id == account_id, TelegramAccount.user_id == user_id
+                )
+            )
+        if address_id is not None:
+            await self._session.execute(
+                delete(EmailAddress).where(
+                    EmailAddress.id == address_id, EmailAddress.user_id == user_id
                 )
             )
         await self._session.commit()
@@ -185,14 +304,114 @@ class ChannelService:
         logger.info("Видано код прив'язки Telegram (user_id=%s)", user_id)
         return LinkToken(token=token, expires_at=expires_at)
 
-    async def send_test(self, user_id: int, channel_id: int, transport: TelegramTransport) -> None:
+    async def issue_email_confirmation(
+        self, user_id: int, email: str, sender: MailSender
+    ) -> EmailInvitation:
+        """Створити запрошення підтвердити адресу й надіслати на неї лист.
+
+        Гарантії ті самі, що в коді прив'язки Telegram: попередні незавершені
+        запрошення користувача видаляються (живий код завжди один), новий
+        живе обмежений час і гасне після використання.
+
+        Лист надсилається **тут**, а не в маршруті, і невдала відправка
+        скасовує запрошення цілком: рядок із живим кодом, лист до якого не
+        поїхав, — це заблокована на хвилину форма й нуль користі.
+        """
+        normalized = normalize_email(email)
+        confirmed = await self._session.scalar(
+            select(EmailAddress).where(
+                EmailAddress.user_id == user_id,
+                EmailAddress.email == normalized,
+                EmailAddress.confirmed_at.is_not(None),
+            )
+        )
+        if confirmed is not None:
+            raise EmailAlreadyConfirmedError
+
+        await self._guard_confirmation_rate(user_id)
+        await self._session.execute(
+            delete(EmailAddress).where(
+                EmailAddress.user_id == user_id, EmailAddress.confirmed_at.is_(None)
+            )
+        )
+        token = secrets.token_urlsafe(_TOKEN_BYTES)
+        expires_at = datetime.now(UTC) + timedelta(seconds=settings.email_confirm_token_ttl_seconds)
+        invitation = EmailAddress(
+            user_id=user_id,
+            email=normalized,
+            confirm_token=token,
+            confirm_token_expires_at=expires_at,
+            unsubscribe_token=secrets.token_urlsafe(_TOKEN_BYTES),
+        )
+        self._session.add(invitation)
+        await self._session.commit()
+
+        message = build_confirmation_email(
+            normalized,
+            confirm_url=confirm_url(token),
+            ttl_hours=max(settings.email_confirm_token_ttl_seconds // 3600, 1),
+        )
+        try:
+            await sender.send(message)
+        except MailError as exc:
+            # Запрошення без листа гірше за його відсутність: наступна спроба
+            # впиралася б у паузу проти зловживань.
+            await self._session.delete(invitation)
+            await self._session.commit()
+            raise _email_api_error(exc) from exc
+
+        logger.info("Надіслано лист підтвердження адреси (user_id=%s)", user_id)
+        return EmailInvitation(email=normalized, expires_at=expires_at)
+
+    async def _guard_confirmation_rate(self, user_id: int) -> None:
+        """Не давати слати листи на чужі адреси частіше, ніж раз на хвилину."""
+        recent = await self._session.scalar(
+            select(EmailAddress.created_at)
+            .where(
+                EmailAddress.user_id == user_id,
+                EmailAddress.confirmed_at.is_(None),
+                EmailAddress.created_at > datetime.now(UTC) - _CONFIRMATION_MIN_INTERVAL,
+            )
+            .limit(1)
+        )
+        if recent is not None:
+            raise EmailConfirmationThrottledError
+
+    async def send_test(
+        self,
+        user_id: int,
+        channel_id: int,
+        *,
+        telegram: TelegramTransport | None = None,
+        mail: MailTransport | None = None,
+    ) -> None:
         """Надіслати тестове повідомлення у свій канал.
+
+        Транспорти приходять сюди обидва й обидва можуть бути `None`: який із
+        них знадобиться, видно лише після того, як канал знайдено, а падати
+        503-ю через ненастроєний Telegram у відповідь на перевірку **пошти**
+        було б безглуздо.
 
         Успішна перевірка **вмикає** канал назад: типовий шлях сюди — «бот був
         заблокований, канал вимкнувся, користувач розблокував і перевіряє».
-        Змушувати його після цього перепідключати Telegram було б знущанням.
+        Змушувати його після цього перепідключати канал було б знущанням.
         """
         channel = await self.get_owned(user_id, channel_id)
+        if channel.type is ChannelType.EMAIL:
+            await self._send_email_test(channel, mail)
+        else:
+            await self._send_telegram_test(channel, telegram)
+
+        if not channel.is_active:
+            channel.is_active = True
+            await self._session.commit()
+            logger.info("Канал %s увімкнено назад після успішної перевірки", channel.id)
+
+    async def _send_telegram_test(
+        self, channel: NotificationChannel, transport: TelegramTransport | None
+    ) -> None:
+        if transport is None:
+            raise TelegramUnavailableError
         chat_id = telegram_chat_id(channel)
         if chat_id is None:
             raise TelegramSendFailedError("Канал ще не прив'язаний до чату Telegram")
@@ -207,10 +426,24 @@ class ChannelService:
         except TelegramError as exc:
             raise TelegramSendFailedError(f"Telegram не прийняв повідомлення: {exc}") from exc
 
-        if not channel.is_active:
-            channel.is_active = True
-            await self._session.commit()
-            logger.info("Канал %s увімкнено назад після успішної перевірки", channel.id)
+    async def _send_email_test(
+        self, channel: NotificationChannel, transport: MailTransport | None
+    ) -> None:
+        if transport is None:
+            raise EmailUnavailableError
+        address = channel_email(channel)
+        token = channel_unsubscribe_token(channel)
+        if address is None or token is None:
+            raise EmailSendFailedError("Канал ще не має підтвердженої поштової адреси")
+
+        message = build_test_email(address, unsubscribe_url=unsubscribe_url(token))
+        try:
+            await MailSender(transport).send(message)
+        except MailRejectedError as exc:
+            await self.deactivate(channel, reason=f"адресу відхилено остаточно ({exc})")
+            raise EmailChannelRejectedError from exc
+        except MailError as exc:
+            raise _email_api_error(exc) from exc
 
     async def active_channels(
         self, user_id: int, *, types: Sequence[ChannelType]
@@ -251,18 +484,32 @@ class ChannelService:
         logger.warning("Канал %s деактивовано: %s", channel.id, reason)
 
 
-def _matching_account(
-    channel: NotificationChannel, accounts: dict[int, TelegramAccount]
-) -> TelegramAccount | None:
-    """Акаунт, на який посилається `config.telegram_account_id` каналу."""
-    account_id = telegram_account_id(channel)
-    return accounts.get(account_id) if account_id is not None else None
+def _matching[Linked: (TelegramAccount, EmailAddress)](
+    channel: NotificationChannel, key: str, rows: dict[int, Linked]
+) -> Linked | None:
+    """Рядок прив'язки, на який посилається `config[key]` каналу."""
+    row_id = _config_int(channel, key)
+    return rows.get(row_id) if row_id is not None else None
+
+
+def _config_int(channel: NotificationChannel, key: str) -> int | None:
+    """Ціле з `config`, якщо воно там є і схоже на id.
+
+    `isinstance(True, int)` — істина, тому булеві відсіюються окремо: JSONB
+    приймає що завгодно, а `config` заповнюємо не лише ми.
+    """
+    value = channel.config.get(key) if channel.config else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _config_str(channel: NotificationChannel, key: str) -> str | None:
+    value = channel.config.get(key) if channel.config else None
+    return value.strip() or None if isinstance(value, str) else None
 
 
 def telegram_account_id(channel: NotificationChannel) -> int | None:
     """`config.telegram_account_id`, якщо він там є і схожий на id."""
-    value = channel.config.get("telegram_account_id") if channel.config else None
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return _config_int(channel, "telegram_account_id")
 
 
 def telegram_chat_id(channel: NotificationChannel) -> int | None:
@@ -271,5 +518,44 @@ def telegram_chat_id(channel: NotificationChannel) -> int | None:
     Дублюється в конфіг каналу навмисно: доставці не потрібен ще один запит у
     `telegram_accounts`, щоб дізнатися номер чату.
     """
-    value = channel.config.get("chat_id") if channel.config else None
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return _config_int(channel, "chat_id")
+
+
+def email_address_id(channel: NotificationChannel) -> int | None:
+    """`config.email_address_id` — на який рядок `email_addresses` посилається."""
+    return _config_int(channel, "email_address_id")
+
+
+def channel_email(channel: NotificationChannel) -> str | None:
+    """`config.email` — куди фізично слати листи.
+
+    Дублюється в конфіг тим самим прийомом, що й `chat_id`: доставці не
+    потрібен запит у `email_addresses` заради адреси.
+    """
+    return _config_str(channel, "email")
+
+
+def channel_unsubscribe_token(channel: NotificationChannel) -> str | None:
+    """`config.unsubscribe_token` — з нього складається посилання в листі."""
+    return _config_str(channel, "unsubscribe_token")
+
+
+def normalize_email(value: str) -> str:
+    """Адреса в тому вигляді, в якому вона лягає в БД.
+
+    Нижній регістр і без пробілів по краях — так само, як нормалізується
+    email при реєстрації (`app/services/auth.py`). Без цього «Vlad@Ex.com» і
+    «vlad@ex.com» були б двома різними адресами, і UNIQUE не спрацював би.
+    """
+    return value.strip().lower()
+
+
+def _email_api_error(exc: MailError) -> APIError:
+    """Помилка пошти → відповідь API.
+
+    Недійсний SMTP-доступ — це 503 «функції немає в цій конфігурації», а не
+    502: винен не поштовий сервер, а наше розгортання.
+    """
+    if isinstance(exc, (MailConfigError, MailNotConfiguredError)):
+        return EmailUnavailableError(str(exc))
+    return EmailSendFailedError(f"Пошта не прийняла лист: {exc}")
