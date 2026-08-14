@@ -25,7 +25,7 @@ celery_app = Celery(
     "olx_monitor",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.tasks.heartbeat", "app.tasks.polling", "app.tasks.delivery"],
+    include=["app.tasks.polling", "app.tasks.delivery"],
 )
 
 celery_app.conf.update(
@@ -47,10 +47,6 @@ celery_app.conf.update(
     # а лок і слот у Redis звільняються за власним TTL.
     task_time_limit=600,
     beat_schedule={
-        "heartbeat-every-5-minutes": {
-            "task": "app.tasks.heartbeat.heartbeat",
-            "schedule": float(settings.celery_heartbeat_interval_seconds),
-        },
         # Планувальник опитування. Часто й дешево: сам він лише вибирає з БД
         # фільтри, яким пора, і ставить по задачі на кожен.
         "schedule-due-filters": {
