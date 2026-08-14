@@ -35,7 +35,7 @@ apps/
       schemas/    # Pydantic: контракт HTTP-шару
       services/   # бізнес-логіка, окремо від маршрутів: auth, filters,
                   # polling, listings, channels, telegram_link, delivery
-      tasks/      # Celery-задачі: polling, delivery, heartbeat
+      tasks/      # Celery-задачі: polling, delivery
     alembic/      # міграції
     tests/        # pytest + httpx.AsyncClient проти справжньої БД
       olx/        # офлайн-тести клієнта проти зразків docs/olx-api/samples
@@ -287,9 +287,8 @@ make test-live     # тести, які реально ходять в OLX (ма
 ## Черги й опитування фільтрів
 
 `worker`, `beat` і `bot` — це той самий образ, що й `api`, лише з іншою командою
-запуску. У розкладі три задачі: `schedule_due_filters` (те, заради чого існує
-сервіс), `deliver_pending_notifications` (доставка знайденого) і демонстраційний
-`heartbeat`, який просто доводить, що ланцюг beat → Redis → worker живий.
+запуску. У розкладі дві задачі: `schedule_due_filters` (те, заради чого існує
+сервіс) і `deliver_pending_notifications` (доставка знайденого).
 
 ```
 beat  ──10 с──▶ schedule_due_filters  ──▶ по задачі poll_filter на кожен фільтр
@@ -442,7 +441,6 @@ make format      # автоформат обох
 | `REDIS_HOST_PORT` | Порт redis на хості (тільки dev, для redis-cli) |
 | `API_PORT` | Порт API на хості |
 | `CORS_ORIGINS` | Origin-и, яким дозволено CORS; кілька — через кому |
-| `CELERY_HEARTBEAT_INTERVAL_SECONDS` | Період демо-задачі heartbeat |
 | `FILTER_SCHEDULER_INTERVAL_SECONDS` | Крок сітки планувальника: як часто beat питає «кому пора» (не плутати з періодичністю самого фільтра) |
 | `OLX_MAX_PAGES_PER_POLL` | Скільки сторінок максимум дочитувати за прохід, поки найстаріше оголошення сторінки невідоме |
 | `OLX_MAX_CONCURRENT_REQUESTS` | Глобальна межа одночасних запитів до OLX на весь воркер |
