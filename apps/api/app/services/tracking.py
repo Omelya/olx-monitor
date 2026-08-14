@@ -76,11 +76,22 @@ CHECK_CADENCE: Final[tuple[tuple[timedelta, timedelta], ...]] = (
 #: оголошення або висить мертвим вантажем, або його вже ніхто не чекає.
 OLDEST_CHECK_INTERVAL: Final = timedelta(days=7)
 
-#: У скільки разів вибірка кандидатів більша за бюджет проходу. Запас потрібен
+#: У скільки разів сторінка кандидатів більша за бюджет проходу. Запас потрібен
 #: через паузу перевірок: частина кандидатів відсіється вже після запиту в БД
 #: (див. `ListingCheckCooldown`), і без запасу прохід витрачав би не весь
 #: бюджет.
-_POOL_FACTOR: Final = 4
+_PAGE_FACTOR: Final = 4
+#: Скільки таких сторінок прохід готовий переглянути, поки набирає бюджет.
+#:
+#: ⚠️ Не декоративна межа, а захист від голодування. Пауза перевірки живе в
+#: Redis, і SQL про неї не знає, тому вибірка може цілком складатися з уже
+#: перевіреного. Найгірший випадок реальний: 404 не зсуває `last_seen_at`
+#: (тіла оголошення немає — оновлювати нічого), тож `unknown`-оголошення
+#: назавжди лишаються на початку черги «бачені найдавніше». Набереться їх
+#: більше за одну сторінку — і прохід з єдиною сторінкою не робив би **нічого**
+#: доти, доки не спливуть їхні паузи, тобто до тижня. Тому сторінки
+#: догортуються, аж поки не набереться бюджет.
+_MAX_PAGES: Final = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +171,9 @@ def check_interval(age: timedelta) -> timedelta:
     return OLDEST_CHECK_INTERVAL
 
 
-async def select_tracking_candidates(session: AsyncSession, *, limit: int) -> list[TrackingTarget]:
+async def select_tracking_candidates(
+    session: AsyncSession, *, limit: int, offset: int = 0
+) -> list[TrackingTarget]:
     """Оголошення, яким пора на перевірку, — найцінніші згори.
 
     Три умови, і кожна прибирає окремий спосіб змарнувати бюджет:
@@ -172,6 +185,10 @@ async def select_tracking_candidates(session: AsyncSession, *, limit: int) -> li
       пише зліпки не гірше за нас, а коштує один запит на всю сторінку. Тобто
       перевіряти варто саме те, що з голови стрічки вже випало;
     * порядок — спершу сповіщені (`notifications`), далі найдавніше бачені.
+
+    `offset` потрібен, щоб догорнути чергу далі, коли початок вибірки вже на
+    паузі (`ListingTracker._targets`). Сортування повне — `Listing.id`
+    третім ключем, — тож сторінки не перетасуються між запитами.
     """
     notified = select(Notification.id).where(Notification.listing_id == Listing.id).exists()
     seen_since = func.coalesce(Listing.published_at, Listing.first_seen_at)
@@ -180,6 +197,7 @@ async def select_tracking_candidates(session: AsyncSession, *, limit: int) -> li
         .where(Listing.status != ListingStatus.REMOVED, _is_due())
         .order_by(notified.desc(), Listing.last_seen_at.asc(), Listing.id)
         .limit(limit)
+        .offset(offset)
     )
     now = datetime.now(UTC)
     return [
@@ -243,12 +261,28 @@ class ListingTracker:
     # ─────────────────────────────── вибірка ───────────────────────────────
 
     async def _targets(self, budget: int) -> list[TrackingTarget]:
-        """Кого перевіряємо цього проходу — рівно `budget` штук або менше."""
-        candidates = await select_tracking_candidates(self._session, limit=budget * _POOL_FACTOR)
+        """Кого перевіряємо цього проходу — рівно `budget` штук або менше.
+
+        Черга догортується сторінками, поки не набереться бюджет: початок
+        вибірки цілком може складатися з оголошень на паузі, і зупинятися на
+        першій сторінці означало б не перевірити нікого (див. `_MAX_PAGES`).
+        Сторінки беруться до першої перевірки, тобто в одній транзакції, — тож
+        `now()` у відсічці й порядок рядків у них однакові.
+        """
         if self._cooldown is None:
-            return candidates[:budget]
-        due = set(await self._cooldown.due([target.listing_id for target in candidates]))
-        return [target for target in candidates if target.listing_id in due][:budget]
+            return await select_tracking_candidates(self._session, limit=budget)
+
+        page_size = budget * _PAGE_FACTOR
+        targets: list[TrackingTarget] = []
+        for page in range(_MAX_PAGES):
+            candidates = await select_tracking_candidates(
+                self._session, limit=page_size, offset=page * page_size
+            )
+            due = set(await self._cooldown.due([target.listing_id for target in candidates]))
+            targets.extend(target for target in candidates if target.listing_id in due)
+            if len(targets) >= budget or len(candidates) < page_size:
+                break
+        return targets[:budget]
 
     # ──────────────────────────── одна перевірка ────────────────────────────
 

@@ -376,6 +376,36 @@ async def test_checked_listing_waits_for_its_next_step(
     assert olx.calls == 1
 
 
+async def test_cooled_head_of_the_queue_does_not_starve_the_rest(
+    db_session: AsyncSession, olx: FakeOfferApi, redis: FakeRedis
+) -> None:
+    """Черга, що починається з уже перевіреного, не має зупиняти прохід.
+
+    Найгірший випадок реальний: 404 не зсуває `last_seen_at` (тіла оголошення
+    немає), тож `unknown`-оголошення назавжди лишаються на початку черги
+    «бачені найдавніше». Пауза перевірки живе в Redis, і SQL про неї не знає —
+    тому вибірка з однієї сторінки цілком складалася б з них, і прохід не
+    перевіряв би **нікого** до кінця їхньої паузи, тобто до тижня.
+    """
+    # Рівно сторінка (budget × _PAGE_FACTOR) оголошень, які завжди дають 404 і
+    # бачені найдавніше, тобто стоять першими.
+    for offset, olx_id in enumerate(range(2001, 2013)):
+        await seed_listing(db_session, olx_id, seen_ago=timedelta(days=30 + offset))
+    alive = await seed_listing(db_session, 3001, seen_ago=timedelta(days=5))
+    olx.set_active(3001, offer_payload(3001))
+    cooldown = ListingCheckCooldown(redis)
+
+    async with olx.client() as client:
+        for _ in range(5):
+            await ListingTracker(db_session, client, cooldown=cooldown).run(budget=3)
+
+    assert alive.olx_id in olx.asked
+    await db_session.refresh(alive)
+    assert alive.status is ListingStatus.ACTIVE
+    # І кожен 404 витрачено рівно раз: пауза працює, догортування її не обходить.
+    assert sorted(olx.asked) == sorted({*olx.asked})
+
+
 async def test_pass_stops_when_polling_took_all_slots(
     db_session: AsyncSession, olx: FakeOfferApi, redis: FakeRedis
 ) -> None:
