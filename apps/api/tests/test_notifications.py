@@ -1,0 +1,582 @@
+"""Історія сповіщень: `GET /notifications`.
+
+БД справжня, дані розкладаються руками — саме тому, що перевіряється тут не
+«чи повертається список», а збіг двох зрізів одного оголошення: яким воно було,
+коли ми написали користувачу, і яким стало потім.
+
+Головне, що доводиться:
+
+* історія сусіда невидима, а фільтрація за його `filter_id` дає 404, не порожню
+  сторінку;
+* «ціна на момент сповіщення» береться зі зліпка **не пізніше** сповіщення, а
+  не з найсвіжішого взагалі — інакше «було/стало» показувало б «стало/стало»;
+* оголошення без жодного зліпка лишається в історії, а не зникає з неї і не
+  обростає вигаданими ознаками змін;
+* `failed` через непідключений Telegram відрізняється від справжнього збою
+  доставки машиночитно, а не текстом.
+
+⚠️ Часові мітки скрізь виставляються явно. Тест живе в одній транзакції, а
+`now()` у Postgres — це час її початку: покластися на `server_default` означало
+б отримати всі рядки з однаковим `created_at` і не перевірити ні порядок, ні
+відсічку зліпків.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import (
+    DeliveryStatus,
+    Filter,
+    Listing,
+    ListingPhoto,
+    ListingSnapshot,
+    ListingStatus,
+    Notification,
+    User,
+)
+from app.services.delivery import NO_CHANNEL_ERROR
+from tests.conftest import auth_headers, create_user_with_tokens, error_code
+
+#: Точка відліку всіх міток у тестах — щоб «до» і «після» читалися очима.
+NOW = datetime(2026, 8, 13, 18, 0, tzinfo=UTC)
+
+PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/x-UA/image;s={width}x{height}"
+
+
+# ───────────────────────────── дані в базі ─────────────────────────────
+
+
+async def make_filter(session: AsyncSession, user: User, *, name: str = "iPhone 15") -> Filter:
+    instance = Filter(user_id=user.id, name=name, params={"query": "iphone 15"})
+    session.add(instance)
+    await session.commit()
+    return instance
+
+
+async def make_listing(session: AsyncSession, olx_id: int, **overrides: Any) -> Listing:
+    values: dict[str, Any] = {
+        "olx_id": olx_id,
+        "url": f"https://www.olx.ua/d/uk/obyavlenie/test-ID{olx_id}.html",
+        "title": "iPhone 15 Pro 256GB",
+        "description": "Продам терміново",
+        "price": Decimal("25000.00"),
+        "currency": "UAH",
+        "published_at": NOW - timedelta(hours=2),
+        "raw": {},
+    }
+    values.update(overrides)
+    listing = Listing(**values)
+    session.add(listing)
+    await session.commit()
+    return listing
+
+
+async def make_snapshot(
+    session: AsyncSession, listing: Listing, *, captured_at: datetime, **overrides: Any
+) -> ListingSnapshot:
+    """Зліпок оголошення. За замовчуванням — копія його поточного стану."""
+    values: dict[str, Any] = {
+        "listing_id": listing.id,
+        "captured_at": captured_at,
+        "price": listing.price,
+        "currency": listing.currency,
+        "title": listing.title,
+        "description": listing.description,
+        "status": listing.status,
+    }
+    values.update(overrides)
+    snapshot = ListingSnapshot(**values)
+    session.add(snapshot)
+    await session.commit()
+    return snapshot
+
+
+async def make_notification(
+    session: AsyncSession,
+    user: User,
+    instance: Filter,
+    listing: Listing,
+    *,
+    created_at: datetime = NOW,
+    **overrides: Any,
+) -> Notification:
+    values: dict[str, Any] = {
+        "user_id": user.id,
+        "filter_id": instance.id,
+        "listing_id": listing.id,
+        "created_at": created_at,
+        "delivery_status": DeliveryStatus.PENDING,
+    }
+    values.update(overrides)
+    notification = Notification(**values)
+    session.add(notification)
+    await session.commit()
+    return notification
+
+
+async def get_user(session: AsyncSession, email: str) -> User:
+    user = await session.scalar(select(User).where(User.email == email))
+    assert user is not None
+    return user
+
+
+# ────────────────────────────── фікстури ──────────────────────────────
+
+
+class Actor:
+    """Користувач разом із заголовком авторизації — щоб не тягати обидва."""
+
+    def __init__(self, user: User, headers: dict[str, str]) -> None:
+        self.user = user
+        self.headers = headers
+
+
+async def make_actor(client: AsyncClient, session: AsyncSession, email: str) -> Actor:
+    tokens = await create_user_with_tokens(client, email)
+    return Actor(await get_user(session, email), auth_headers(tokens["access_token"]))
+
+
+@pytest.fixture
+async def owner(client: AsyncClient, db_session: AsyncSession) -> Actor:
+    return await make_actor(client, db_session, "owner@example.com")
+
+
+@pytest.fixture
+async def stranger(client: AsyncClient, db_session: AsyncSession) -> Actor:
+    return await make_actor(client, db_session, "stranger@example.com")
+
+
+async def history(client: AsyncClient, actor: Actor, **params: Any) -> dict[str, Any]:
+    response = await client.get("/notifications", params=params, headers=actor.headers)
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
+# ───────────────────────────── доступ ─────────────────────────────
+
+
+async def test_requires_authentication(client: AsyncClient) -> None:
+    response = await client.get("/notifications")
+    assert response.status_code == 401
+
+
+async def test_history_of_another_user_is_invisible(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor, stranger: Actor
+) -> None:
+    """Сусідні сповіщення не видно ні в списку, ні в лічильнику."""
+    mine = await make_filter(db_session, owner.user, name="мій")
+    theirs = await make_filter(db_session, stranger.user, name="чужий")
+    listing = await make_listing(db_session, 111)
+    await make_notification(db_session, owner.user, mine, listing)
+    await make_notification(db_session, stranger.user, theirs, listing)
+
+    page = await history(client, owner)
+
+    assert page["total"] == 1
+    assert [item["filter"]["name"] for item in page["items"]] == ["мій"]
+
+
+async def test_foreign_filter_id_is_not_found(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor, stranger: Actor
+) -> None:
+    """Чужий фільтр — 404, а не порожня сторінка: інакше це виглядало б як «історія порожня»."""
+    theirs = await make_filter(db_session, stranger.user)
+
+    response = await client.get(
+        "/notifications", params={"filter_id": theirs.id}, headers=owner.headers
+    )
+
+    assert response.status_code == 404
+    assert error_code(response) == "filter_not_found"
+
+
+async def test_unknown_filter_id_is_not_found(client: AsyncClient, owner: Actor) -> None:
+    response = await client.get(
+        "/notifications", params={"filter_id": 999_999}, headers=owner.headers
+    )
+    assert response.status_code == 404
+
+
+# ───────────────────────────── вміст рядка ─────────────────────────────
+
+
+async def test_row_carries_listing_filter_and_delivery(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Усе, що показує картка: оголошення, фото, фільтр, час і підсумок доставки."""
+    instance = await make_filter(db_session, owner.user, name="iPhone 15 у Києві")
+    listing = await make_listing(db_session, 222)
+    db_session.add(ListingPhoto(listing_id=listing.id, url=PHOTO_TEMPLATE, position=0))
+    db_session.add(ListingPhoto(listing_id=listing.id, url=PHOTO_TEMPLATE + "second", position=1))
+    await db_session.commit()
+    await make_snapshot(db_session, listing, captured_at=NOW)
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        delivery_status=DeliveryStatus.SENT,
+        sent_at=NOW + timedelta(seconds=4),
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["filter"]["name"] == "iPhone 15 у Києві"
+    assert item["delivery_status"] == "sent"
+    assert item["sent_at"] is not None
+    assert item["failure"] is None
+    assert item["listing"]["olx_id"] == 222
+    assert item["listing"]["title"] == "iPhone 15 Pro 256GB"
+    assert item["listing"]["status"] == "active"
+    # Перше фото — і вже з підставленим розміром, а не шаблоном CDN.
+    assert item["listing"]["photo_url"] == PHOTO_TEMPLATE.replace("{width}x{height}", "400x400")
+
+
+async def test_listing_without_photos_has_no_photo_url(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 223)
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["listing"]["photo_url"] is None
+
+
+async def test_newest_first(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> None:
+    instance = await make_filter(db_session, owner.user)
+    for index in range(3):
+        listing = await make_listing(db_session, 300 + index)
+        await make_notification(
+            db_session, owner.user, instance, listing, created_at=NOW + timedelta(minutes=index)
+        )
+
+    page = await history(client, owner)
+
+    assert [item["listing"]["olx_id"] for item in page["items"]] == [302, 301, 300]
+
+
+# ───────────────────────── ціна на момент сповіщення ─────────────────────────
+
+
+async def test_price_change_is_detected(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Було 25 000, стало 20 000 — і в рядку видно обидві цифри.
+
+    Зліпок після сповіщення тут не випадковий: якби запит брав просто
+    найсвіжіший зліпок, «ціна на момент сповіщення» дорівнювала б поточній і
+    зміна не помітилася б ніколи.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 400, price=Decimal("20000.00"))
+    await make_snapshot(
+        db_session, listing, captured_at=NOW - timedelta(hours=1), price=Decimal("25000.00")
+    )
+    await make_snapshot(db_session, listing, captured_at=NOW + timedelta(hours=1))
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["price_at_notification"] == "25000.00"
+    assert item["listing"]["price"] == "20000.00"
+    assert item["price_changed"] is True
+    assert item["description_changed"] is False
+
+
+async def test_same_price_is_not_a_change(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """4500 і 4500.00 — та сама ціна: порівнюється значення, а не текст."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 401, price=Decimal("4500.00"))
+    await make_snapshot(
+        db_session, listing, captured_at=NOW - timedelta(hours=1), price=Decimal("4500")
+    )
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["price_changed"] is False
+
+
+async def test_currency_change_counts_as_price_change(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """500 USD замість 500 UAH — це зміна ціни, а не збіг чисел."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 402, price=Decimal("500.00"), currency="USD")
+    await make_snapshot(db_session, listing, captured_at=NOW - timedelta(hours=1), currency="UAH")
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["currency_at_notification"] == "UAH"
+    assert item["price_changed"] is True
+
+
+async def test_description_change_is_detected(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 403, description="Ціна знижена, терміново")
+    await make_snapshot(
+        db_session, listing, captured_at=NOW - timedelta(hours=1), description="Продам терміново"
+    )
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["description_changed"] is True
+    assert item["price_changed"] is False
+
+
+async def test_listing_without_snapshots_survives(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Ні зліпків, ні вигаданих змін — але рядок в історії лишається."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 404)
+    await make_notification(db_session, owner.user, instance, listing)
+
+    page = await history(client, owner)
+
+    assert page["total"] == 1
+    [item] = page["items"]
+    assert item["price_at_notification"] is None
+    assert item["currency_at_notification"] is None
+    assert item["price_changed"] is False
+    assert item["description_changed"] is False
+
+
+async def test_snapshot_after_notification_is_ignored(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Зліпок, зроблений уже після сповіщення, ціною «на той момент» не є."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 405, price=Decimal("18000.00"))
+    await make_snapshot(db_session, listing, captured_at=NOW + timedelta(minutes=1))
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["price_at_notification"] is None
+    assert item["price_changed"] is False
+
+
+# ───────────────────────────── стан оголошення ─────────────────────────────
+
+
+async def test_removed_listing_is_marked_removed(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(
+        db_session,
+        500,
+        status=ListingStatus.REMOVED,
+        removed_at=NOW + timedelta(hours=3),
+    )
+    await make_snapshot(db_session, listing, captured_at=NOW - timedelta(hours=1))
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["listing"]["status"] == "removed"
+    assert item["listing"]["removed_at"] is not None
+
+
+# ───────────────────────────── фільтри вибірки ─────────────────────────────
+
+
+@pytest.fixture
+async def mixed(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> dict[str, Any]:
+    """Чотири рядки, у кожного своя особливість — по одному на кожен фільтр.
+
+    Повертає id фільтрів, щоб перевірка `filter_id` не залежала від порядку.
+    """
+    phones = await make_filter(db_session, owner.user, name="телефони")
+    bikes = await make_filter(db_session, owner.user, name="велосипеди")
+
+    # 1. Звичайний доставлений рядок, нічого не змінилося.
+    plain = await make_listing(db_session, 600)
+    await make_snapshot(db_session, plain, captured_at=NOW - timedelta(hours=1))
+    await make_notification(
+        db_session,
+        owner.user,
+        phones,
+        plain,
+        created_at=NOW,
+        delivery_status=DeliveryStatus.SENT,
+        sent_at=NOW,
+    )
+
+    # 2. Ціна впала.
+    cheaper = await make_listing(db_session, 601, price=Decimal("20000.00"))
+    await make_snapshot(
+        db_session, cheaper, captured_at=NOW - timedelta(hours=1), price=Decimal("25000.00")
+    )
+    await make_notification(
+        db_session, owner.user, phones, cheaper, created_at=NOW + timedelta(minutes=1)
+    )
+
+    # 3. Опис переписали, а саме оголошення зникло.
+    gone = await make_listing(
+        db_session,
+        602,
+        description="Уже продано",
+        status=ListingStatus.REMOVED,
+        removed_at=NOW + timedelta(hours=2),
+    )
+    await make_snapshot(
+        db_session, gone, captured_at=NOW - timedelta(hours=1), description="Продам терміново"
+    )
+    await make_notification(
+        db_session,
+        owner.user,
+        phones,
+        gone,
+        created_at=NOW + timedelta(minutes=2),
+        delivery_status=DeliveryStatus.FAILED,
+        error=NO_CHANNEL_ERROR,
+    )
+
+    # 4. Інший фільтр — щоб `filter_id` було що відсікати.
+    other = await make_listing(db_session, 603)
+    await make_snapshot(db_session, other, captured_at=NOW - timedelta(hours=1))
+    await make_notification(
+        db_session,
+        owner.user,
+        bikes,
+        other,
+        created_at=NOW + timedelta(minutes=3),
+        delivery_status=DeliveryStatus.FAILED,
+        error="Telegram відповів 400",
+    )
+
+    return {"phones": phones.id, "bikes": bikes.id}
+
+
+def olx_ids(page: dict[str, Any]) -> list[int]:
+    return [item["listing"]["olx_id"] for item in page["items"]]
+
+
+async def test_filter_by_filter_id(
+    client: AsyncClient, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    page = await history(client, owner, filter_id=mixed["bikes"])
+
+    assert page["total"] == 1
+    assert olx_ids(page) == [603]
+
+
+async def test_filter_by_listing_status(
+    client: AsyncClient, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    removed = await history(client, owner, listing_status="removed")
+    active = await history(client, owner, listing_status="active")
+
+    assert olx_ids(removed) == [602]
+    assert removed["total"] == 1
+    assert 602 not in olx_ids(active)
+    assert active["total"] == 3
+
+
+async def test_filter_by_change(client: AsyncClient, owner: Actor, mixed: dict[str, Any]) -> None:
+    price = await history(client, owner, changed="price")
+    description = await history(client, owner, changed="description")
+    any_change = await history(client, owner, changed="any")
+
+    assert olx_ids(price) == [601]
+    assert olx_ids(description) == [602]
+    # Найновіші згори: опис правили пізніше, ніж падала ціна.
+    assert olx_ids(any_change) == [602, 601]
+    assert any_change["total"] == 2
+
+
+async def test_filter_by_delivery_status(
+    client: AsyncClient, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    failed = await history(client, owner, delivery_status="failed")
+    sent = await history(client, owner, delivery_status="sent")
+
+    assert olx_ids(failed) == [603, 602]
+    assert olx_ids(sent) == [600]
+
+
+async def test_filters_combine(client: AsyncClient, owner: Actor, mixed: dict[str, Any]) -> None:
+    """Фільтри звужують один одного, а не заміщають."""
+    page = await history(client, owner, filter_id=mixed["phones"], delivery_status="failed")
+
+    assert olx_ids(page) == [602]
+
+
+async def test_failure_reason_separates_missing_channel_from_real_error(
+    client: AsyncClient, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    """«Telegram не підключений» — це підказка, а не збій, і UI має їх розрізняти."""
+    page = await history(client, owner, delivery_status="failed")
+    by_olx_id = {item["listing"]["olx_id"]: item for item in page["items"]}
+
+    assert by_olx_id[602]["failure"] == "no_channel"
+    assert by_olx_id[603]["failure"] == "send_failed"
+    assert by_olx_id[603]["error"] == "Telegram відповів 400"
+
+
+# ───────────────────────────── пагінація ─────────────────────────────
+
+
+async def test_pagination_walks_the_whole_history(
+    client: AsyncClient, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    first = await history(client, owner, limit=2, offset=0)
+    second = await history(client, owner, limit=2, offset=2)
+
+    assert first["total"] == second["total"] == 4
+    assert first["has_more"] is True
+    assert second["has_more"] is False
+    assert olx_ids(first) == [603, 602]
+    assert olx_ids(second) == [601, 600]
+
+
+async def test_pagination_beyond_the_end_is_empty(
+    client: AsyncClient, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    page = await history(client, owner, limit=2, offset=10)
+
+    assert page["items"] == []
+    assert page["total"] == 4
+    assert page["has_more"] is False
+
+
+async def test_total_counts_the_filtered_set(
+    client: AsyncClient, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    """Лічильник рахує те саме, що й сторінка, — інакше «1 з 4» брехало б."""
+    page = await history(client, owner, changed="any", limit=1)
+
+    assert page["total"] == 2
+    assert page["has_more"] is True
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 101}, {"offset": -1}])
+async def test_pagination_limits_are_validated(
+    client: AsyncClient, owner: Actor, params: dict[str, int]
+) -> None:
+    response = await client.get("/notifications", params=params, headers=owner.headers)
+    assert response.status_code == 422
+
+
+async def test_empty_history_is_a_valid_page(client: AsyncClient, owner: Actor) -> None:
+    page = await history(client, owner)
+
+    assert page == {"items": [], "total": 0, "limit": 20, "offset": 0, "has_more": False}

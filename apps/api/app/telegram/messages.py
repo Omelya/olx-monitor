@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import settings
 from app.models import Listing
-from app.olx import DEFAULT_PHOTO_SIZE, parse_price
+from app.olx import DEFAULT_PHOTO_SIZE, parse_price, render_photo_url
 
 logger = logging.getLogger(__name__)
 
@@ -225,9 +225,7 @@ def _photo_url(template: str | None) -> str | None:
     """
     if not template:
         return None
-    return template.replace("{width}", str(DEFAULT_PHOTO_SIZE)).replace(
-        "{height}", str(DEFAULT_PHOTO_SIZE)
-    )
+    return render_photo_url(template, DEFAULT_PHOTO_SIZE, DEFAULT_PHOTO_SIZE)
 
 
 def _shorten(value: str | None, limit: int) -> str:

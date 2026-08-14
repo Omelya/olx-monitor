@@ -38,6 +38,14 @@ from app.schemas.filter import (
     OwnerType,
     SortBy,
 )
+from app.schemas.notification import (
+    DeliveryFailure,
+    ListingChange,
+    NotificationFilterRef,
+    NotificationListing,
+    NotificationPage,
+    NotificationRead,
+)
 from app.schemas.user import UserRead
 
 __all__ = [
@@ -46,6 +54,7 @@ __all__ = [
     "ChannelTestResult",
     "CityList",
     "CityRead",
+    "DeliveryFailure",
     "DictionarySource",
     "DistrictList",
     "DistrictRead",
@@ -55,9 +64,14 @@ __all__ = [
     "FilterRead",
     "FilterUpdate",
     "ItemState",
+    "ListingChange",
     "LoginRequest",
     "LogoutRequest",
     "NotificationChannelRead",
+    "NotificationFilterRef",
+    "NotificationListing",
+    "NotificationPage",
+    "NotificationRead",
     "OwnerType",
     "RefreshRequest",
     "RegionList",

@@ -48,6 +48,22 @@ STATE_PARAM_KEY: Final = "state"
 DEFAULT_PHOTO_SIZE: Final = 1000
 
 
+def render_photo_url(
+    link_template: str, width: int = DEFAULT_PHOTO_SIZE, height: int = DEFAULT_PHOTO_SIZE
+) -> str:
+    """Шаблон CDN → готовий URL картинки потрібного розміру.
+
+    Функція, а не лише метод `OfferPhoto.url()`: у `listing_photos` лежить той
+    самий шаблон (`docs/schema.md`), і підставляють у нього розмір усі, хто
+    показує фото, — і Telegram, і історія сповіщень. Знання про
+    `{width}x{height}` має бути в одному місці.
+
+    OLX ресайзить під будь-які значення (перевірено розвідкою на 800×600 і
+    1000×1000). Якщо в шаблоні плейсхолдерів немає — повертається як є.
+    """
+    return link_template.replace("{width}", str(width)).replace("{height}", str(height))
+
+
 class OfferLiveness(StrEnum):
     """Три стани, які розрізняє `GET /offers/{id}/` (§7).
 
@@ -124,12 +140,8 @@ class OfferPhoto(OlxModel):
     link_template: str
 
     def url(self, width: int = DEFAULT_PHOTO_SIZE, height: int = DEFAULT_PHOTO_SIZE) -> str:
-        """Готовий URL картинки потрібного розміру.
-
-        OLX ресайзить під будь-які значення (перевірено розвідкою на 800×600 і
-        1000×1000). Якщо в шаблоні плейсхолдерів немає — повертається як є.
-        """
-        return self.link_template.replace("{width}", str(width)).replace("{height}", str(height))
+        """Готовий URL картинки потрібного розміру."""
+        return render_photo_url(self.link_template, width, height)
 
     @classmethod
     def from_api(cls, payload: Mapping[str, Any]) -> OfferPhoto | None:
