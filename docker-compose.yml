@@ -59,6 +59,15 @@ x-api-environment: &api-environment
   # фронтенду: лист відкривають на телефоні, де сесії немає.
   PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
   EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN: ${EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN:-3}
+  # Web Push. ⚠️ Пара VAPID одна на застосунок: замінити її після запуску =
+  # зламати всі наявні підписки (браузер прив'язує публічний ключ назавжди).
+  # Порожні — штатний стан: канал webpush недоступний, решта стека працює.
+  # Згенерувати: make vapid-keys
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@olx-monitor.local}
+  WEBPUSH_TTL_SECONDS: ${WEBPUSH_TTL_SECONDS:-14400}
+  WEBPUSH_MAX_MESSAGES_PER_SUBSCRIPTION_PER_RUN: ${WEBPUSH_MAX_MESSAGES_PER_SUBSCRIPTION_PER_RUN:-10}
   # Дефолту навмисно немає: секрет приходить лише з .env (`make env` його
   # генерує). Порожній припустимий тільки локально — тоді API згенерує
   # тимчасовий і напише про це в лог.

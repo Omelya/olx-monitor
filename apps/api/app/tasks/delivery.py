@@ -8,8 +8,9 @@
   боролися б за ті самі рядки. Рядки й так беруться `FOR UPDATE SKIP LOCKED`,
   але лок дешевший за гонку двох воркерів у чужому API;
 * **ненастроєний канал** — не помилка й не привід падати в циклі: без токена
-  бота реєстр збирається без Telegram, без `SMTP_HOST` — без пошти, а якщо
-  немає жодного каналу, задача пише попередження й тихо виходить.
+  бота реєстр збирається без Telegram, без `SMTP_HOST` — без пошти, без
+  VAPID-ключів — без push, а якщо немає жодного каналу, задача пише
+  попередження й тихо виходить.
 
 Саме **реєстр**, а не `if` у циклі доставки: канал, модуля до якого в цьому
 процесі немає, не вважається активним (`ChannelRegistry.types`), тож подія не
@@ -28,15 +29,24 @@ from typing import Any, Final
 
 from celery import shared_task
 
-from app.channels import ChannelRegistry, ChannelSender, EmailChannelSender, TelegramChannelSender
+from app.channels import (
+    ChannelRegistry,
+    ChannelSender,
+    EmailChannelSender,
+    TelegramChannelSender,
+    WebPushChannelSender,
+)
 from app.core.config import settings
 from app.core.db import session_factory
 from app.core.locks import RedisLock
 from app.core.loop import run_async
 from app.core.redis import redis_client
-from app.mail import MailSender, build_transport
+from app.mail import MailSender
+from app.mail import build_transport as build_mail_transport
 from app.services.delivery import DeliveryReport, NotificationDispatcher
 from app.telegram import TelegramSender, open_transport
+from app.webpush import WebPushSender
+from app.webpush import build_transport as build_webpush_transport
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +64,11 @@ def deliver_pending_notifications() -> dict[str, Any]:
 
 
 async def _deliver() -> DeliveryReport:
-    if settings.telegram_token is None and not settings.smtp_configured:
+    if (
+        settings.telegram_token is None
+        and not settings.smtp_configured
+        and not settings.webpush_configured
+    ):
         _warn_about_missing_channels()
         return DeliveryReport()
 
@@ -77,7 +91,10 @@ async def _deliver() -> DeliveryReport:
                 transport = await stack.enter_async_context(open_transport())
                 senders.append(TelegramChannelSender(TelegramSender(transport)))
             if settings.smtp_configured:
-                senders.append(EmailChannelSender(MailSender(build_transport())))
+                senders.append(EmailChannelSender(MailSender(build_mail_transport())))
+            if settings.webpush_configured:
+                push = await stack.enter_async_context(build_webpush_transport())
+                senders.append(WebPushChannelSender(WebPushSender(push)))
 
             session = await stack.enter_async_context(session_factory())
             dispatcher = NotificationDispatcher(session, ChannelRegistry(senders))
@@ -96,5 +113,6 @@ def _warn_about_missing_channels() -> None:
     logger.warning(
         "Не налаштовано жодного каналу доставки: сповіщення накопичуються зі "
         "статусом pending і не надсилаються. Додай у .env TELEGRAM_BOT_TOKEN "
-        "(токен від @BotFather) або SMTP_HOST (локально — mailpit)."
+        "(токен від @BotFather), SMTP_HOST (локально — mailpit) або "
+        "VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY (make vapid-keys)."
     )

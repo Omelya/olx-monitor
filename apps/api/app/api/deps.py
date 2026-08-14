@@ -21,7 +21,8 @@ from app.core.errors import AuthenticationError
 from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
 from app.core.token_store import TokenDenylist, get_token_denylist
-from app.mail import MailNotConfiguredError, MailTransport, build_transport
+from app.mail import MailNotConfiguredError, MailTransport
+from app.mail import build_transport as build_mail_transport
 from app.models import User
 from app.services import (
     AuthService,
@@ -30,7 +31,10 @@ from app.services import (
     FilterService,
     NotificationService,
 )
+from app.services.channels import WebPushUnavailableError
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
+from app.webpush import WebPushConfigError, WebPushNotConfiguredError, WebPushTransport
+from app.webpush import build_transport as build_webpush_transport
 
 #: `auto_error=False` — щоб на відсутній заголовок відповідав наш конверт
 #: помилки, а не голий `{"detail": "Not authenticated"}` від Starlette.
@@ -86,9 +90,24 @@ async def get_telegram_transport() -> AsyncIterator[TelegramTransport | None]:
 def get_mail_transport() -> MailTransport | None:
     """SMTP-транспорт на один запит. Без `SMTP_HOST` — `None`, як і в Telegram."""
     try:
-        return build_transport()
+        return build_mail_transport()
     except MailNotConfiguredError:
         return None
+
+
+def get_webpush_transport() -> WebPushTransport | None:
+    """Транспорт web-push на один запит. Без VAPID-ключів — `None`.
+
+    Зіпсовані ключі (половина пари від іншого ключа, не той розмір) — це вже
+    не «функції немає», а помилка розгортання, і мовчати про неї не можна:
+    503 з текстом кращий за канал, який тихо не працює.
+    """
+    try:
+        return build_webpush_transport()
+    except WebPushNotConfiguredError:
+        return None
+    except WebPushConfigError as exc:
+        raise WebPushUnavailableError(str(exc)) from exc
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
@@ -98,6 +117,7 @@ NotificationServiceDep = Annotated[NotificationService, Depends(get_notification
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
 TelegramDep = Annotated[TelegramTransport | None, Depends(get_telegram_transport)]
 MailDep = Annotated[MailTransport | None, Depends(get_mail_transport)]
+WebPushDep = Annotated[WebPushTransport | None, Depends(get_webpush_transport)]
 
 
 def _extract_token(credentials: HTTPAuthorizationCredentials | None) -> str:

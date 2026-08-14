@@ -7,7 +7,7 @@ API          := $(COMPOSE) exec api
 API_RUN      := $(COMPOSE) run --rm --no-deps api
 WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 
-.PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
+.PHONY: help env vapid-keys up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
         mail health migrate migration downgrade shell psql redis-cli \
         test test-verbose test-live generate-api refresh-dictionaries \
         lint lint-api lint-web format typecheck check clean
@@ -27,6 +27,13 @@ env: ## Створити .env з .env.example і згенерувати JWT_SECR
 		sed "s|^JWT_SECRET_KEY=.*|JWT_SECRET_KEY=$$secret|" .env > "$$tmp" && mv "$$tmp" .env; \
 		echo "Створено .env (JWT_SECRET_KEY згенеровано)"; \
 	fi
+
+# ⚠️ Пара VAPID — одна на застосунок. Замінити її після запуску означає зламати
+# всі наявні підписки: браузер запам'ятовує публічний ключ у момент підписки, і
+# з новим push-сервіс віддає 403. Тому ключі генерує людина один раз і кладе в
+# .env, а не застосунок на старті.
+vapid-keys: ## Згенерувати пару ключів VAPID для web-push (два рядки в .env)
+	@$(API_RUN) python scripts/generate_vapid_keys.py
 
 # ──────────────────────────────── Стек ────────────────────────────────
 up: env ## Підняти весь стек у dev-режимі (hot reload)

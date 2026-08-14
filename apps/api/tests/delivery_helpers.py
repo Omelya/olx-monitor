@@ -1,9 +1,10 @@
 """Дані в базі для тестів доставки.
 
-Винесені окремо, бо їх потрібно двом наборам тестів: `test_delivery.py`
-(розведення подій по каналах) і `test_email_channel.py` (канал пошти в тій
-самій черзі). Дублювати конструктори означало б, що одного дня вони розійдуться
-й «однаковий» сценарій у двох файлах перевірятиме різні дані.
+Винесені окремо, бо їх потрібно кільком наборам тестів: `test_delivery.py`
+(розведення подій по каналах), `test_email_channel.py` і
+`test_webpush_channel.py` (канали в тій самій черзі). Дублювати конструктори
+означало б, що одного дня вони розійдуться й «однаковий» сценарій у різних
+файлах перевірятиме різні дані.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     ChannelType,
+    EmailAddress,
     Filter,
     Listing,
     ListingPhoto,
@@ -26,8 +28,11 @@ from app.models import (
     TelegramAccount,
     User,
 )
+from tests.webpush_fakes import ENDPOINT as PUSH_ENDPOINT
+from tests.webpush_fakes import subscription
 
 CHAT_ID = 424242
+ADDRESS = "inbox@example.com"
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/x-UA/image;s={width}x{height}"
 
 
@@ -82,6 +87,56 @@ async def make_channel(
         user_id=user.id,
         type=ChannelType.TELEGRAM,
         config={"telegram_account_id": account.id, "chat_id": chat_id},
+        is_active=is_active,
+    )
+    session.add(channel)
+    await session.commit()
+    return channel
+
+
+async def make_email_channel(
+    session: AsyncSession, user: User, *, address: str = ADDRESS, is_active: bool = True
+) -> NotificationChannel:
+    """Підтверджена адреса й канал до неї — так, як їх лишає підтвердження."""
+    row = EmailAddress(
+        user_id=user.id,
+        email=address,
+        confirmed_at=datetime.now(UTC),
+        unsubscribe_token=f"unsub-{address}",
+    )
+    session.add(row)
+    await session.flush()
+    channel = NotificationChannel(
+        user_id=user.id,
+        type=ChannelType.EMAIL,
+        config={
+            "email_address_id": row.id,
+            "email": address,
+            "unsubscribe_token": row.unsubscribe_token,
+        },
+        is_active=is_active,
+    )
+    session.add(channel)
+    await session.commit()
+    return channel
+
+
+async def make_webpush_channel(
+    session: AsyncSession,
+    user: User,
+    *,
+    endpoint: str = PUSH_ENDPOINT,
+    is_active: bool = True,
+) -> NotificationChannel:
+    """Канал web-push так, як його лишає `POST /channels/webpush`.
+
+    Прив'язаного рядка в іншій таблиці тут немає й не буде: підписка цілком
+    живе в `config`, бо жодного поля поза нею в неї немає.
+    """
+    channel = NotificationChannel(
+        user_id=user.id,
+        type=ChannelType.WEBPUSH,
+        config=subscription(endpoint).as_config(),
         is_active=is_active,
     )
     session.add(channel)

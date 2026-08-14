@@ -13,7 +13,6 @@ Resend вона означає недійсний API-ключ, тобто на�
 from __future__ import annotations
 
 import smtplib
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -44,7 +43,6 @@ from app.main import app
 from app.models import (
     ChannelType,
     DeliveryStatus,
-    EmailAddress,
     NotificationChannel,
     NotificationType,
     User,
@@ -53,9 +51,11 @@ from app.services.delivery import NotificationDispatcher
 from app.telegram import TelegramSender
 from tests.conftest import auth_headers, create_user_with_tokens, error_code
 from tests.delivery_helpers import (
+    ADDRESS,
     CHAT_ID,
     deliveries_of,
     make_channel,
+    make_email_channel,
     make_filter,
     make_listing,
     make_notification,
@@ -63,35 +63,6 @@ from tests.delivery_helpers import (
 )
 from tests.mail_fakes import FakeMailTransport
 from tests.telegram_fakes import FakeTransport, RecordingSleeper
-
-ADDRESS = "inbox@example.com"
-
-
-async def make_email_channel(
-    session: AsyncSession, user: User, *, address: str = ADDRESS, is_active: bool = True
-) -> NotificationChannel:
-    """Підтверджена адреса й канал до неї — так, як їх лишає підтвердження."""
-    row = EmailAddress(
-        user_id=user.id,
-        email=address,
-        confirmed_at=datetime.now(UTC),
-        unsubscribe_token=f"unsub-{address}",
-    )
-    session.add(row)
-    await session.flush()
-    channel = NotificationChannel(
-        user_id=user.id,
-        type=ChannelType.EMAIL,
-        config={
-            "email_address_id": row.id,
-            "email": address,
-            "unsubscribe_token": row.unsubscribe_token,
-        },
-        is_active=is_active,
-    )
-    session.add(channel)
-    await session.commit()
-    return channel
 
 
 def email_sender(transport: FakeMailTransport, **kwargs: Any) -> EmailChannelSender:
