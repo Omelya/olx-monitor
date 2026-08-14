@@ -98,8 +98,11 @@ test.describe("Історія: чипси й пагінація", () => {
     await expect(page).toHaveURL(/changed=price/);
     await expect(page.getByRole("link", { name: "Подешевшало" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Уже зняли" })).toBeHidden();
-    // Стара ціна показується закресленою поруч із новою.
-    await expect(page.getByText("Ціна змінилася")).toBeVisible();
+    // Значок «Ціна змінилася» шукається **всередині картки**, а не на всій
+    // сторінці: рівно той самий текст носить і активний чипс над списком, тож
+    // пошук по документу знайшов би два елементи й упав на strict mode.
+    const cheaper = items.filter({ has: page.getByRole("link", { name: "Подешевшало" }) });
+    await expect(cheaper.getByText("Ціна змінилася")).toBeVisible();
 
     await page.getByRole("link", { name: "Усі", exact: true }).click();
     await expect(page).toHaveURL(/\/history$/);
