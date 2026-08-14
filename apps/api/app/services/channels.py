@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -146,8 +147,10 @@ class ChannelService:
         `telegram_chat_id` (він UNIQUE на всю базу) назавжди лишився б за цим
         користувачем, і прив'язати той самий чат ще раз не вийшло б.
 
-        `notifications.channel_id` — `ON DELETE SET NULL`, тож факт «це вже
-        надсилали» переживе від'єднання (`docs/schema.md`).
+        `notification_deliveries.channel_id` — `ON DELETE SET NULL`, тож рядки
+        історії лишаються (а разом з ними й `channel_type` — чим саме тоді
+        доставили). Захист від повторної відправки від'єднання не чіпає взагалі:
+        він живе в самій події, а не в доставці (`docs/schema.md`).
         """
         channel = await self.get_owned(user_id, channel_id)
         account_id = telegram_account_id(channel)
@@ -209,19 +212,32 @@ class ChannelService:
             await self._session.commit()
             logger.info("Канал %s увімкнено назад після успішної перевірки", channel.id)
 
-    async def active_telegram_channel(self, user_id: int) -> NotificationChannel | None:
-        """Куди саме доставляти сповіщення цьому користувачеві."""
-        channel: NotificationChannel | None = await self._session.scalar(
-            select(NotificationChannel)
-            .where(
-                NotificationChannel.user_id == user_id,
-                NotificationChannel.type == ChannelType.TELEGRAM,
-                NotificationChannel.is_active.is_(True),
+    async def active_channels(
+        self, user_id: int, *, types: Sequence[ChannelType]
+    ) -> list[NotificationChannel]:
+        """Усі активні канали користувача — по одному на кожен адресат доставки.
+
+        Саме **всі**, а не перший-ліпший: подія розводиться по кожному з них
+        окремим рядком доставки, і Telegram із поштою більше не витісняють один
+        одного.
+
+        `types` — те, що цей процес уміє надсилати (реєстр каналів). Канал,
+        модуля до якого немає, активним не вважається: інакше подія вічно
+        висіла б у черзі, чекаючи на транспорт, якого не існує.
+        """
+        if not types:
+            return []
+        return list(
+            await self._session.scalars(
+                select(NotificationChannel)
+                .where(
+                    NotificationChannel.user_id == user_id,
+                    NotificationChannel.type.in_(types),
+                    NotificationChannel.is_active.is_(True),
+                )
+                .order_by(NotificationChannel.id)
             )
-            .order_by(NotificationChannel.id)
-            .limit(1)
         )
-        return channel
 
     async def deactivate(self, channel: NotificationChannel, *, reason: str) -> None:
         """Вимкнути канал (користувач заблокував бота) — без видалення.

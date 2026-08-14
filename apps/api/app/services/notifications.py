@@ -21,6 +21,14 @@ LIMIT 1)`: Postgres виконує його як пошук по індексу
 Прапорці «ціна змінилася» / «опис змінено» рахує теж SQL — бо за ними ще й
 фільтрують, а фільтрувати вже завантажену сторінку означало б зламати
 пагінацію: користувач попросив би 20 рядків, а отримав три.
+
+**Доставки — тим самим прийомом.** Після розділення подій і доставок в однієї
+події їх кілька (Telegram, пошта), і в кожної свій статус. Тягнути їх окремим
+запитом на рядок — це знову «двадцять один запит на сторінку», тому вони
+збираються ще одним `LEFT JOIN LATERAL` у `jsonb_agg`: один індексний пошук за
+`ix_notification_deliveries_notification_id` на рядок сторінки. Сам же
+**підсумок** (доїхало хоч кудись?) не рахується агрегатом узагалі — він лежить
+у `notifications.delivery_status`, бо за ним ще й фільтрують і сортують.
 """
 
 from __future__ import annotations
@@ -29,10 +37,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import ColumnElement, Row, Select, and_, func, or_, select, true
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import LateralFromClause
 
 from app.models import (
+    DeliveryFailure,
     DeliveryStatus,
     Filter,
     Listing,
@@ -40,19 +50,19 @@ from app.models import (
     ListingSnapshot,
     ListingStatus,
     Notification,
+    NotificationDelivery,
 )
 from app.olx import render_photo_url
 from app.schemas.notification import (
     CARD_PHOTO_SIZE,
     DEFAULT_PAGE_SIZE,
-    DeliveryFailure,
     ListingChange,
+    NotificationDeliveryRead,
     NotificationFilterRef,
     NotificationListing,
     NotificationPage,
     NotificationRead,
 )
-from app.services.delivery import NO_CHANNEL_ERROR
 from app.services.filters import FilterService
 
 
@@ -172,6 +182,42 @@ def _first_photo() -> LateralFromClause:
     )
 
 
+def _deliveries() -> LateralFromClause:
+    """Подробиці доставки — усі канали однієї події одним значенням.
+
+    `jsonb_agg` замість другого запиту або `JOIN` у лоб: з'єднання розмножило б
+    рядок події на кількість каналів, і `LIMIT 20` перестав би означати
+    «двадцять сповіщень». Агрегат від порожнього набору — `NULL`, тож на події,
+    які ще не встигли розвести по каналах, лишається `LEFT JOIN` і порожній
+    список у відповіді.
+    """
+    return (
+        select(
+            func.jsonb_agg(
+                aggregate_order_by(
+                    func.jsonb_build_object(
+                        "channel_id",
+                        NotificationDelivery.channel_id,
+                        "channel_type",
+                        NotificationDelivery.channel_type,
+                        "status",
+                        NotificationDelivery.status,
+                        "sent_at",
+                        NotificationDelivery.sent_at,
+                        "error",
+                        NotificationDelivery.error,
+                        "failure",
+                        NotificationDelivery.failure,
+                    ),
+                    NotificationDelivery.id,
+                )
+            ).label("details")
+        )
+        .where(NotificationDelivery.notification_id == Notification.id)
+        .lateral("deliveries")
+    )
+
+
 def _price_changed(snapshot: LateralFromClause) -> ColumnElement[bool]:
     """Ціна зараз розійшлася з ціною на момент сповіщення.
 
@@ -241,13 +287,16 @@ def _page(
     без нього сторінки могли б перетасуватися між запитами.
     """
     photo = _first_photo()
+    deliveries = _deliveries()
     return (
         select(
             Notification.id,
             Notification.created_at,
+            Notification.type,
             Notification.delivery_status,
             Notification.sent_at,
             Notification.error,
+            deliveries.c.details.label("deliveries"),
             Filter.id.label("filter_id"),
             Filter.name.label("filter_name"),
             Listing.id.label("listing_id"),
@@ -268,6 +317,7 @@ def _page(
         .join(Filter, Filter.id == Notification.filter_id)
         .outerjoin(snapshot, true())
         .outerjoin(photo, true())
+        .outerjoin(deliveries, true())
         .where(*conditions)
         .order_by(Notification.created_at.desc(), Notification.id.desc())
         .limit(limit)
@@ -279,13 +329,16 @@ def _page(
 
 
 def _to_read(row: Row[Any]) -> NotificationRead:
+    deliveries = [NotificationDeliveryRead.model_validate(item) for item in (row.deliveries or [])]
     return NotificationRead(
         id=row.id,
         created_at=row.created_at,
+        type=row.type,
         delivery_status=row.delivery_status,
         sent_at=row.sent_at,
         error=row.error,
-        failure=_failure(row.delivery_status, row.error),
+        failure=_failure(row.delivery_status, deliveries),
+        deliveries=deliveries,
         filter=NotificationFilterRef(id=row.filter_id, name=row.filter_name),
         listing=NotificationListing(
             id=row.listing_id,
@@ -309,14 +362,24 @@ def _to_read(row: Row[Any]) -> NotificationRead:
     )
 
 
-def _failure(status: DeliveryStatus, error: str | None) -> DeliveryFailure | None:
-    """Текст помилки → машиночитна причина.
+def _failure(
+    status: DeliveryStatus, deliveries: Sequence[NotificationDeliveryRead]
+) -> DeliveryFailure | None:
+    """Причина невдачі для події — згорнута з причин її доставок.
 
-    «Немає активного каналу» відрізняється від решти навмисно: це найчастіший
-    `failed` у сервісі — так виглядає історія кожного, хто ще не підключив
-    Telegram, — і показувати його як збій доставки означало б лякати
-    користувача власною ж ненастроєною прив'язкою.
+    Причина береться з бази, а не вгадується за текстом помилки: у кожної
+    доставки вона записана явно (`notification_deliveries.failure`).
+
+    «Немає каналу» відрізняється від решти навмисно: це найчастіший `failed` у
+    сервісі — так виглядає історія кожного, хто ще не підключив жодного
+    каналу, — і показувати його як збій доставки означало б лякати користувача
+    власною ж ненастроєною прив'язкою. Тому подія вважається `no_channel` лише
+    тоді, коли **жодна** доставка не впала з іншої причини: якщо пошта пішла, а
+    Telegram відмовив, це вже справжній збій.
     """
     if status is not DeliveryStatus.FAILED:
         return None
-    return DeliveryFailure.NO_CHANNEL if error == NO_CHANNEL_ERROR else DeliveryFailure.SEND_FAILED
+    reasons = {item.failure for item in deliveries if item.status is DeliveryStatus.FAILED}
+    if reasons == {DeliveryFailure.NO_CHANNEL}:
+        return DeliveryFailure.NO_CHANNEL
+    return DeliveryFailure.SEND_FAILED
