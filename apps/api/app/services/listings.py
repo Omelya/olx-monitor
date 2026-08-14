@@ -232,6 +232,18 @@ class ListingStore:
         хвіст, що лишився від довшого набору. «Видалити все й вставити наново»
         було б простіше, але два одночасні проходи по спільному оголошенню
         зійшлися б на унікальному індексі позицій.
+
+        ⚠️ **Рядки з незміненим URL не чіпаються.** Поки `phash` був порожній,
+        перезапис `url` на позиції був безпечним; тепер він означав би, що
+        порахований хеш лишився прив'язаним до **чужої** картинки. Тому:
+
+        * у пачку потрапляють лише позиції, де URL справді інший (або яких
+          раніше не було);
+        * `WHERE` на `DO UPDATE` — другий рубіж на випадок, коли два проходи
+          зійшлися на одному оголошенні: Postgres перезапише рядок, тільки якщо
+          URL відрізняється й у момент самої вставки;
+        * разом із новим URL скидаються `phash` і лічильник спроб — це вже
+          інша картинка, і хеш до неї треба рахувати заново.
         """
         urls = [photo.link_template for photo in offer.photos]
         current = list(
@@ -243,18 +255,29 @@ class ListingStore:
         )
         if current == urls:
             return
-        if urls:
+
+        changed = [
+            (position, url)
+            for position, url in enumerate(urls)
+            if position >= len(current) or current[position] != url
+        ]
+        if changed:
             rows = pg_insert(ListingPhoto).values(
                 [
-                    # phash поки NULL — завантаження й хешування картинок це хвиля 3.
                     {"listing_id": listing_id, "url": url, "position": position}
-                    for position, url in enumerate(urls)
+                    for position, url in changed
                 ]
             )
             await self._session.execute(
                 rows.on_conflict_do_update(
                     index_elements=[ListingPhoto.listing_id, ListingPhoto.position],
-                    set_={"url": rows.excluded.url},
+                    set_={
+                        "url": rows.excluded.url,
+                        "phash": None,
+                        "phash_attempts": 0,
+                        "phash_error": None,
+                    },
+                    where=ListingPhoto.url.is_distinct_from(rows.excluded.url),
                 )
             )
         if len(current) > len(urls):

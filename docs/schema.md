@@ -1,11 +1,11 @@
 # Схема бази даних
 
-PostgreSQL 16. Моделі — `apps/api/app/models/`, міграція —
-`apps/api/alembic/versions/2026_08_13_1728-822e28cc120a_initial_schema.py`.
+PostgreSQL 16. Моделі — `apps/api/app/models/`, міграції —
+`apps/api/alembic/versions/`.
 
 Схема закладена **повністю**, під увесь задуманий сервіс, а не під MVP. Таблиці
-й колонки, до яких логіка ще не написана (дедуплікація, історія змін,
-email/web-push), уже існують — щоб друга хвиля не переробляла живу базу.
+й колонки, до яких логіка ще не написана (історія змін, email/web-push), уже
+існують — щоб наступна хвиля не переробляла живу базу.
 Що саме поки не використовується — у розділі [«Заділ на майбутнє»](#заділ-на-майбутнє).
 
 ---
@@ -188,7 +188,10 @@ Telegram-чат, прив'язаний до облікового запису.
   означає «оголошення точно було і зникло». Пише їх трекінг стану
   (`app/services/tracking.py`), і позначене `removed` він більше не перевіряє.
 * `duplicate_of_id` — `ON DELETE SET NULL`: якщо оригінал зникне, клон має
-  лишитися, просто перестане бути клоном.
+  лишитися, просто перестане бути клоном. Вказує завжди на **найстаріше**
+  оголошення групи (за `published_at`), а не на попереднє в ланцюжку — тож
+  глибина ланцюга завжди 1, і обхід групи — це один індексний скан
+  (`app/dedup/detector.py`).
 
 ### `listing_photos`
 
@@ -198,8 +201,14 @@ Telegram-чат, прив'язаний до облікового запису.
 | `listing_id` | bigint → `listings.id` **CASCADE** | |
 | `url` | text | шаблон CDN із `{width}x{height}`, зберігаємо як є |
 | `position` | int | порядок у межах оголошення, з нуля; **UNIQUE** `(listing_id, position)` |
-| `phash` | bigint, nullable | 64-бітний перцептивний хеш; поки не заповнюється |
+| `phash` | bigint, nullable | 64-бітний перцептивний хеш (dHash); рахує окрема задача `hash_pending_photos`, тому з'являється за хвилини після рядка |
+| `phash_attempts` | smallint = `0` | скільки разів порахувати хеш не вдалося; вичерпаний лічильник = «більше не пробуємо». 404, 410 і битий файл вичерпують його одразу |
+| `phash_error` | text, nullable | причина останньої невдачі — щоб «чому ці фото без хеша» дивилися в базі, а не в логах тижневої давнини |
 | `created_at` | timestamptz = `now()` | |
+
+⚠️ **Зміна `url` скидає `phash`.** `ListingStore._sync_photos` не чіпає рядки з
+незміненим посиланням, а при зміні — обнуляє хеш, лічильник спроб і причину:
+інакше порахований хеш лишився б прив'язаним до чужої картинки.
 
 ### `listing_snapshots`
 
@@ -292,6 +301,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `ix_listings_description_normalized_trgm` | listings | GIN + `gin_trgm_ops`: `WHERE description_normalized % ?`, `similarity(...) > 0.8` — нечітке порівняння описів для дедуплікації |
 | `ix_listings_status_last_seen_at` | listings | `WHERE status = 'active' AND last_seen_at < ?` — прибиральник, який позначає зниклі |
 | `ix_listings_duplicate_of_id` *(частковий)* | listings | усі клони одного оригіналу; `WHERE duplicate_of_id IS NOT NULL`, бо решта — суцільний NULL |
+| `ix_listings_seller_id` *(частковий)* | listings | найчастіший вид перепосту — те саме оголошення від того самого продавця; з цього починається пошук кандидатів у дублікати |
 | `ix_filters_active_last_checked_at` *(частковий)* | filters | `WHERE is_active AND (last_checked_at IS NULL OR last_checked_at < ?)` — головний запит воркера. Частковий, бо неактивні фільтри його не цікавлять ніколи |
 | `ix_filters_user_id` | filters | список фільтрів користувача |
 | `uq_filter_matches_filter_listing` | filter_matches | `ON CONFLICT DO NOTHING` при вставці збігів |
@@ -303,6 +313,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `ix_listing_snapshots_listing_id_captured_at` | listing_snapshots | історія одного оголошення, найсвіжіші зліпки згори |
 | `uq_listing_photos_listing_position` | listing_photos | і унікальність порядку, і вибірка «усі фото оголошення» |
 | `ix_listing_photos_phash` *(частковий)* | listing_photos | найдешевший перший прохід дедуплікації — точний збіг хешів |
+| `ix_listing_photos_unhashed` *(частковий)* | listing_photos | черга хешування: `WHERE phash IS NULL`. З часом майже порожній — у ньому лишаються тільки свіжі фото й ті, що не похешуються ніколи |
 | `ix_telegram_accounts_link_token_expires_at` *(частковий)* | telegram_accounts | чистка прострочених запрошень (`WHERE linked_at IS NULL`) |
 
 Плюс звичайні індекси за FK там, де вони не покриті складеними:
@@ -364,9 +375,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 
 | Що | Для чого |
 | --- | --- |
-| `listings.description_normalized`, `address_normalized` | нечітке порівняння через `pg_trgm` |
-| `listings.duplicate_of_id` | позначка «це перепост он того» |
-| `listing_photos.phash` | пошук перепостів за фото |
+| `listings.address_normalized` | нечіткого пошуку за адресою поки немає, і GIN-індексу під неї теж: `map.lat/lon` в OLX розмиті до району, а сам рядок — це «область, місто, район», під який у Києві підпадають десятки тисяч оголошень. Для порівняння вже знайдених кандидатів індекс не потрібен |
 | `listing_snapshots` (уся таблиця) | сповіщення «змінилася ціна / опис» |
 | `notification_channels.type` = `email`, `webpush` | інші канали доставки |
 | `listings.refreshed_at` | відрізняти реально нові оголошення від піднятих |

@@ -35,6 +35,16 @@ NOTHING ... RETURNING` робить прохід ідемпотентним: с�
 на `notifications`: конфлікт на цьому індексі означає «вже сповіщали», а не
 помилку.
 
+**5. Дублікат не сповіщає вдруге.** Те саме оголошення висить на OLX по кілька
+разів — перевиставлене, перепощене в іншу категорію, виставлене перекупником.
+Якщо про групу дублікатів **цьому фільтру** вже сповіщали, нове сповіщення не
+створюється, але `filter_matches` пишеться як завжди: збіг був, просто не
+вартий повідомлення. Логіка — в `app/dedup/`, тут лише її застосування.
+
+Це п'ятий рубіж **поверх** чотирьох попередніх, а не заміна жодному з них. І він
+навмисно пофільтровий: інший користувач цього оголошення ще не бачив, і те, що
+хтось інший уже отримав повідомлення про його близнюка, до нього стосунку не має.
+
 Окремо — **`last_checked_at` оновлюється завжди**, навіть коли запит упав.
 Інакше фільтр із помилкою одразу знову потрапляв би у вибірку «кому пора» і
 крутився б без пауз. Пом'якшення при постійних невдачах — `FilterBackoff`
@@ -57,6 +67,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.dedup import DuplicateDetector
 from app.models import Filter, FilterMatch, Listing, Notification, User
 from app.olx import MAX_LIMIT, Offer, OlxBlockedError, OlxError, SearchPage, ShouldContinue
 from app.schemas.filter import FilterParams, SortBy
@@ -99,6 +110,12 @@ class PollResult:
     #: Оголошень, нових **для цього фільтра**.
     matches: int = 0
     notifications: int = 0
+    #: Оголошень, визнаних перепостами вже відомих (проставлено
+    #: `listings.duplicate_of_id`).
+    duplicates: int = 0
+    #: Про скільки з них цьому фільтру вже сповіщали — збіг записано,
+    #: повідомлення не створено.
+    suppressed: int = 0
     #: Інтервал фільтра — база для бекофу при невдачі.
     interval_seconds: int = 0
     error: str | None = None
@@ -164,6 +181,7 @@ class FilterPoller:
         self._session = session
         self._olx = olx
         self._listings = ListingStore(session)
+        self._duplicates = DuplicateDetector(session)
 
     async def poll(self, filter_id: int) -> PollResult:
         instance = await self._load(filter_id)
@@ -295,13 +313,16 @@ class FilterPoller:
     ) -> PollResult:
         stored = await self._listings.save_many(offers)
         new_for_filter = await self._match(instance.id, stored)
+        duplicates = await self._detect_duplicates(stored)
 
         notifications = 0
+        suppressed = 0
         if new_for_filter and not seeding:
             fresh = [
                 item for item in stored if item.listing_id in new_for_filter and _is_fresh(item)
             ]
-            notifications = await self._notify(instance, fresh)
+            worth_sending, suppressed = await self._drop_seen_duplicates(instance, fresh)
+            notifications = await self._notify(instance, worth_sending)
 
         _touch(instance, stored)
         await self._session.commit()
@@ -316,11 +337,13 @@ class FilterPoller:
             listings_changed=sum(item.changed for item in stored),
             matches=len(new_for_filter),
             notifications=notifications,
+            duplicates=duplicates,
+            suppressed=suppressed,
             interval_seconds=instance.check_interval_seconds,
         )
         logger.info(
             "Фільтр %s «%s»: сторінок=%s, оголошень=%s, нових у базі=%s, зі змінами=%s, "
-            "нових для фільтра=%s, сповіщень=%s%s",
+            "нових для фільтра=%s, перепостів=%s, сповіщень=%s (заглушено дублів=%s)%s",
             result.filter_id,
             instance.name,
             result.pages,
@@ -328,10 +351,67 @@ class FilterPoller:
             result.listings_created,
             result.listings_changed,
             result.matches,
+            result.duplicates,
             result.notifications,
+            result.suppressed,
             " (перший прохід — тихе засіяння)" if seeding else "",
         )
         return result
+
+    async def _detect_duplicates(self, stored: Sequence[StoredListing]) -> int:
+        """Позначити щойно створені оголошення, які виявилися перепостами.
+
+        Тільки `created`: у вже відомих оголошень `duplicate_of_id` визначався
+        тоді, коли вони з'явилися вперше, а якщо тоді ознак бракувало —
+        перевірку повторить задача хешування, коли дорахує хеші фото.
+
+        Рішення приймається за тим, що відомо **зараз**. Хешування фото завжди
+        відстає від опитування (картинку ще треба завантажити), і чекати на
+        нього означало б затримувати всі сповіщення заради ознаки, яка потрібна
+        меншості оголошень. Краще пропустити дублікат, ніж запізнитися з усім.
+
+        Збій пошуку не має валити прохід: оголошення вже збережені, збіги
+        записані, і невдала дедуплікація — це щонайбільше зайве сповіщення.
+        Тому savepoint: відкат не забирає з собою решту транзакції.
+        """
+        fresh_ids = [item.listing_id for item in stored if item.created]
+        if not fresh_ids:
+            return 0
+        try:
+            async with self._session.begin_nested():
+                matches = await self._duplicates.resolve_many(fresh_ids)
+        except SQLAlchemyError:
+            logger.exception("Пошук дублікатів не вдався — прохід продовжується без нього")
+            return 0
+        return len(matches)
+
+    async def _drop_seen_duplicates(
+        self, instance: Filter, items: Sequence[StoredListing]
+    ) -> tuple[list[StoredListing], int]:
+        """Прибрати те, про чию групу дублікатів цьому фільтру вже сповіщали.
+
+        `filter_matches` при цьому лишається записаним — його пише `_match`
+        раніше й безумовно: збіг справді був, просто він не вартий повідомлення.
+        """
+        if not items:
+            return [], 0
+        try:
+            seen = await self._duplicates.already_notified(
+                instance.id, [item.listing_id for item in items]
+            )
+        except SQLAlchemyError:
+            # Помилилися в бік сповіщення: зайве повідомлення дратує, мовчання
+            # через збій — втрачає те, заради чого користувач прийшов.
+            logger.exception("Перевірка дублікатів для фільтра %s не вдалася", instance.id)
+            return list(items), 0
+        if not seen:
+            return list(items), 0
+        logger.info(
+            "Фільтр %s: %s оголошень — перепости вже надісланих, сповіщення не створюю",
+            instance.id,
+            len(seen),
+        )
+        return [item for item in items if item.listing_id not in seen], len(seen)
 
     async def _match(self, filter_id: int, stored: Sequence[StoredListing]) -> set[int]:
         """Записати збіги; повертає id оголошень, нових **для цього фільтра**."""

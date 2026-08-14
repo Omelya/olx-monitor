@@ -25,7 +25,12 @@ celery_app = Celery(
     "olx_monitor",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.tasks.polling", "app.tasks.delivery", "app.tasks.tracking"],
+    include=[
+        "app.tasks.polling",
+        "app.tasks.delivery",
+        "app.tasks.tracking",
+        "app.tasks.dedup",
+    ],
 )
 
 celery_app.conf.update(
@@ -70,6 +75,14 @@ celery_app.conf.update(
             "task": "app.tasks.tracking.track_known_listings",
             "schedule": float(settings.listing_tracker_interval_seconds),
             "options": {"expires": settings.listing_tracker_interval_seconds},
+        },
+        # Перцептивні хеші фотографій для дедуплікації. Свідомо окремо від
+        # опитування: завантажити картинки — це десятки секунд, і платити ними
+        # під локом на фільтр не можна (`app/tasks/dedup.py`).
+        "hash-pending-photos": {
+            "task": "app.tasks.dedup.hash_pending_photos",
+            "schedule": float(settings.photo_hash_interval_seconds),
+            "options": {"expires": settings.photo_hash_interval_seconds},
         },
     },
 )

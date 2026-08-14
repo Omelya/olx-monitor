@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, ForeignKey, Index, Integer, UniqueConstraint
+from sqlalchemy import BigInteger, ForeignKey, Index, Integer, SmallInteger, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -17,9 +17,13 @@ if TYPE_CHECKING:
 class ListingPhoto(IdMixin, CreatedAtMixin, Base):
     """Одне фото оголошення.
 
-    `phash` — перцептивний хеш зображення, за яким майбутня дедуплікація
-    ловитиме перепости з тими самими фото. Зараз колонка просто існує:
-    завантаження й хешування картинок — окрема задача.
+    `phash` — перцептивний хеш зображення, за яким дедуплікація ловить
+    перепости з тими самими фото (`app/dedup/`). Рахує його окрема задача, тому
+    хеш з'являється не одразу разом із рядком, а за кілька хвилин після нього.
+
+    `phash_attempts` і `phash_error` існують рівно тому, що фото буває битим або
+    недоступним. Без лічильника така картинка потрапляла б у кожен наступний
+    прохід хешування довіку, а причина невдачі жила б тільки в логах.
     """
 
     __tablename__ = "listing_photos"
@@ -30,6 +34,10 @@ class ListingPhoto(IdMixin, CreatedAtMixin, Base):
         # Перший, найдешевший прохід дедуплікації — точний збіг хешів.
         # Частковий: поки хеші не пораховані, колонка суцільний NULL.
         Index("ix_listing_photos_phash", "phash", postgresql_where="phash IS NOT NULL"),
+        # Черга хешування. Теж частковий, і з часом він стає майже порожнім:
+        # у ньому лишаються тільки фото, які ще не встигли похешуватися, і ті,
+        # що не похешуються ніколи.
+        Index("ix_listing_photos_unhashed", "id", postgresql_where="phash IS NULL"),
     )
 
     listing_id: Mapped[int] = mapped_column(
@@ -50,8 +58,17 @@ class ListingPhoto(IdMixin, CreatedAtMixin, Base):
     #: `bit_count(a::bit(64) # b::bit(64))`.
     #:
     #: Увага: BIGINT знаковий, тож хеші з одиницею в старшому біті треба
-    #: писати як `value - 2**64 if value >= 2**63 else value`.
+    #: писати як `value - 2**64 if value >= 2**63 else value`
+    #: (`app/dedup/hashing.py`: `to_signed` / `to_unsigned`).
     phash: Mapped[int | None] = mapped_column(BigInteger)
+    #: Скільки разів порахувати хеш не вдалося. Вичерпаний лічильник = «більше
+    #: не пробуємо»; остаточні відмови (404, битий файл) вичерпують його одразу.
+    phash_attempts: Mapped[int] = mapped_column(
+        SmallInteger, server_default=text("0"), nullable=False
+    )
+    #: Текст останньої невдачі — щоб «чому ці двадцять фото без хеша» можна було
+    #: подивитися в базі, а не шукати в логах тижневої давнини.
+    phash_error: Mapped[str | None]
 
     listing: Mapped[Listing] = relationship(back_populates="photos")
 
