@@ -61,10 +61,7 @@ export function uniqueEmail(prefix = "e2e"): string {
   return `${prefix}-${randomUUID()}@example.com`;
 }
 
-async function call<T>(
-  path: string,
-  init: RequestInit & { token?: string } = {},
-): Promise<T> {
+async function call<T>(path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
   const { token, headers, ...rest } = init;
   const response = await fetch(`${API_URL}${path}`, {
     ...rest,

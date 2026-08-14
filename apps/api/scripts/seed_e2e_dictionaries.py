@@ -36,12 +36,12 @@ from pydantic import BaseModel
 # так само, як `refresh_olx_dictionaries.py`.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.core.config import settings  # noqa: E402
-from app.core.logging import configure_logging  # noqa: E402
-from app.core.redis import close_redis, redis_client  # noqa: E402
-from app.olx import snapshots as snapshot_files  # noqa: E402
-from app.olx.dictionaries import OlxCity  # noqa: E402
-from app.services.dictionaries import cache_key  # noqa: E402
+from app.core.config import settings
+from app.core.logging import configure_logging
+from app.core.redis import close_redis, redis_client
+from app.olx import snapshots as snapshot_files
+from app.olx.dictionaries import OlxCity
+from app.services.dictionaries import cache_key
 
 logger = logging.getLogger("seed_e2e_dictionaries")
 
@@ -85,9 +85,7 @@ def _document(items: Iterable[BaseModel], *, fetched_at: datetime) -> str:
 
 async def _write(key: str, items: Iterable[BaseModel], *, fetched_at: datetime) -> None:
     payload = _document(items, fetched_at=fetched_at)
-    await redis_client.setex(
-        cache_key(key), settings.dictionary_cache_retention_seconds, payload
-    )
+    await redis_client.setex(cache_key(key), settings.dictionary_cache_retention_seconds, payload)
 
 
 async def seed() -> None:

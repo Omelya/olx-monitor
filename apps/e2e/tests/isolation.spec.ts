@@ -72,6 +72,11 @@ test.describe("Ізоляція користувачів", () => {
     // Бекенд віддає 404 (як і на неіснуючий id), фронтенд показує помилку
     // завантаження — головне, що жодного чужого рядка тут немає.
     await expect(page.getByText("Чуже оголошення")).toBeHidden();
-    await expect(page.getByRole("alert")).toBeVisible();
+    // Саме та панель помилки, а не будь-який `role="alert"`: Next тримає на
+    // сторінці власний порожній анонсер маршрутів із тією ж роллю, тож голий
+    // `getByRole("alert")` знаходив би два елементи й падав на strict mode.
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Не вдалося завантажити історію" }),
+    ).toBeVisible();
   });
 });
