@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -36,14 +34,10 @@ from app.models import (
     ChannelType,
     DeliveryFailure,
     DeliveryStatus,
-    Filter,
     Listing,
-    ListingPhoto,
     Notification,
     NotificationChannel,
-    NotificationDelivery,
     NotificationType,
-    TelegramAccount,
     User,
 )
 from app.services.delivery import NO_CHANNEL_ERROR, NotificationDispatcher
@@ -55,72 +49,22 @@ from app.telegram import (
     TelegramTemporaryError,
 )
 from tests.channel_fakes import FakeChannelSender
+from tests.delivery_helpers import (
+    CHAT_ID,
+    add_photo,
+    deliveries_of,
+    make_channel,
+    make_filter,
+    make_listing,
+    make_notification,
+    make_user,
+)
 from tests.telegram_fakes import FakeTransport, RecordingSleeper
 
-CHAT_ID = 424242
 EMAIL = "user@example.com"
-PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/x-UA/image;s={width}x{height}"
 
 
 # ───────────────────────────── дані в базі ─────────────────────────────
-
-
-async def make_user(session: AsyncSession, email: str, *, is_active: bool = True) -> User:
-    user = User(email=email, password_hash="argon2id$fake", is_active=is_active)
-    session.add(user)
-    await session.commit()
-    return user
-
-
-async def make_filter(session: AsyncSession, user: User, *, name: str = "iPhone 15") -> Filter:
-    instance = Filter(user_id=user.id, name=name, params={"query": "iphone 15"})
-    session.add(instance)
-    await session.commit()
-    return instance
-
-
-async def make_listing(session: AsyncSession, olx_id: int, **overrides: Any) -> Listing:
-    values: dict[str, Any] = {
-        "olx_id": olx_id,
-        "url": f"https://www.olx.ua/d/uk/obyavlenie/test-ID{olx_id}.html",
-        "title": "iPhone 15 Pro 256GB",
-        "description": "Продам терміново",
-        "price": Decimal("25000.00"),
-        "currency": "UAH",
-        "published_at": datetime.now(UTC) - timedelta(minutes=5),
-        "city_name": "Київ",
-        "seller_is_business": False,
-        "raw": {},
-    }
-    values.update(overrides)
-    listing = Listing(**values)
-    session.add(listing)
-    await session.commit()
-    return listing
-
-
-async def add_photo(session: AsyncSession, listing: Listing) -> None:
-    session.add(ListingPhoto(listing_id=listing.id, url=PHOTO_TEMPLATE, position=0))
-    await session.commit()
-
-
-async def make_channel(
-    session: AsyncSession, user: User, *, chat_id: int = CHAT_ID, is_active: bool = True
-) -> NotificationChannel:
-    account = TelegramAccount(
-        user_id=user.id, telegram_chat_id=chat_id, linked_at=datetime.now(UTC)
-    )
-    session.add(account)
-    await session.flush()
-    channel = NotificationChannel(
-        user_id=user.id,
-        type=ChannelType.TELEGRAM,
-        config={"telegram_account_id": account.id, "chat_id": chat_id},
-        is_active=is_active,
-    )
-    session.add(channel)
-    await session.commit()
-    return channel
 
 
 async def make_email_channel(
@@ -138,21 +82,6 @@ async def make_email_channel(
     return channel
 
 
-async def make_notification(
-    session: AsyncSession, user: User, instance: Filter, listing: Listing, **overrides: Any
-) -> Notification:
-    values: dict[str, Any] = {
-        "user_id": user.id,
-        "filter_id": instance.id,
-        "listing_id": listing.id,
-    }
-    values.update(overrides)
-    notification = Notification(**values)
-    session.add(notification)
-    await session.commit()
-    return notification
-
-
 async def setup_ready_user(
     session: AsyncSession, email: str, *, listings: int = 1
 ) -> tuple[User, list[Notification]]:
@@ -165,25 +94,6 @@ async def setup_ready_user(
         listing = await make_listing(session, 1000 + index)
         notifications.append(await make_notification(session, user, instance, listing))
     return user, notifications
-
-
-async def deliveries_of(
-    session: AsyncSession, notification: Notification
-) -> list[NotificationDelivery]:
-    """Доставки події, найстаріші згори.
-
-    `refresh` навмисно: доставка відкочує транзакцію на кожній відкладеній
-    відправці, і об'єкти тесту після цього треба перечитати — інакше перше ж
-    звернення до `notification.id` полізе в базу поза async-контекстом.
-    """
-    await session.refresh(notification)
-    return list(
-        await session.scalars(
-            select(NotificationDelivery)
-            .where(NotificationDelivery.notification_id == notification.id)
-            .order_by(NotificationDelivery.id)
-        )
-    )
 
 
 def dispatcher(

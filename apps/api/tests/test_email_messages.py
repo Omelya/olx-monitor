@@ -59,11 +59,13 @@ def make_listing(**overrides: Any) -> Listing:
 
 
 def listing_email(photo: str | None = PHOTO_TEMPLATE, **overrides: Any) -> Any:
+    """Лист рівно так, як його складає канал (`app/channels/email.py`)."""
     view = build_listing_view(
         make_listing(**overrides),
         filter_name="iPhone у Києві",
         photo_url=photo,
         description_limit=400,
+        photo_size=PHOTO_SIZE,
     )
     return build_listing_email(ADDRESS, view, unsubscribe_url=UNSUBSCRIBE)
 
@@ -86,7 +88,7 @@ def test_mime_is_multipart_alternative_with_text_first() -> None:
     payload = build_mime(listing_email(), sender="OLX Monitor <bot@example.com>")
 
     assert payload.get_content_type() == "multipart/alternative"
-    subtypes = [part.get_content_subtype() for part in payload.iter_parts()]  # type: ignore[union-attr]
+    subtypes = [part.get_content_subtype() for part in payload.iter_parts()]
     assert subtypes == ["plain", "html"]
     assert payload["To"] == ADDRESS
     assert payload["From"] == "OLX Monitor <bot@example.com>"
@@ -151,7 +153,10 @@ def test_listing_without_photo_has_no_empty_frame() -> None:
 def test_listing_without_optional_fields_skips_those_lines() -> None:
     """Немає району, продавця й дати — рядків просто немає, а не «—»."""
     message = listing_email(
-        district_name=None, city_name=None, region_name=None, seller_is_business=None,
+        district_name=None,
+        city_name=None,
+        region_name=None,
+        seller_is_business=None,
         published_at=None,
     )
 
