@@ -101,16 +101,20 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
 
           {drop ? <DropPrice drop={drop} /> : null}
 
-          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-            {/* У події про падіння «зараз» — довідка: головне вже сказано вище. */}
-            {drop ? <span className="text-muted-foreground text-xs">зараз</span> : null}
-            {!drop && item.price_changed && priceThen ? (
-              <span className="text-muted-foreground line-through">{priceThen}</span>
-            ) : null}
-            <span className={drop ? "text-muted-foreground text-xs" : "font-medium"}>
-              {priceNow ?? "Ціну не вказано"}
-            </span>
-          </p>
+          {drop ? (
+            // Ціна після сповіщення — тільки якщо вона таки зрушила ще раз.
+            // Інакше це те саме число вдруге, тобто чистий шум.
+            movedSince(drop, listing) ? (
+              <p className="text-muted-foreground text-xs">зараз {priceNow ?? "ціну не вказано"}</p>
+            ) : null
+          ) : (
+            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+              {item.price_changed && priceThen ? (
+                <span className="text-muted-foreground line-through">{priceThen}</span>
+              ) : null}
+              <span className="font-medium">{priceNow ?? "Ціну не вказано"}</span>
+            </p>
+          )}
         </div>
       </div>
 
@@ -162,6 +166,11 @@ function DropPrice({ drop }: { drop: NotificationPriceDrop }) {
 /** `5.8` → «5,8», `25.0` → «25»: кома українська, зайвий нуль зайвий. */
 function formatPercent(value: string | number): string {
   return String(Number(value)).replace(".", ",");
+}
+
+/** Чи ціна зрушила після того, як ми написали про падіння. */
+function movedSince(drop: NotificationPriceDrop, listing: NotificationRead["listing"]): boolean {
+  return Number(listing.price) !== Number(drop.now) || listing.currency !== drop.currency;
 }
 
 /**
