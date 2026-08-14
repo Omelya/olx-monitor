@@ -1,6 +1,6 @@
 """Координація воркерів через Redis.
 
-Три механізми, побудовані на одному примітиві — ключ із TTL:
+Чотири механізми, побудовані на одному примітиві — ключ із TTL:
 
 * **Лок на фільтр** (`filter_lock`). Опитування одного фільтра не має йти
   двічі одночасно: друга задача тихо виходить, а не дублює запити в OLX.
@@ -10,6 +10,9 @@
   ядер, — тобто без спільного лічильника частота множиться на їх кількість.
 * **Бекоф фільтра** (`FilterBackoff`). Фільтр, який падає раз за разом
   (зникла категорія, бан по IP), не має ходити в OLX із тією ж частотою.
+* **Пауза перевірки оголошення** (`ListingCheckCooldown`). Трекінг стану
+  витрачає по запиту на кожне оголошення, тож перевірене не має повертатися у
+  вибірку наступного ж проходу.
 
 Чому слоти, а не `INCR`/`DECR`. Якщо процес помре між збільшенням і
 зменшенням лічильника, той назавжди лишиться завищеним — і воркер перестане
@@ -44,6 +47,7 @@ FILTER_LOCK_PREFIX: Final = "olx:lock:filter:"
 OLX_SLOT_PREFIX: Final = "olx:slot:"
 FILTER_FAILURES_PREFIX: Final = "olx:failures:filter:"
 FILTER_BACKOFF_PREFIX: Final = "olx:backoff:filter:"
+LISTING_CHECKED_PREFIX: Final = "olx:checked:listing:"
 
 #: Скільки лічильник невдач живе без нових невдач. Доба: якщо фільтр цілу добу
 #: не падав, попередню серію можна забути.
@@ -215,6 +219,52 @@ class FilterBackoff:
             )
         except RedisError:
             logger.warning("Не вдалося скинути бекоф фільтра %s", filter_id, exc_info=True)
+
+
+class ListingCheckCooldown:
+    """Пам'ять «це оголошення вже перевіряли» з TTL завдовжки в його крок перевірки.
+
+    Потрібна рівно заради 404. Перевірка з результатом 200 зсуває
+    `listings.last_seen_at`, 410 переводить оголошення в `removed` і прибирає
+    його з вибірки назавжди, а 404 не лишає в базі жодної часової мітки — тобто
+    без окремої пам'яті такі оголошення (і ті, на яких запит упав) забирали б
+    бюджет кожного проходу знову й знову, витісняючи всі інші.
+
+    Живе в Redis, а не в БД, з тієї ж причини, що й `FilterBackoff`: це
+    швидкоплинний стан планування, а не дані. Redis недоступний — вважаємо, що
+    не перевіряли нікого: зайва перевірка коштує одного запиту з бюджету
+    проходу, і це дешевше за прохід, який нічого не зробив.
+    """
+
+    def __init__(self, redis: Redis) -> None:
+        self._redis = redis
+
+    async def due(self, listing_ids: Sequence[int]) -> list[int]:
+        """Ті з переданих, які зараз не на паузі, — у тому самому порядку."""
+        if not listing_ids:
+            return []
+        keys = [f"{LISTING_CHECKED_PREFIX}{listing_id}" for listing_id in listing_ids]
+        try:
+            values = await self._redis.mget(keys)
+        except RedisError:
+            logger.warning("Redis недоступний — паузи перевірок не враховані", exc_info=True)
+            return list(listing_ids)
+        return [
+            listing_id
+            for listing_id, value in zip(listing_ids, values, strict=True)
+            if value is None
+        ]
+
+    async def mark(self, listing_id: int, *, seconds: float) -> None:
+        """Не брати це оголошення на перевірку найближчі `seconds` секунд."""
+        try:
+            await self._redis.setex(
+                f"{LISTING_CHECKED_PREFIX}{listing_id}", max(int(seconds), 1), "1"
+            )
+        except RedisError:
+            logger.warning(
+                "Не вдалося відкласти наступну перевірку оголошення %s", listing_id, exc_info=True
+            )
 
 
 def _as_text(value: object) -> str | None:
