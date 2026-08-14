@@ -1,4 +1,4 @@
-"""`/channels/*` — канали сповіщень, прив'язка Telegram і підтвердження пошти.
+"""`/channels/*` — канали сповіщень: Telegram, пошта, web-push.
 
 Ізоляція користувачів тут така сама сувора, як у фільтрах: власник входить у
 `WHERE` кожного запиту, а чужий канал дає **404**, а не 403.
@@ -9,13 +9,25 @@
 `/channels/email/unsubscribe`). Автентифікації в них немає навмисно: лист
 відкривають у поштовому клієнті на телефоні, де жодної сесії немає, а єдиний
 доказ, хто ти, — код із посилання.
+
+**Web-push другої половини не має.** Підписку створює браузер уже всередині
+сесії, і доводити доступ ні до чого не треба: `endpoint` видав push-сервіс
+саме цьому браузеру. Тому канал з'являється одним запитом `POST
+/channels/webpush` — і одразу активним.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Path, Response, status
 
-from app.api.deps import ChannelServiceDep, CurrentUser, MailDep, SessionDep, TelegramDep
+from app.api.deps import (
+    ChannelServiceDep,
+    CurrentUser,
+    MailDep,
+    SessionDep,
+    TelegramDep,
+    WebPushDep,
+)
 from app.core.config import settings
 from app.core.errors import error_responses
 from app.mail import MailSender
@@ -28,17 +40,33 @@ from app.schemas.channel import (
     EmailUnsubscribeResult,
     NotificationChannelRead,
     TelegramLinkRead,
+    WebPushKeyRead,
+    WebPushSubscriptionCreate,
+    WebPushUnsubscribe,
+    WebPushUnsubscribeResult,
 )
 from app.services.channels import (
     ChannelView,
     EmailConfirmationExpiredError,
     EmailConfirmationNotFoundError,
     EmailUnavailableError,
+    WebPushSubscriptionInvalidError,
+    WebPushUnavailableError,
+    WebPushSubscription,
     channel_email,
+    channel_subscription,
     telegram_chat_id,
 )
 from app.services.email_link import ConfirmStatus, confirm_email_address, unsubscribe_by_token
 from app.telegram import build_deep_link
+from app.webpush import (
+    PUBLIC_KEY_LENGTH,
+    WebPushConfigError,
+    WebPushNotConfiguredError,
+    b64url_decode,
+    load_public_key,
+    public_key as vapid_public_key,
+)
 
 router = APIRouter(prefix="/channels", tags=["channels"])
 
@@ -55,8 +83,11 @@ _OWNERSHIP_NOTE = (
     response_model=list[NotificationChannelRead],
     summary="Список своїх каналів сповіщень",
     description=(
-        "Тільки канали власника токена. Працюють `telegram` і `email`; "
-        "`webpush` існує в схемі, але не створюється."
+        "Тільки канали власника токена. Працюють усі три типи: `telegram`, "
+        "`email` і `webpush`.\n\n"
+        "Каналів `webpush` у людини стільки, скільки браузерів вона підписала: "
+        "підписка прив'язана до конкретного браузера, і `endpoint` у відповіді "
+        "дозволяє впізнати серед них поточний."
     ),
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
 )
@@ -74,6 +105,7 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
     сервіси, інакше пакети імпортували б одне одного по колу.
     """
     account = view.telegram
+    subscription = channel_subscription(view.channel)
     return NotificationChannelRead(
         id=view.channel.id,
         type=view.channel.type,
@@ -81,6 +113,7 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
         telegram_chat_id=account.telegram_chat_id if account else telegram_chat_id(view.channel),
         telegram_username=account.telegram_username if account else None,
         email=view.email.email if view.email else channel_email(view.channel),
+        webpush_endpoint=subscription.endpoint if subscription else None,
         linked_at=view.linked_at,
         created_at=view.channel.created_at,
     )
@@ -199,15 +232,128 @@ async def unsubscribe_email_channel(
     return EmailUnsubscribeResult(email=await unsubscribe_by_token(session, token=payload.token))
 
 
+@router.get(
+    "/webpush/key",
+    response_model=WebPushKeyRead,
+    summary="Публічний ключ VAPID для підписки браузера",
+    description=(
+        "Те, що йде в `pushManager.subscribe({applicationServerKey})`. "
+        "Секретом ключ не є: браузер зберігає його разом із підпискою, а "
+        "приватну половину має тільки сервер.\n\n"
+        "**503 `webpush_not_configured`** — ключів немає в оточенні "
+        "(`make vapid-keys`). Це штатний стан, як бот без токена: канал просто "
+        "недоступний, решта сервісу працює."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ),
+)
+async def read_webpush_key(user: CurrentUser) -> WebPushKeyRead:
+    try:
+        return WebPushKeyRead(public_key=vapid_public_key())
+    except WebPushNotConfiguredError as exc:
+        raise WebPushUnavailableError from exc
+    except WebPushConfigError as exc:
+        raise WebPushUnavailableError(str(exc)) from exc
+
+
+@router.post(
+    "/webpush",
+    response_model=NotificationChannelRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Підписати цей браузер на push",
+    description=(
+        "Приймає дослівно `pushManager.subscribe()` — `endpoint` і `keys`.\n\n"
+        "**Ідемпотентно за `endpoint`.** Той самий браузер не заводить другий "
+        "канал, а різні пристрої заводять різні: людина з телефоном і "
+        "ноутбуком чекає сповіщення на обидва. Повторний запит ще й вмикає "
+        "канал назад, якщо його було вимкнено.\n\n"
+        "Підтвердження тут немає навмисно — на відміну від пошти: `endpoint` "
+        "видав push-сервіс саме цьому браузеру, і доводити доступ ні до чого."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ),
+)
+async def subscribe_webpush(
+    user: CurrentUser,
+    channels: ChannelServiceDep,
+    payload: WebPushSubscriptionCreate,
+) -> NotificationChannelRead:
+    if not settings.webpush_configured:
+        # Зберегти підписку, у яку нічим слати, — це мовчазна обіцянка, якої
+        # сервіс не виконає: канал був би активним і не працював.
+        raise WebPushUnavailableError
+    subscription = WebPushSubscription(
+        endpoint=str(payload.endpoint), p256dh=payload.keys.p256dh, auth=payload.keys.auth
+    )
+    _validate_subscription(subscription)
+    channel = await channels.subscribe_webpush(user.id, subscription)
+    return _to_read(ChannelView(channel=channel, telegram=None))
+
+
+def _validate_subscription(subscription: WebPushSubscription) -> None:
+    """Перевірити ключі до того, як вони ляжуть у базу.
+
+    Інакше крива підписка стала б активним каналом, який падає на кожній
+    доставці, — а виглядало б це як «push не працює», а не як «браузер
+    надіслав дурницю».
+    """
+    try:
+        load_public_key(subscription.p256dh)
+    except ValueError as exc:
+        raise WebPushSubscriptionInvalidError(f"keys.p256dh: {exc}") from exc
+    try:
+        auth = b64url_decode(subscription.auth)
+    except ValueError as exc:
+        raise WebPushSubscriptionInvalidError(f"keys.auth: {exc}") from exc
+    if len(auth) != 16:
+        raise WebPushSubscriptionInvalidError(
+            f"keys.auth має бути 16 байтів, а не {len(auth)} "
+            f"(p256dh — {PUBLIC_KEY_LENGTH} байтів)"
+        )
+
+
+@router.post(
+    "/webpush/unsubscribe",
+    response_model=WebPushUnsubscribeResult,
+    summary="Відписати цей браузер від push",
+    description=(
+        "Канал зникає, підписка забувається. Відповідь **завжди 200**, навіть "
+        "якщо каналу не було: людина, яка натиснула «відписатися» двічі, має "
+        "обидва рази побачити «готово». Що саме сталося, видно з `removed`.\n\n"
+        "Саме видалення, а не вимкнення: «вимкнено» — це стан, у який канал "
+        "потрапляє сам, коли підписка протухла, і читається він як «полагодь "
+        "мене», а не як «я цього не хочу».\n\n"
+        "Чужу підписку від'єднати не можна: `endpoint` шукається серед каналів "
+        "власника токена, тож для чужої відповідь буде `removed: false`."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ),
+)
+async def unsubscribe_webpush(
+    user: CurrentUser, channels: ChannelServiceDep, payload: WebPushUnsubscribe
+) -> WebPushUnsubscribeResult:
+    removed = await channels.unsubscribe_webpush(user.id, str(payload.endpoint))
+    return WebPushUnsubscribeResult(removed=removed)
+
+
 @router.post(
     "/{channel_id}/test",
     response_model=ChannelTestResult,
     summary="Надіслати тестове повідомлення",
     description=(
         "Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. "
-        "Працює для обох каналів: у Telegram піде повідомлення, на пошту — лист.\n\n"
+        "Працює для всіх трьох каналів: у Telegram піде повідомлення, на "
+        "пошту — лист, у браузер — push.\n\n"
         "Успішна перевірка вмикає канал назад, якщо його було вимкнено через "
-        "блокування бота або відмову поштового сервера." + _OWNERSHIP_NOTE
+        "блокування бота, відмову поштового сервера або протухлу підписку."
+        + _OWNERSHIP_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
@@ -223,9 +369,10 @@ async def send_channel_test(
     channels: ChannelServiceDep,
     telegram: TelegramDep,
     mail: MailDep,
+    push: WebPushDep,
     channel_id: int = ChannelId,
 ) -> ChannelTestResult:
-    await channels.send_test(user.id, channel_id, telegram=telegram, mail=mail)
+    await channels.send_test(user.id, channel_id, telegram=telegram, mail=mail, push=push)
     return ChannelTestResult(delivered=True, message="Тестове повідомлення надіслано")
 
 

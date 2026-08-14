@@ -1,12 +1,23 @@
-"""Схеми каналів сповіщень: прив'язка Telegram і підтвердження пошти."""
+"""Схеми каналів: прив'язка Telegram, підтвердження пошти, підписка web-push."""
 
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
 from app.models import EMAIL_MAX_LENGTH, ChannelType
+
+#: Стеля довжини endpoint-а підписки. У Chrome це ~200 символів, у Firefox
+#: менше; 2000 — з великим запасом і водночас захист від того, щоб у JSONB
+#: не поклали мегабайт.
+_ENDPOINT_MAX_LENGTH = 2000
+
+#: Ключі підписки в base64url: `p256dh` — 65 байтів (88 символів із padding-ом),
+#: `auth` — 16 (24). Беремо з запасом, а точну довжину перевіряє вже розбір у
+#: `app/webpush/crypto.py`: там вона в байтах, а не в символах.
+Base64UrlKey = Annotated[str, StringConstraints(min_length=16, max_length=256, strip_whitespace=True)]
 
 
 class NotificationChannelRead(BaseModel):
@@ -55,6 +66,15 @@ class NotificationChannelRead(BaseModel):
         default=None,
         description="Підтверджена адреса, на яку йдуть листи (лише для `type = email`)",
         examples=["vlad@example.com"],
+    )
+    webpush_endpoint: str | None = Field(
+        default=None,
+        description=(
+            "Endpoint підписки браузера (лише для `type = webpush`). Клієнту він "
+            "потрібен, щоб упізнати серед своїх каналів **цей** браузер: "
+            "порівняти з `pushManager.getSubscription()`."
+        ),
+        examples=["https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…"],
     )
     linked_at: datetime | None = Field(
         default=None,
@@ -189,3 +209,99 @@ class EmailUnsubscribeResult(BaseModel):
         description="Адреса, яку відключили. `null` — коду немає або відписка вже сталася.",
         examples=["vlad@example.com"],
     )
+
+
+class WebPushKeyRead(BaseModel):
+    """Відповідь `GET /channels/webpush/key` — публічний ключ VAPID."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "public_key": "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSn"
+                    "Ry1uEkOMe4KosMFVBn_hLoTBXfLcJfE"
+                }
+            ]
+        }
+    )
+
+    public_key: str = Field(
+        description=(
+            "Публічний ключ застосунку в base64url — те, що йде в "
+            "`pushManager.subscribe({applicationServerKey})`. Секретом не є: "
+            "браузер однаково зберігає його разом із підпискою."
+        ),
+    )
+
+
+class WebPushKeys(BaseModel):
+    """Ключі підписки, як їх віддає `PushSubscription.toJSON().keys`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…", "auth": "tBHItJI5svbpez7KI4CCXg"}]
+        }
+    )
+
+    p256dh: Base64UrlKey = Field(
+        description="Публічний ключ браузера (незжатий пойнт P-256, base64url)"
+    )
+    auth: Base64UrlKey = Field(description="Спільний секрет підписки (16 байтів, base64url)")
+
+
+class WebPushSubscriptionCreate(BaseModel):
+    """Тіло `POST /channels/webpush` — підписка, яку видав браузер.
+
+    Це дослівно `JSON.stringify(await registration.pushManager.subscribe(...))`,
+    тому імена полів такі, як у Push API, а не «наші».
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "endpoint": "https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…",
+                    "keys": {
+                        "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…",
+                        "auth": "tBHItJI5svbpez7KI4CCXg",
+                    },
+                }
+            ]
+        }
+    )
+
+    endpoint: AnyHttpUrl = Field(
+        description=(
+            "Адреса push-сервісу цієї підписки. Вона ж ідентифікатор: повторний "
+            "запит із тим самим `endpoint` оновлює канал, а не створює другий."
+        ),
+        max_length=_ENDPOINT_MAX_LENGTH,
+    )
+    keys: WebPushKeys = Field(description="Ключі шифрування навантаження")
+
+
+class WebPushUnsubscribe(BaseModel):
+    """Тіло `POST /channels/webpush/unsubscribe`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"endpoint": "https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…"}]
+        }
+    )
+
+    endpoint: AnyHttpUrl = Field(
+        description="Endpoint підписки, яку більше не використовувати",
+        max_length=_ENDPOINT_MAX_LENGTH,
+    )
+
+
+class WebPushUnsubscribeResult(BaseModel):
+    """Відповідь `POST /channels/webpush/unsubscribe`.
+
+    `removed = false` — підписки в нас і не було. Це **не** помилка: людина,
+    яка відписалася двічі, має обидва рази побачити «готово».
+    """
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{"removed": True}]})
+
+    removed: bool = Field(description="Чи існував канал із цим endpoint", examples=[True])

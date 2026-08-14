@@ -261,6 +261,40 @@ class Settings(BaseSettings):
     #: воно потребує змін у моделі доставки, тож поки що це темп (див. README).
     email_max_messages_per_address_per_run: int = 3
 
+    # ── Web Push (VAPID) ─────────────────────────────────────────────
+    #: ⚠️ Пара ключів VAPID (RFC 8292) — **одна на застосунок**, і міняти її
+    #: після запуску не можна: браузер запам'ятовує публічний ключ у момент
+    #: підписки, і з новим push-сервіс віддасть 403 на кожну стару підписку.
+    #: Тому ключі приходять з оточення, а не генеруються на старті — інакше
+    #: кожен рестарт тихо ламав би канал усім.
+    #:
+    #: Згенерувати: `make vapid-keys`. Порожні — штатний стан, як порожній
+    #: токен бота: канал `webpush` тоді просто недоступний.
+    vapid_public_key: str | None = None
+    vapid_private_key: SecretStr | None = None
+    #: `sub` у JWT: контакт, за яким push-сервіс напише, якщо з відправником
+    #: щось не так. Формат — `mailto:` або `https://` (RFC 8292, §2.1).
+    vapid_subject: str = "mailto:admin@olx-monitor.local"
+    #: Скільки push-сервіс тримає повідомлення, поки пристрій офлайн.
+    #: 4 години, а не доба: оголошення протухає швидко, і будити людину
+    #: новинкою, яку вже купили, — гірше, ніж не доставити.
+    webpush_ttl_seconds: int = 4 * 60 * 60
+    webpush_timeout_seconds: float = 15.0
+    #: Скільки разів повторити відправку після 5xx або мережевого збою.
+    webpush_send_max_retries: int = 3
+    webpush_retry_backoff_seconds: float = 1.0
+    webpush_retry_backoff_max_seconds: float = 30.0
+    #: Скільки чекати, якщо 429 прийшов без зрозумілого `Retry-After`.
+    webpush_default_retry_after_seconds: float = 60.0
+    #: Стеля очікування за `Retry-After`. Довше — сповіщення лишається
+    #: `pending` і піде наступним циклом, а не тримає процес воркера.
+    webpush_max_retry_after_seconds: float = 30.0
+    #: Пауза між повідомленнями в ОДНУ підписку. М'якша за поштову (5 с): у
+    #: push немає ні спам-фільтрів, ні репутації домену.
+    webpush_min_interval_per_subscription_seconds: float = 1.0
+    #: Стеля повідомлень в одну підписку за прохід — як у Telegram.
+    webpush_max_messages_per_subscription_per_run: int = 10
+
     # ── Доставка сповіщень ───────────────────────────────────────────
     #: Як часто beat запускає доставку `pending`-сповіщень.
     notification_delivery_interval_seconds: int = 15
@@ -417,6 +451,21 @@ class Settings(BaseSettings):
         if self.smtp_password is None:
             return None
         secret = self.smtp_password.get_secret_value().strip()
+        return secret or None
+
+    @property
+    def webpush_configured(self) -> bool:
+        """Чи є чим підписувати push. Дзеркало `smtp_configured`."""
+        return bool(self.vapid_public_key and self.vapid_public_key.strip()) and bool(
+            self.vapid_private_key_value
+        )
+
+    @property
+    def vapid_private_key_value(self) -> str | None:
+        """Приватний VAPID-ключ у відкритому вигляді."""
+        if self.vapid_private_key is None:
+            return None
+        secret = self.vapid_private_key.get_secret_value().strip()
         return secret or None
 
     @property

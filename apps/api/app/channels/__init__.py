@@ -7,7 +7,11 @@
 
 ```python
 registry = ChannelRegistry(
-    [TelegramChannelSender(TelegramSender(transport)), EmailChannelSender(MailSender(smtp))]
+    [
+        TelegramChannelSender(TelegramSender(transport)),
+        EmailChannelSender(MailSender(smtp)),
+        WebPushChannelSender(WebPushSender(push)),
+    ]
 )
 ```
 
@@ -26,6 +30,7 @@ from app.channels.errors import (
     ChannelUnavailableError,
 )
 from app.channels.telegram import TelegramChannelSender
+from app.channels.webpush import WebPushChannelSender
 
 __all__ = [
     "ChannelError",
@@ -38,4 +43,5 @@ __all__ = [
     "EmailChannelSender",
     "NotificationPayload",
     "TelegramChannelSender",
+    "WebPushChannelSender",
 ]
