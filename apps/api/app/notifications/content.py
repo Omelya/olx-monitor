@@ -121,10 +121,25 @@ def format_price(listing: Listing) -> str:
     """
     if listing.price is None:
         return "Ціна не вказана"
-    amount = _format_amount(listing.price)
-    sign = _CURRENCY_SIGNS.get((listing.currency or "").upper(), listing.currency or "")
-    price = f"{amount}{NBSP}{sign}".strip() if sign else amount
+    price = format_amount(listing.price, listing.currency)
     return f"{price} · договірна" if _is_negotiable(listing) else price
+
+
+def format_amount(value: Decimal, currency: str | None) -> str:
+    """«25 000 грн», «$1 200» — сума з позначкою валюти й без нічого зайвого.
+
+    Окремо від `format_price`, бо в повідомленні про падіння цін три — було,
+    стало й різниця, — і жодна з них не лежить в оголошенні (обидві ціни події
+    приходять із `notifications.event_key`, див. `app/services/price_drop.py`).
+    """
+    amount = _format_number(value)
+    sign = _CURRENCY_SIGNS.get((currency or "").upper(), currency or "")
+    return f"{amount}{NBSP}{sign}".strip() if sign else amount
+
+
+def format_percent(value: Decimal) -> str:
+    """`5.8` → «5,8», `25.0` → «25»: кома українська, зайвий нуль зайвий."""
+    return f"{value.normalize():f}".replace(".", ",")
 
 
 def format_location(listing: Listing) -> str | None:
@@ -183,7 +198,7 @@ def _is_negotiable(listing: Listing) -> bool:
     return bool(price and (price.negotiable or price.arranged))
 
 
-def _format_amount(value: Decimal) -> str:
+def _format_number(value: Decimal) -> str:
     """`25000.00` → «25 000», `4500.50` → «4 500,50»."""
     quantized = value.normalize()
     whole = int(quantized)

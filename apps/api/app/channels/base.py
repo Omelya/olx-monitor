@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.models import ChannelType, Listing, NotificationChannel, NotificationType
+from app.services.price_drop import PriceDrop
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,11 @@ class NotificationPayload:
     listing: Listing
     filter_name: str
     photo_url: str | None = None
+    #: Про яке падіння йдеться — лише для `price_drop`. Обидві ціни приходять
+    #: із самої події (`notifications.event_key`), а не з поточного стану
+    #: оголошення: воно могло подешевшати ще раз, поки подія стояла в черзі, а
+    #: повідомлення має відповідати тому, що ми вирішили надіслати.
+    price_drop: PriceDrop | None = None
 
 
 class ChannelSender(Protocol):

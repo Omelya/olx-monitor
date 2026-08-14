@@ -21,6 +21,7 @@ export type NotificationPage = components["schemas"]["NotificationPage"];
 export type NotificationRead = components["schemas"]["NotificationRead"];
 export type NotificationDeliveryRead = components["schemas"]["NotificationDeliveryRead"];
 export type NotificationListing = components["schemas"]["NotificationListing"];
+export type NotificationPriceDrop = components["schemas"]["NotificationPriceDrop"];
 export type NotificationType = components["schemas"]["NotificationType"];
 export type ListingStatus = components["schemas"]["ListingStatus"];
 export type ListingChange = components["schemas"]["ListingChange"];

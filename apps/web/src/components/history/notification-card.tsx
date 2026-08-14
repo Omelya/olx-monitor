@@ -8,6 +8,7 @@ import {
   MailIcon,
   PencilLineIcon,
   SendIcon,
+  TrendingDownIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -17,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import type {
   ChannelType,
   DeliveryStatus as DeliveryStatusValue,
+  NotificationPriceDrop,
   NotificationRead,
 } from "@/lib/api/types";
 import { formatMoney, priceDirection } from "@/lib/format";
@@ -29,9 +31,19 @@ import { CHANNELS_ROUTE } from "@/lib/routes";
  * Головне тут — два зрізи одного оголошення поруч. Ціна на момент сповіщення
  * показується **закресленою** поряд з поточною, а не в окремому полі: інакше
  * читачу довелося б порівнювати два числа самому.
+ *
+ * ⚠️ **«Ціна впала» і «Ціна змінилася» — не одне й те саме, і плутати їх не
+ * можна.** Перше — тип самої події: ми написали користувачеві, що оголошення
+ * подешевшало, і в рядку видно, про яке саме падіння йшлося. Друге — розбіжність
+ * двох зрізів, яку помітили ми й нікому не надсилали. Тому в події про падіння
+ * ціни «було» береться **з неї самої** (`price_drop`), а не зі зліпка: поки
+ * подія стояла в черзі, оголошення могло подешевшати ще раз, і показувати
+ * замість надісланого «було» щось інше означало б суперечити власному ж
+ * повідомленню в Telegram.
  */
 export function NotificationCard({ item }: { item: NotificationRead }) {
   const { listing } = item;
+  const drop = item.price_drop ?? null;
   const priceNow = formatMoney(listing.price, listing.currency);
   const priceThen = formatMoney(item.price_at_notification, item.currency_at_notification);
   const direction = priceDirection(
@@ -60,6 +72,9 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
 
           <ul className="flex flex-wrap gap-1.5">
             <li>
+              <EventBadge item={item} />
+            </li>
+            <li>
               <StatusBadge item={item} />
             </li>
             {item.price_changed ? (
@@ -84,18 +99,78 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
             ) : null}
           </ul>
 
-          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-            {item.price_changed && priceThen ? (
-              <span className="text-muted-foreground line-through">{priceThen}</span>
-            ) : null}
-            <span className="font-medium">{priceNow ?? "Ціну не вказано"}</span>
-          </p>
+          {drop ? <DropPrice drop={drop} /> : null}
+
+          {drop ? (
+            // Ціна після сповіщення — тільки якщо вона таки зрушила ще раз.
+            // Інакше це те саме число вдруге, тобто чистий шум.
+            movedSince(drop, listing) ? (
+              <p className="text-muted-foreground text-xs">зараз {priceNow ?? "ціну не вказано"}</p>
+            ) : null
+          ) : (
+            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+              {item.price_changed && priceThen ? (
+                <span className="text-muted-foreground line-through">{priceThen}</span>
+              ) : null}
+              <span className="font-medium">{priceNow ?? "Ціну не вказано"}</span>
+            </p>
+          )}
         </div>
       </div>
 
       <Delivery item={item} />
     </li>
   );
+}
+
+/**
+ * Про що було сповіщення. У «знайдено нове» позначки немає навмисно: це
+ * переважна більшість історії, і підписувати кожен рядок «знайдено нове»
+ * означало б утопити в шумі ті кілька, які справді інші.
+ */
+function EventBadge({ item }: { item: NotificationRead }) {
+  if (item.type !== "price_drop") {
+    return <Badge variant="secondary">Знайдено нове</Badge>;
+  }
+  return (
+    <Badge className="gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500">
+      <TrendingDownIcon aria-hidden data-icon="inline-start" />
+      Ціна впала
+    </Badge>
+  );
+}
+
+/**
+ * «Було → стало» з самої події плюс різниця — рівно те, що поїхало в Telegram.
+ *
+ * Різницю показуємо готовою, а не рахуємо з двох чисел: бекенд уже порахував її
+ * для повідомлення, і другий підрахунок тут рано чи пізно розійшовся б з першим
+ * на округленні.
+ */
+function DropPrice({ drop }: { drop: NotificationPriceDrop }) {
+  const was = formatMoney(drop.was, drop.currency);
+  const now = formatMoney(drop.now, drop.currency);
+  const amount = formatMoney(drop.amount, drop.currency);
+
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span className="text-muted-foreground text-sm line-through">{was}</span>
+      <span className="text-base font-semibold">{now}</span>
+      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+        −{amount} ({formatPercent(drop.percent)}%)
+      </span>
+    </p>
+  );
+}
+
+/** `5.8` → «5,8», `25.0` → «25»: кома українська, зайвий нуль зайвий. */
+function formatPercent(value: string | number): string {
+  return String(Number(value)).replace(".", ",");
+}
+
+/** Чи ціна зрушила після того, як ми написали про падіння. */
+function movedSince(drop: NotificationPriceDrop, listing: NotificationRead["listing"]): boolean {
+  return Number(listing.price) !== Number(drop.now) || listing.currency !== drop.currency;
 }
 
 /**

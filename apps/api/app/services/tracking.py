@@ -38,10 +38,12 @@
    не всю пачку: воно знаходить нове, а ми лише уточнюємо старе. Слота немає —
    прохід закінчується достроково, решта дочекається наступного разу.
 
-**Сповіщень ця задача не створює.** Зниження ціни виглядає як привід написати
-користувачеві, але мета — саме історія змін, а `UNIQUE (filter_id, listing_id)`
-на `notifications` фізично не дасть додати другий рядок про те саме
-оголошення. Сповіщення про зміни — окрема фіча зі своєю моделлю даних.
+**А ще саме тут ловиться зниження ціни.** Оголошення, яке випало з голови
+стрічки, дешевшає непомітно для опитування — його бачить лише цей прохід. Тому
+поруч із записом зліпка створюється подія «ціна впала»: кому саме й за яким
+порогом, вирішує `app/services/price_drop.py`, а трекінг лише повідомляє йому,
+що саме змінилося. Ключ ідемпотентності події на це розрахований — рядок про
+те саме оголошення тепер не один (`app/models/notification.py`).
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ from app.core.config import settings
 from app.models import Listing, ListingStatus, Notification
 from app.olx import OfferCheck, OfferLiveness, OlxBlockedError, OlxError
 from app.services.listings import ListingStore
+from app.services.price_drop import PriceDropNotifier
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +125,8 @@ class TrackReport:
     unknown: int = 0
     #: Скільки зліпків додано в історію (зміна ціни/заголовка/опису/стану).
     changed: int = 0
+    #: Скільки подій «ціна впала» створено — по одній на фільтр, який чекав.
+    price_drops: int = 0
     #: Оголошень, на яких запит або запис упав. Прохід від цього не зупиняється.
     errors: int = 0
     #: Чому прохід закінчився достроково: `busy` (слоти зайняті опитуванням)
@@ -229,6 +234,7 @@ class ListingTracker:
         self._gate = gate
         self._cooldown = cooldown
         self._listings = ListingStore(session)
+        self._prices = PriceDropNotifier(session)
 
     async def run(self, *, budget: int | None = None) -> TrackReport:
         """Перевірити до `budget` оголошень. Бюджет — це і є ціна проходу."""
@@ -247,12 +253,14 @@ class ListingTracker:
                 break
 
         logger.info(
-            "Трекінг: запитів=%s, активних=%s, зникло=%s, невідомих=%s, зліпків=%s, помилок=%s%s",
+            "Трекінг: запитів=%s, активних=%s, зникло=%s, невідомих=%s, зліпків=%s, "
+            "подешевшало=%s, помилок=%s%s",
             report.checked,
             report.active,
             report.removed,
             report.unknown,
             report.changed,
+            report.price_drops,
             report.errors,
             f", прохід зупинено ({report.stopped})" if report.stopped else "",
         )
@@ -345,6 +353,9 @@ class ListingTracker:
                 stored = await self._listings.save_many([offer])
                 report.active += 1
                 report.changed += sum(item.changed for item in stored)
+                # Подешевшало — привід написати тим, кому це оголошення вже
+                # надсилали. Решту вирішує сам `PriceDropNotifier`.
+                report.price_drops += await self._prices.announce(stored)
             case OfferLiveness.GONE:
                 if await self._listings.mark_status(target.listing_id, ListingStatus.REMOVED):
                     report.changed += 1

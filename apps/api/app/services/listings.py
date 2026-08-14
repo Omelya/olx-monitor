@@ -65,6 +65,14 @@ class StoredListing:
     changed: bool
     #: `created_time` оголошення; за ним працює вторинна відсічка новизни.
     published_at: datetime | None
+    #: Ціна, яку щойно записали, і та, що була до запису. Друга — `None`, якщо
+    #: оголошення бачимо вперше. Модуль сам нічого з ними не робить: чи
+    #: вважати різницю приводом написати користувачеві, вирішує
+    #: `app/services/price_drop.py`, а тут просто видно, що саме змінилося.
+    price: Decimal | None = None
+    currency: str | None = None
+    previous_price: Decimal | None = None
+    previous_currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +131,10 @@ class ListingStore:
             created=created,
             changed=changed,
             published_at=offer.created_time,
+            price=values["price"],
+            currency=values["currency"],
+            previous_price=previous.price if previous else None,
+            previous_currency=previous.currency if previous else None,
         )
 
     async def mark_status(self, listing_id: int, status: ListingStatus) -> bool:

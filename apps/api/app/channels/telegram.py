@@ -57,7 +57,10 @@ class TelegramChannelSender:
             raise ChannelSendError("Канал не прив'язаний до чату Telegram")
 
         message = build_listing_message(
-            payload.listing, filter_name=payload.filter_name, photo_url=payload.photo_url
+            payload.listing,
+            filter_name=payload.filter_name,
+            photo_url=payload.photo_url,
+            price_drop=payload.price_drop,
         )
         try:
             await self._sender.send(chat_id, message)

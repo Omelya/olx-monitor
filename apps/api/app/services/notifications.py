@@ -22,6 +22,12 @@ LIMIT 1)`: Postgres виконує його як пошук по індексу
 фільтрують, а фільтрувати вже завантажену сторінку означало б зламати
 пагінацію: користувач попросив би 20 рядків, а отримав три.
 
+⚠️ **«Ціна змінилася» і «ми сповістили про падіння» — різні речі.** Перше —
+розбіжність двох зрізів, яку помітили ми; друге — подія типу `price_drop`, яку
+користувач справді отримав. Її подробиці («було → стало») лежать у самому
+рядку події, в `event_key`, тож і беруться звідти — без ще одного запиту й без
+здогадок за поточними цінами.
+
 **Доставки — тим самим прийомом.** Після розділення подій і доставок в однієї
 події їх кілька (Telegram, пошта), і в кожної свій статус. Тягнути їх окремим
 запитом на рядок — це знову «двадцять один запит на сторінку», тому вони
@@ -51,6 +57,7 @@ from app.models import (
     ListingStatus,
     Notification,
     NotificationDelivery,
+    NotificationType,
 )
 from app.olx import render_photo_url
 from app.schemas.notification import (
@@ -61,9 +68,11 @@ from app.schemas.notification import (
     NotificationFilterRef,
     NotificationListing,
     NotificationPage,
+    NotificationPriceDrop,
     NotificationRead,
 )
 from app.services.filters import FilterService
+from app.services.price_drop import PriceDrop
 
 
 class NotificationService:
@@ -78,6 +87,7 @@ class NotificationService:
         user_id: int,
         *,
         filter_id: int | None = None,
+        event_type: NotificationType | None = None,
         listing_status: ListingStatus | None = None,
         changed: ListingChange | None = None,
         delivery_status: DeliveryStatus | None = None,
@@ -98,6 +108,7 @@ class NotificationService:
             snapshot,
             user_id=user_id,
             filter_id=filter_id,
+            event_type=event_type,
             listing_status=listing_status,
             changed=changed,
             delivery_status=delivery_status,
@@ -248,6 +259,7 @@ def _conditions(
     *,
     user_id: int,
     filter_id: int | None,
+    event_type: NotificationType | None,
     listing_status: ListingStatus | None,
     changed: ListingChange | None,
     delivery_status: DeliveryStatus | None,
@@ -256,6 +268,8 @@ def _conditions(
     conditions: list[ColumnElement[bool]] = [Notification.user_id == user_id]
     if filter_id is not None:
         conditions.append(Notification.filter_id == filter_id)
+    if event_type is not None:
+        conditions.append(Notification.type == event_type)
     if listing_status is not None:
         conditions.append(Listing.status == listing_status)
     if delivery_status is not None:
@@ -293,6 +307,7 @@ def _page(
             Notification.id,
             Notification.created_at,
             Notification.type,
+            Notification.event_key,
             Notification.delivery_status,
             Notification.sent_at,
             Notification.error,
@@ -359,6 +374,31 @@ def _to_read(row: Row[Any]) -> NotificationRead:
         currency_at_notification=row.currency_then,
         price_changed=row.price_changed,
         description_changed=row.description_changed,
+        price_drop=_price_drop(row.type, row.event_key),
+    )
+
+
+def _price_drop(
+    notification_type: NotificationType, event_key: str
+) -> NotificationPriceDrop | None:
+    """Падіння ціни з ключа події — без жодного додаткового запиту.
+
+    Подія «ціна впала» несе обидві ціни в собі (`app/services/price_drop.py`),
+    тож рядок історії показує рівно те, що поїхало в канал. Ключ, який не
+    читається (створений старішим кодом або руками), — не привід зламати
+    сторінку: подія лишається в історії без подробиць.
+    """
+    if notification_type is not NotificationType.PRICE_DROP:
+        return None
+    drop = PriceDrop.parse(event_key)
+    if drop is None:
+        return None
+    return NotificationPriceDrop(
+        was=drop.was,
+        now=drop.now,
+        currency=drop.currency,
+        amount=drop.amount,
+        percent=drop.percent,
     )
 
 
