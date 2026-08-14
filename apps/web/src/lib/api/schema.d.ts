@@ -229,7 +229,9 @@ export interface paths {
     };
     /**
      * Список своїх каналів сповіщень
-     * @description Тільки канали власника токена. Працюють `telegram` і `email`; `webpush` існує в схемі, але не створюється.
+     * @description Тільки канали власника токена. Працюють усі три типи: `telegram`, `email` і `webpush`.
+     *
+     *     Каналів `webpush` у людини стільки, скільки браузерів вона підписала: підписка прив'язана до конкретного браузера, і `endpoint` у відповіді дозволяє впізнати серед них поточний.
      */
     get: operations["list_channels"];
     put?: never;
@@ -334,6 +336,76 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/channels/webpush/key": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Публічний ключ VAPID для підписки браузера
+     * @description Те, що йде в `pushManager.subscribe({applicationServerKey})`. Секретом ключ не є: браузер зберігає його разом із підпискою, а приватну половину має тільки сервер.
+     *
+     *     **503 `webpush_not_configured`** — ключів немає в оточенні (`make vapid-keys`). Це штатний стан, як бот без токена: канал просто недоступний, решта сервісу працює.
+     */
+    get: operations["read_webpush_key"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/webpush": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підписати цей браузер на push
+     * @description Приймає дослівно `pushManager.subscribe()` — `endpoint` і `keys`.
+     *
+     *     **Ідемпотентно за `endpoint`.** Той самий браузер не заводить другий канал, а різні пристрої заводять різні: людина з телефоном і ноутбуком чекає сповіщення на обидва. Повторний запит ще й вмикає канал назад, якщо його було вимкнено.
+     *
+     *     Підтвердження тут немає навмисно — на відміну від пошти: `endpoint` видав push-сервіс саме цьому браузеру, і доводити доступ ні до чого.
+     */
+    post: operations["subscribe_webpush"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/webpush/unsubscribe": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Відписати цей браузер від push
+     * @description Канал зникає, підписка забувається. Відповідь **завжди 200**, навіть якщо каналу не було: людина, яка натиснула «відписатися» двічі, має обидва рази побачити «готово». Що саме сталося, видно з `removed`.
+     *
+     *     Саме видалення, а не вимкнення: «вимкнено» — це стан, у який канал потрапляє сам, коли підписка протухла, і читається він як «полагодь мене», а не як «я цього не хочу».
+     *
+     *     Чужу підписку від'єднати не можна: `endpoint` шукається серед каналів власника токена, тож для чужої відповідь буде `removed: false`.
+     */
+    post: operations["unsubscribe_webpush"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/channels/{channel_id}/test": {
     parameters: {
       query?: never;
@@ -345,9 +417,9 @@ export interface paths {
     put?: never;
     /**
      * Надіслати тестове повідомлення
-     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для обох каналів: у Telegram піде повідомлення, на пошту — лист.
+     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для всіх трьох каналів: у Telegram піде повідомлення, на пошту — лист, у браузер — push.
      *
-     *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота або відмову поштового сервера.
+     *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота, відмову поштового сервера або протухлу підписку.
      *
      *     Канал іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
      */
@@ -1280,6 +1352,12 @@ export interface components {
        */
       email?: string | null;
       /**
+       * Webpush Endpoint
+       * @description Endpoint підписки браузера (лише для `type = webpush`). Клієнту він потрібен, щоб упізнати серед своїх каналів **цей** браузер: порівняти з `pushManager.getSubscription()`.
+       * @example https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…
+       */
+      webpush_endpoint?: string | null;
+      /**
        * Linked At
        * @description Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти
        */
@@ -1791,6 +1869,97 @@ export interface components {
        * @example 2026-08-13T18:24:11.482913Z
        */
       created_at: string;
+    };
+    /**
+     * WebPushKeyRead
+     * @description Відповідь `GET /channels/webpush/key` — публічний ключ VAPID.
+     * @example {
+     *       "public_key": "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnRy1uEkOMe4KosMFVBn_hLoTBXfLcJfE"
+     *     }
+     */
+    WebPushKeyRead: {
+      /**
+       * Public Key
+       * @description Публічний ключ застосунку в base64url — те, що йде в `pushManager.subscribe({applicationServerKey})`. Секретом не є: браузер однаково зберігає його разом із підпискою.
+       */
+      public_key: string;
+    };
+    /**
+     * WebPushKeys
+     * @description Ключі підписки, як їх віддає `PushSubscription.toJSON().keys`.
+     * @example {
+     *       "auth": "tBHItJI5svbpez7KI4CCXg",
+     *       "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…"
+     *     }
+     */
+    WebPushKeys: {
+      /**
+       * P256Dh
+       * @description Публічний ключ браузера (незжатий пойнт P-256, base64url)
+       */
+      p256dh: string;
+      /**
+       * Auth
+       * @description Спільний секрет підписки (16 байтів, base64url)
+       */
+      auth: string;
+    };
+    /**
+     * WebPushSubscriptionCreate
+     * @description Тіло `POST /channels/webpush` — підписка, яку видав браузер.
+     *
+     *     Це дослівно `JSON.stringify(await registration.pushManager.subscribe(...))`,
+     *     тому імена полів такі, як у Push API, а не «наші».
+     * @example {
+     *       "endpoint": "https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…",
+     *       "keys": {
+     *         "auth": "tBHItJI5svbpez7KI4CCXg",
+     *         "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…"
+     *       }
+     *     }
+     */
+    WebPushSubscriptionCreate: {
+      /**
+       * Endpoint
+       * Format: uri
+       * @description Адреса push-сервісу цієї підписки. Вона ж ідентифікатор: повторний запит із тим самим `endpoint` оновлює канал, а не створює другий.
+       */
+      endpoint: string;
+      /** @description Ключі шифрування навантаження */
+      keys: components["schemas"]["WebPushKeys"];
+    };
+    /**
+     * WebPushUnsubscribe
+     * @description Тіло `POST /channels/webpush/unsubscribe`.
+     * @example {
+     *       "endpoint": "https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…"
+     *     }
+     */
+    WebPushUnsubscribe: {
+      /**
+       * Endpoint
+       * Format: uri
+       * @description Endpoint підписки, яку більше не використовувати
+       */
+      endpoint: string;
+    };
+    /**
+     * WebPushUnsubscribeResult
+     * @description Відповідь `POST /channels/webpush/unsubscribe`.
+     *
+     *     `removed = false` — підписки в нас і не було. Це **не** помилка: людина,
+     *     яка відписалася двічі, має обидва рази побачити «готово».
+     * @example {
+     *       "removed": true
+     *     }
+     */
+    WebPushUnsubscribeResult: {
+      /**
+       * Removed
+       * @description Чи існував канал із цим endpoint
+       * @example true
+       */
+      removed: boolean;
     };
   };
   responses: never;
@@ -2906,6 +3075,205 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["EmailUnsubscribeResult"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_webpush_key: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebPushKeyRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  subscribe_webpush: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebPushSubscriptionCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationChannelRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  unsubscribe_webpush: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebPushUnsubscribe"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebPushUnsubscribeResult"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
         };
       };
       /** @description Дані не пройшли валідацію */

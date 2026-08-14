@@ -46,7 +46,12 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_VERSION)
+      // Провалений precache НЕ валить установлення. Кеш потрібен лише для
+      // офлайн-заглушки, а на кону — push: якщо мережа моргнула саме в цю
+      // секунду, людина має лишитися зі сповіщеннями, а не без service
+      // worker'а. Наступна версія SW спробує наповнити кеш заново.
       .then((cache) => cache.addAll(PRECACHE))
+      .catch((error) => console.warn("[sw] офлайн-оболонку не вдалося закешувати", error))
       .then(() => self.skipWaiting()),
   );
 });

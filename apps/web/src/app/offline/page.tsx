@@ -1,7 +1,7 @@
 import { WifiOffIcon } from "lucide-react";
 import type { Metadata } from "next";
 
-import { RefreshButton } from "@/components/refresh-button";
+import { OfflineRetry } from "@/components/pwa/offline-retry";
 
 export const metadata: Metadata = { title: "Немає зв'язку — OLX Monitor" };
 
@@ -26,11 +26,11 @@ export default function OfflinePage() {
       <div className="space-y-2">
         <h1 className="font-heading text-2xl font-semibold tracking-tight">Немає зв&apos;язку</h1>
         <p className="text-muted-foreground text-sm leading-relaxed">
-          Ця сторінка показує дані з сервера, а до нього зараз не достукатися. Перевірте
-          підключення й спробуйте ще раз.
+          Ця сторінка показує дані з сервера, а до нього зараз не достукатися. Перевірте підключення
+          й спробуйте ще раз.
         </p>
       </div>
-      <RefreshButton label="Спробувати ще раз" />
+      <OfflineRetry />
       <p className="text-muted-foreground text-xs leading-relaxed">
         Моніторинг при цьому не зупинився: фільтри перевіряються на сервері, і сповіщення про нові
         оголошення прийдуть, щойно з&apos;явиться мережа.
