@@ -93,11 +93,15 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
     );
     const createdAt = new Date(Date.now() - (seed.ageSeconds ?? 0) * 1000);
 
+    // Типи параметрів, які йдуть у CASE, проставлені явно. Без цього Postgres
+    // виводить тип того самого `$8` двічі — з колонки (`timestamptz`) і з гілки
+    // `CASE … ELSE NULL`, де підказки немає взагалі, — і відмовляється:
+    // «inconsistent types deduced for parameter $8».
     const listing = await client.query<{ id: string }>(
       `INSERT INTO listings (olx_id, url, title, description, price, currency, status,
                              first_seen_at, last_seen_at, removed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $8, $8,
-               CASE WHEN $7 = 'removed' THEN $8 ELSE NULL END)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $8::timestamptz, $8::timestamptz,
+               CASE WHEN $7::listing_status = 'removed' THEN $8::timestamptz ELSE NULL END)
        RETURNING id`,
       [
         olxId,
@@ -140,7 +144,8 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
       `INSERT INTO notifications (user_id, filter_id, listing_id, delivery_status, sent_at,
                                   error, created_at)
        VALUES ($1, $2, $3, $4::notification_delivery_status,
-               CASE WHEN $4 = 'sent' THEN $5 ELSE NULL END, $6, $5)
+               CASE WHEN $4::notification_delivery_status = 'sent'
+                    THEN $5::timestamptz ELSE NULL END, $6, $5::timestamptz)
        RETURNING id`,
       [seed.userId, seed.filterId, listingId, deliveryStatus, createdAt, seed.error ?? null],
     );

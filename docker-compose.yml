@@ -49,6 +49,14 @@ x-api-environment: &api-environment
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
   ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
   REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-2592000}
+  # Обмеження частоти автентифікації. Винесене сюди, бо залежить від того, як
+  # стоїть сервіс: за одним IP може сидіти цілий офіс через NAT, і тоді стелю
+  # «за адресою» доводиться піднімати. Вікна й ліміти видачі кодів прив'язки
+  # мають розумні дефолти в app/core/config.py.
+  LOGIN_RATE_LIMIT_PER_IP: ${LOGIN_RATE_LIMIT_PER_IP:-20}
+  LOGIN_RATE_LIMIT_PER_ACCOUNT: ${LOGIN_RATE_LIMIT_PER_ACCOUNT:-8}
+  REGISTER_RATE_LIMIT_PER_IP: ${REGISTER_RATE_LIMIT_PER_IP:-5}
+  REGISTER_RATE_LIMIT_PER_ACCOUNT: ${REGISTER_RATE_LIMIT_PER_ACCOUNT:-3}
   MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
   MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
   # Клієнт до OLX. User-Agent сюди свідомо не винесений: порожнє значення
