@@ -22,6 +22,10 @@ x-api-environment: &api-environment
   OLX_MAX_PAGES_PER_POLL: ${OLX_MAX_PAGES_PER_POLL:-3}
   OLX_MAX_CONCURRENT_REQUESTS: ${OLX_MAX_CONCURRENT_REQUESTS:-2}
   LISTING_MAX_AGE_DAYS: ${LISTING_MAX_AGE_DAYS:-3}
+  # Трекінг стану відомих оголошень. Бюджет — це прямо кількість запитів до
+  # OLX за прохід (один на оголошення), тому він у compose, а не лише в коді.
+  LISTING_TRACKER_INTERVAL_SECONDS: ${LISTING_TRACKER_INTERVAL_SECONDS:-300}
+  LISTING_TRACKER_BATCH_SIZE: ${LISTING_TRACKER_BATCH_SIZE:-25}
   # Telegram. Порожній токен — штатний стан: бот не стартує, доставка мовчки
   # пропускає цикл, решта стека працює як завжди. @username потрібен лише для
   # deep link — якщо його не задати, застосунок спитає Telegram сам.
