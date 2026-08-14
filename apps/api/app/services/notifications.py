@@ -87,6 +87,7 @@ class NotificationService:
         user_id: int,
         *,
         filter_id: int | None = None,
+        event_type: NotificationType | None = None,
         listing_status: ListingStatus | None = None,
         changed: ListingChange | None = None,
         delivery_status: DeliveryStatus | None = None,
@@ -107,6 +108,7 @@ class NotificationService:
             snapshot,
             user_id=user_id,
             filter_id=filter_id,
+            event_type=event_type,
             listing_status=listing_status,
             changed=changed,
             delivery_status=delivery_status,
@@ -257,6 +259,7 @@ def _conditions(
     *,
     user_id: int,
     filter_id: int | None,
+    event_type: NotificationType | None,
     listing_status: ListingStatus | None,
     changed: ListingChange | None,
     delivery_status: DeliveryStatus | None,
@@ -265,6 +268,8 @@ def _conditions(
     conditions: list[ColumnElement[bool]] = [Notification.user_id == user_id]
     if filter_id is not None:
         conditions.append(Notification.filter_id == filter_id)
+    if event_type is not None:
+        conditions.append(Notification.type == event_type)
     if listing_status is not None:
         conditions.append(Listing.status == listing_status)
     if delivery_status is not None:

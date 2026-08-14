@@ -369,13 +369,88 @@ async def test_two_events_about_one_listing_are_two_rows(
         listing,
         created_at=NOW + timedelta(hours=1),
         type=NotificationType.PRICE_DROP,
-        event_key="20000.00 UAH",
+        event_key="25000.00→20000.00 UAH",
     )
 
     page = await history(client, owner)
 
     assert page["total"] == 2
     assert [item["type"] for item in page["items"]] == ["price_drop", "new_listing"]
+
+
+async def test_price_drop_row_carries_both_prices(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Рядок «ціна впала» самодостатній: «було → стало» береться з самої події.
+
+    Саме з події, а не з поточних цін: поки вона стояла в черзі, оголошення
+    могло подешевшати ще раз, а історія має показувати те, що ми надіслали.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 233, price=Decimal("27800.00"))
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        type=NotificationType.PRICE_DROP,
+        event_key="29500.00→27800.00 UAH",
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["type"] == "price_drop"
+    assert item["price_drop"] == {
+        "was": "29500.00",
+        "now": "27800.00",
+        "currency": "UAH",
+        "amount": "1700.00",
+        "percent": "5.8",
+    }
+
+
+async def test_new_listing_row_has_no_price_drop(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """⚠️ «Ціна змінилася» — не «ми сповістили про падіння».
+
+    У цього оголошення ціна після сповіщення справді впала, і `price_changed`
+    це показує. Але події про падіння не було, тож `price_drop` порожній: одне
+    — те, що ми помітили, друге — те, про що написали.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 234, price=Decimal("20000.00"))
+    await make_snapshot(
+        db_session, listing, captured_at=NOW - timedelta(hours=1), price=Decimal("25000.00")
+    )
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["type"] == "new_listing"
+    assert item["price_changed"] is True
+    assert item["price_drop"] is None
+
+
+async def test_unreadable_event_key_keeps_the_row(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Ключ, створений старішим кодом або руками, не валить сторінку."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 235)
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        type=NotificationType.PRICE_DROP,
+        event_key="подешевшало",
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["type"] == "price_drop"
+    assert item["price_drop"] is None
 
 
 async def test_event_without_deliveries_has_an_empty_list(
@@ -646,6 +721,39 @@ async def test_filter_by_change(client: AsyncClient, owner: Actor, mixed: dict[s
     # Найновіші згори: опис правили пізніше, ніж падала ціна.
     assert olx_ids(any_change) == [602, 601]
     assert any_change["total"] == 2
+
+
+async def test_filter_by_type_is_not_filter_by_change(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor, mixed: dict[str, Any]
+) -> None:
+    """🔴 `type=price_drop` і `changed=price` відбирають **різні** рядки.
+
+    У фікстурі є оголошення, яке подешевшало після сповіщення (601), — але
+    сповіщали про нього як про нове. Додаємо подію про падіння на іншому
+    оголошенні: перший запит має знайти те, про що ми написали, другий — те,
+    що ми лише помітили.
+    """
+    phones = await db_session.get(Filter, mixed["phones"])
+    assert phones is not None
+    dropped = await make_listing(db_session, 604, price=Decimal("27800.00"))
+    await make_notification(
+        db_session,
+        owner.user,
+        phones,
+        dropped,
+        created_at=NOW + timedelta(minutes=4),
+        type=NotificationType.PRICE_DROP,
+        event_key="29500.00→27800.00 UAH",
+    )
+
+    announced = await history(client, owner, type="price_drop")
+    noticed = await history(client, owner, changed="price")
+
+    assert olx_ids(announced) == [604]
+    assert announced["total"] == 1
+    assert olx_ids(noticed) == [601]
+    # Решта історії — «знайдено нове», і подія про падіння в неї не потрапляє.
+    assert olx_ids(await history(client, owner, type="new_listing")) == [603, 602, 601, 600]
 
 
 async def test_filter_by_delivery_status(

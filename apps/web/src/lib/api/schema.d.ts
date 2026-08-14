@@ -323,6 +323,8 @@ export interface paths {
      *
      *     У кожному рядку два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне чи знято, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
      *
+     *     Подій два типи, і `type` їх розрізняє: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна, і тоді в рядку є `price_drop` з обома цінами. ⚠️ `price_drop` (тип події) — це те, **про що ми сповістили**, а `price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не надсилалося.
+     *
      *     Ціна «на момент сповіщення» береться з найсвіжішого зліпка (`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.
      *
      *     ⚠️ `failure: "no_channel"` — це **не** збій сервісу, а «Telegram ще не підключений». Так виглядає історія кожного, хто не дійшов до `/channels`, і показувати її червоним не варто.
@@ -1299,6 +1301,55 @@ export interface components {
       has_more: boolean;
     };
     /**
+     * NotificationPriceDrop
+     * @description Про яке саме падіння ми сповістили — «було → стало».
+     *
+     *     Береться з самої події (`notifications.event_key`), а не з поточних цін:
+     *     після сповіщення ціна могла змінитися ще раз, а рядок історії має
+     *     показувати те, що ми справді надіслали. Різниця в грошах і відсотках
+     *     рахується там же, де й для повідомлення в канал, — щоб веб і Telegram не
+     *     округляли по-різному.
+     * @example {
+     *       "amount": "1700.00",
+     *       "currency": "UAH",
+     *       "now": "27800.00",
+     *       "percent": "5.8",
+     *       "was": "29500.00"
+     *     }
+     */
+    NotificationPriceDrop: {
+      /**
+       * Was
+       * @description Ціна, про яку сповіщали до цього
+       * @example 29500.00
+       */
+      was: string;
+      /**
+       * Now
+       * @description Ціна, про яку сповістили тепер
+       * @example 27800.00
+       */
+      now: string;
+      /**
+       * Currency
+       * @description Валюта обох цін
+       * @example UAH
+       */
+      currency?: string | null;
+      /**
+       * Amount
+       * @description На скільки подешевшало
+       * @example 1700.00
+       */
+      amount: string;
+      /**
+       * Percent
+       * @description На скільки подешевшало у відсотках
+       * @example 5.8
+       */
+      percent: string;
+    };
+    /**
      * NotificationRead
      * @description Один рядок історії: що сталося, чим це закінчилося і що змінилося.
      *
@@ -1352,7 +1403,7 @@ export interface components {
        */
       created_at: string;
       /**
-       * @description Що сталося: `new_listing` — знайдено нове оголошення
+       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)
        * @example new_listing
        */
       type: components["schemas"]["NotificationType"];
@@ -1410,14 +1461,17 @@ export interface components {
        * @example false
        */
       description_changed: boolean;
+      /** @description Про яке падіння ціни ми сповістили. `null` для всіх подій, крім `price_drop`. ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
+      price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
     };
     /**
      * NotificationType
      * @description Що саме сталося — тип події, про яку сповіщаємо.
      *
-     *     `price_drop` заведений наперед, як `email`/`webpush` у `ChannelType`: логіка
-     *     під нього ще не написана, але тип у БД уже є, тож її поява не потягне DDL.
-     *     Ключ ідемпотентності в кожного типу свій (`notifications.event_key`).
+     *     Ключ ідемпотентності в кожного типу свій (`notifications.event_key`), і
+     *     саме тому типів може бути кілька на одне оголошення: `new_listing` — один
+     *     раз на фільтр, `price_drop` — на кожне падіння ціни, про яке варто написати
+     *     (правила — в `app/services/price_drop.py`).
      * @enum {string}
      */
     NotificationType: "new_listing" | "price_drop";
@@ -2721,6 +2775,8 @@ export interface operations {
       query?: {
         /** @description Показати лише сповіщення цього фільтра. Чужий або неіснуючий id — **404**. */
         filter_id?: number | null;
+        /** @description Тип події: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна. ⚠️ Не плутати з `changed=price`: той відбирає рядки, де ціна змінилася **після** сповіщення, а цей — ті, де сповіщення й було про падіння. */
+        type?: components["schemas"]["NotificationType"] | null;
         /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `unknown` — перевірити не вдалося. */
         listing_status?: components["schemas"]["ListingStatus"] | null;
         /** @description Лише ті оголошення, що змінилися після сповіщення: `price` — ціна або валюта, `description` — опис, `any` — будь-що з цього. */

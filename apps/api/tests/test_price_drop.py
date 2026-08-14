@@ -340,13 +340,28 @@ async def test_currency_change_is_not_a_drop(db_session: AsyncSession, olx: Fake
 # глушився мовчки, і це була найпомітніша можлива втрата.
 
 
+def repost_payload(olx_id: int, *, price: float) -> dict[str, Any]:
+    """Перевиставлене оголошення: той самий товар, нові файли фото, своя ціна.
+
+    Ціна — параметр, бо саме вона тут і перевіряється, а решта збігається з
+    оригіналом: `twin()` для того й існує.
+    """
+    return twin(olx_id, photos=("c", "d"), price=price)
+
+
 async def notified_about_the_original(
     db_session: AsyncSession, email: str, *, price: float
 ) -> tuple[Any, FilterPoller, FakeOlx, dict[str, Any]]:
-    """Спільний пролог: фільтр отримав сповіщення про оригінал за `price`."""
+    """Спільний пролог: фільтр отримав сповіщення про оригінал за `price`.
+
+    Вік оригіналу — `AGE`, і це не дрібниця. Він має бути **старшим** за
+    перепост, інакше дедуплікація визнає оригіналом якраз перепост
+    (`DuplicateDetector.apply`), але водночас лишатися в межах
+    `listing_max_age_days`: за старіше опитування не сповіщає взагалі
+    (вторинна відсічка новизни), і сповіщати про падіння ціни було б нікому.
+    """
     filler = listing_payload(8100, seller_id=900, title="Зарядний кабель USB-C")
-    original = twin(8101, created=datetime.now(UTC) - timedelta(days=20), photos=("a", "b"))
-    original["params"] = offer_payload(8101, price=price)["params"]
+    original = twin(8101, created=datetime.now(UTC) - AGE, photos=("a", "b"), price=price)
 
     user = await make_user(db_session, email)
     instance = await make_filter(db_session, user)
@@ -360,12 +375,15 @@ async def notified_about_the_original(
 
 
 async def repost_appears(
-    db_session: AsyncSession, *, olx_id: int, price: float, original_olx_id: int = 8101
+    db_session: AsyncSession, payload: dict[str, Any], *, original_olx_id: int = 8101
 ) -> Listing:
-    """Перепост у базі, уже позначений дублікатом, — як після хешування."""
-    clone_payload = twin(olx_id, photos=("c", "d"))
-    clone_payload["params"] = offer_payload(olx_id, price=price)["params"]
-    clone = await store_listing(db_session, clone_payload)
+    """Перепост у базі, уже позначений дублікатом, — як після хешування.
+
+    Приймає **готовий** payload, а не ціну: рівно те саме оголошення потім
+    повертається у видачі фільтра. Зібрані окремо, вони розійшлися б у ціні —
+    і тест перевіряв би не те, про що написано в його назві.
+    """
+    clone = await store_listing(db_session, payload)
     original = (
         await db_session.scalars(select(Listing).where(Listing.olx_id == original_olx_id))
     ).one()
@@ -382,9 +400,10 @@ async def test_cheaper_repost_breaks_through_the_dedup_silence(db_session: Async
         db_session, "cheaper@example.com", price=29_500
     )
     await a_day_passes(db_session)
-    clone = await repost_appears(db_session, olx_id=8102, price=27_800)
+    repost = repost_payload(8102, price=27_800)
+    clone = await repost_appears(db_session, repost)
 
-    olx.set_pages(search_payload([twin(8102, photos=("c", "d")), original]))
+    olx.set_pages(search_payload([repost, original]))
     result = await poller.poll(instance.id)
 
     assert result.suppressed == 1, "дедуп спрацював як завжди"
@@ -410,9 +429,10 @@ async def test_repost_without_a_better_price_stays_silent(
         db_session, f"same-{price}@example.com", price=29_500
     )
     await a_day_passes(db_session)
-    await repost_appears(db_session, olx_id=8102, price=price)
+    repost = repost_payload(8102, price=price)
+    await repost_appears(db_session, repost)
 
-    olx.set_pages(search_payload([twin(8102, photos=("c", "d")), original]))
+    olx.set_pages(search_payload([repost, original]))
     result = await poller.poll(instance.id)
 
     assert result.suppressed == 1
@@ -427,9 +447,10 @@ async def test_a_barely_cheaper_repost_is_still_noise(db_session: AsyncSession) 
         db_session, "barely@example.com", price=29_500
     )
     await a_day_passes(db_session)
-    await repost_appears(db_session, olx_id=8102, price=29_400)
+    repost = repost_payload(8102, price=29_400)
+    await repost_appears(db_session, repost)
 
-    olx.set_pages(search_payload([twin(8102, photos=("c", "d")), original]))
+    olx.set_pages(search_payload([repost, original]))
     result = await poller.poll(instance.id)
 
     assert result.suppressed == 1
