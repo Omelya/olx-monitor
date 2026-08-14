@@ -84,7 +84,10 @@ test.describe("Історія: чипси й пагінація", () => {
     });
 
     await page.goto("/history");
-    const items = page.getByRole("listitem").filter({ has: page.getByRole("link") });
+    // Картка сповіщення — це елемент списку із **заголовком**. Ознака саме
+    // така, а не «містить посилання»: чипси-фільтри над списком теж лежать у
+    // `<li>` і теж посилання, тож за ними в лічильник потрапили б і вони.
+    const items = page.getByRole("listitem").filter({ has: page.getByRole("heading") });
     await expect(page.getByRole("link", { name: "Ще продається" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Уже зняли" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Подешевшало" })).toBeVisible();
