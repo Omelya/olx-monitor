@@ -1,0 +1,66 @@
+# E2e-тести в контейнері. Підключається лише командою `make test-e2e`:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml \
+#                  -f docker-compose.e2e.yml run --rm e2e
+#
+# Чому поверх звичайного dev-стека, а не окремим проєктом: тести й так
+# самодостатні (кожен створює свого користувача й свої дані), тож піднімати
+# заради них другу базу, другий Redis і другий Next немає навіщо — це кілька
+# хвилин на кожен прогін і подвійна пам'ять.
+#
+# ⚠️ Файл **перенастроює `api`**: піднімає стелі обмеження частоти. Прогін
+# створює десятки користувачів з однієї адреси, і бойові ліміти (5 реєстрацій
+# на IP за годину) зупинили б його на п'ятому тесті. `make up` повертає api до
+# звичайних налаштувань.
+
+services:
+  api:
+    environment:
+      # Не «вимкнено», а «дуже високо»: нуль означав би, що e2e ганяються з
+      # іншою логікою, ніж прод, і зламаний лічильник вони б не помітили.
+      # Сам ліміт перевіряють тести API (apps/api/tests/test_rate_limit.py) —
+      # там адресу можна підмінити, а тут усі запити йдуть з одного контейнера.
+      LOGIN_RATE_LIMIT_PER_IP: ${E2E_RATE_LIMIT_CEILING:-100000}
+      LOGIN_RATE_LIMIT_PER_ACCOUNT: ${E2E_RATE_LIMIT_CEILING:-100000}
+      REGISTER_RATE_LIMIT_PER_IP: ${E2E_RATE_LIMIT_CEILING:-100000}
+      REGISTER_RATE_LIMIT_PER_ACCOUNT: ${E2E_RATE_LIMIT_CEILING:-100000}
+      TELEGRAM_LINK_RATE_LIMIT_PER_USER: ${E2E_RATE_LIMIT_CEILING:-100000}
+      TELEGRAM_LINK_RATE_LIMIT_PER_IP: ${E2E_RATE_LIMIT_CEILING:-100000}
+
+  e2e:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.e2e
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-e2e:latest
+    # Не піднімається разом з `docker compose up`: це разова задача.
+    profiles: [e2e]
+    # ⚠️ Обов'язково. Дефолтні 64 МБ /dev/shm Chromium вичерпує на першій же
+    # сторінці, і Playwright бачить це як «Page crashed» — помилку, за якою
+    # ніколи не здогадаєшся про причину.
+    shm_size: 1gb
+    environment:
+      # Усе — по іменах сервісів усередині docker-мережі: на хості браузера
+      # може не бути взагалі, і саме заради цього тести живуть у контейнері.
+      E2E_BASE_URL: ${E2E_BASE_URL:-http://web:3000}
+      E2E_API_URL: ${E2E_API_URL:-http://api:8000}
+      # Без дефолту навмисно: скільки воркерів безпечно, вирішує
+      # playwright.config.ts (там і пояснення, чому за замовчуванням один).
+      E2E_WORKERS: ${E2E_WORKERS:-}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-olx}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olx}
+      POSTGRES_DB: ${POSTGRES_DB:-olx_monitor}
+    volumes:
+      # Тести монтуються, а не лише лежать в образі: правити спеки й ганяти їх
+      # заново можна без перезбірки.
+      - ./apps/e2e:/app
+      # Анонімний том: node_modules з образу не перетираються хостом (там їх
+      # немає й бути не повинно — на хості Node може не стояти взагалі).
+      - /app/node_modules
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+    networks: [backend]

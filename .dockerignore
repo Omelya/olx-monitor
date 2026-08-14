@@ -10,6 +10,10 @@
 **/out/
 **/build/
 
+# Результати прогонів e2e — вони народжуються в контейнері, а не їдуть у нього.
+apps/e2e/playwright-report/
+apps/e2e/test-results/
+
 **/__pycache__/
 **/*.py[cod]
 **/.venv/

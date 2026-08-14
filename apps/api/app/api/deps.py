@@ -11,13 +11,20 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends, Security
+from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.errors import AuthenticationError
+from app.core.rate_limit import (
+    TELEGRAM_LINK_PER_IP,
+    TELEGRAM_LINK_PER_USER,
+    RateLimiter,
+    client_ip,
+    get_rate_limiter,
+)
 from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
 from app.core.token_store import TokenDenylist, get_token_denylist
@@ -43,6 +50,7 @@ bearer_scheme = HTTPBearer(
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 DenylistDep = Annotated[TokenDenylist, Depends(get_token_denylist)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
+RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 CredentialsDep = Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)]
 
 
@@ -109,3 +117,17 @@ def get_access_token_payload(credentials: CredentialsDep) -> TokenPayload:
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AccessTokenPayload = Annotated[TokenPayload, Depends(get_access_token_payload)]
+
+
+async def limit_telegram_link(request: Request, user: CurrentUser, limiter: RateLimiterDep) -> None:
+    """Обмеження на видачу кодів прив'язки — залежність, а не код у маршруті.
+
+    Тут, на відміну від `/auth/*`, обидва виміри відомі ще до тіла запиту
+    (користувач із токена й адреса з'єднання), тож перевірка лягає в залежність
+    і не засмічує сам маршрут. `CurrentUser` вирішується один раз: FastAPI
+    кешує залежності в межах запиту.
+    """
+    await limiter.guard(
+        (TELEGRAM_LINK_PER_USER, str(user.id)),
+        (TELEGRAM_LINK_PER_IP, client_ip(request)),
+    )
