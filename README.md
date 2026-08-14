@@ -25,7 +25,7 @@ apps/
       bot.py      # entrypoint Telegram-бота (long polling)
       api/
         deps.py   # спільні залежності, зокрема get_current_user
-        routes/   # ендпоінти: health, auth, users, filters, channels
+        routes/   # ендпоінти: health, auth, users, filters, channels, notifications
       core/       # config, db, redis, logging, security, errors, token_store,
                   # locks (координація воркерів), loop (event loop воркера)
       models/     # SQLAlchemy-моделі (див. docs/schema.md)
@@ -34,21 +34,23 @@ apps/
                   # messages (формат і екранування), handlers (/start), identity
       schemas/    # Pydantic: контракт HTTP-шару
       services/   # бізнес-логіка, окремо від маршрутів: auth, filters,
-                  # polling, listings, tracking, channels, telegram_link, delivery
+                  # polling, listings, tracking, channels, telegram_link,
+                  # delivery, notifications
       tasks/      # Celery-задачі: polling, delivery, tracking
     alembic/      # міграції
     tests/        # pytest + httpx.AsyncClient проти справжньої БД
       olx/        # офлайн-тести клієнта проти зразків docs/olx-api/samples
   web/            # Next.js 15 (App Router) — див. apps/web/README.md
     src/
-      app/        # (auth): /login, /register · (app): /filters*, /channels
+      app/        # (auth): /login, /register · (app): /filters*, /channels, /history
                   # api/auth: Route Handler-и
-      components/ # ui/ (shadcn), form/, auth/, filters/, channels/
+      components/ # ui/ (shadcn), form/, auth/, filters/, channels/, history/
       lib/
         api/      # schema.d.ts (згенерований з /openapi.json) + клієнт + помилки
         auth/     # httpOnly-куки, сесія, оновлення токена
         filters/  # Server Actions і читання фільтрів
         channels/ # Server Actions і читання каналів сповіщень
+        notifications/ # читання історії сповіщень і розбір її URL-параметрів
       middleware.ts  # редіректи за станом сесії + оновлення access-токена
 docs/
   schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
@@ -155,6 +157,7 @@ make clean       # зупинити І знести томи — дані буд
 | `POST` | `/channels/telegram/link-token` | Одноразовий код + deep link `https://t.me/<bot>?start=…` |
 | `POST` | `/channels/{id}/test` | Тестове повідомлення в канал |
 | `DELETE` | `/channels/{id}` | Від'єднати канал |
+| `GET` | `/notifications` | Історія сповіщень: що надсилали і що з тим оголошенням стало потім |
 | `GET` | `/dictionaries/regions` | 25 областей України |
 | `GET` | `/dictionaries/regions/{id}/cities` | Міста області (усі, а не перші 30) |
 | `GET` | `/dictionaries/cities/{id}/districts` | Райони міста |
@@ -172,10 +175,11 @@ refresh — 30 днів; обидва строки задаються env-змі
 
 ### Ізоляція користувачів
 
-Кожен запит до `/filters/*` і `/channels/*` перевіряє власника **в самому
-`WHERE`**. Чужий фільтр чи канал дає **404, а не 403**: 403 підтверджував би,
-що об'єкт існує, і дозволяв би перебором id вивчати чужі дані. На це є окремі
-тести.
+Кожен запит до `/filters/*`, `/channels/*` і `/notifications` перевіряє
+власника **в самому `WHERE`**. Чужий фільтр чи канал дає **404, а не 403**: 403
+підтверджував би, що об'єкт існує, і дозволяв би перебором id вивчати чужі
+дані. Те саме правило й для звуження історії: `GET /notifications?filter_id=`
+з чужим id — 404, а не порожня сторінка. На це є окремі тести.
 
 ### Формат помилок
 
@@ -367,6 +371,37 @@ beat ──5 хв──▶ track_known_listings ──▶ лок на прохі
 ```bash
 make logs-worker   # "Трекінг: запитів=25, активних=21, зникло=3, невідомих=1, зліпків=4, помилок=0"
 ```
+
+### Історія сповіщень: що надсилали і що з тим стало
+
+`GET /notifications` — те, що бачить користувач у розділі «Історія». У кожному
+рядку **два зрізи одного оголошення**: яким воно є зараз (активне чи знято, за
+скільки продається) і яким було на момент сповіщення. Друге береться з
+найсвіжішого `listing_snapshots` **не пізніше** за `notifications.created_at` —
+саме тому трекінг і пише зліпки.
+
+Головне в реалізації — один запит на сторінку, а не один на рядок:
+
+```sql
+LEFT JOIN LATERAL (SELECT ... FROM listing_snapshots
+                   WHERE listing_id = n.listing_id AND captured_at <= n.created_at
+                   ORDER BY captured_at DESC LIMIT 1) ON true
+```
+
+Postgres виконує це пошуком по `ix_listing_snapshots_listing_id_captured_at` і
+бере рівно один рядок на оголошення; так само дістається перше фото. Прапорці
+`price_changed` / `description_changed` рахує теж SQL — за ними ще й
+фільтрують, а фільтрувати вже завантажену сторінку означало б зламати
+пагінацію.
+
+Фільтри: `filter_id`, `listing_status` (active/removed/unknown), `changed`
+(any/price/description), `delivery_status`, `limit`/`offset`.
+
+⚠️ `failure: "no_channel"` — це **не** збій сервісу. Так виглядає історія
+кожного, хто ще не підключив Telegram (доставка позначає такі сповіщення
+`failed`, інакше черга росла б вічно), тому UI показує їх підказкою «підключіть
+канал», а не червоною помилкою. Причина віддається машиночитно, щоб фронтенд
+не порівнював тексти повідомлень.
 
 ### Ввічливість до OLX
 

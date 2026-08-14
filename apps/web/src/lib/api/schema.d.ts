@@ -310,6 +310,34 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/notifications": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Історія своїх сповіщень
+     * @description Що ми надсилали цьому користувачеві — найновіші згори, зі сторінками.
+     *
+     *     У кожному рядку два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне чи знято, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
+     *
+     *     Ціна «на момент сповіщення» береться з найсвіжішого зліпка (`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.
+     *
+     *     ⚠️ `failure: "no_channel"` — це **не** збій сервісу, а «Telegram ще не підключений». Так виглядає історія кожного, хто не дійшов до `/channels`, і показувати її червоним не варто.
+     *
+     *     Чужі сповіщення не видно ніяк: власник входить у `WHERE` запиту.
+     */
+    get: operations["list_notifications"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/dictionaries/regions": {
     parameters: {
       query?: never;
@@ -591,6 +619,22 @@ export interface components {
      * @enum {string}
      */
     Currency: "UAH" | "USD" | "EUR";
+    /**
+     * DeliveryFailure
+     * @description Чому доставка не вдалася — машиночитно, щоб UI не парсив текст помилки.
+     *
+     *     Розрізняти ці два випадки важливо: `no_channel` — це не збій сервісу, а
+     *     «ви ще не підключили Telegram», і показувати його червоним означає лякати
+     *     користувача власною ж недоробленою настройкою.
+     * @enum {string}
+     */
+    DeliveryFailure: "no_channel" | "send_failed";
+    /**
+     * DeliveryStatus
+     * @description Стан доставки одного сповіщення.
+     * @enum {string}
+     */
+    DeliveryStatus: "pending" | "sent" | "failed";
     /**
      * DictionarySource
      * @description Звідки взялися дані у цій конкретній відповіді.
@@ -966,6 +1010,21 @@ export interface components {
      */
     ItemState: "new" | "used";
     /**
+     * ListingChange
+     * @description Що саме мало змінитися в оголошенні, щоб рядок потрапив у вибірку.
+     * @enum {string}
+     */
+    ListingChange: "any" | "price" | "description";
+    /**
+     * ListingStatus
+     * @description Стан оголошення на боці OLX.
+     *
+     *     `unknown` — коли перевірку зробити не вдалося (мережа, 5xx, бан):
+     *     це не те саме, що «знято», і затирати ним `removed` не можна.
+     * @enum {string}
+     */
+    ListingStatus: "active" | "removed" | "unknown";
+    /**
      * LoginRequest
      * @description Тіло `POST /auth/login`.
      * @example {
@@ -1060,6 +1119,222 @@ export interface components {
        * @description Коли канал створено (UTC)
        */
       created_at: string;
+    };
+    /**
+     * NotificationFilterRef
+     * @description Фільтр, який знайшов оголошення, — рівно стільки, скільки треба списку.
+     * @example {
+     *       "id": 7,
+     *       "name": "iPhone 15"
+     *     }
+     */
+    NotificationFilterRef: {
+      /**
+       * Id
+       * @description Ідентифікатор фільтра
+       * @example 7
+       */
+      id: number;
+      /**
+       * Name
+       * @description Назва фільтра
+       * @example iPhone 15 у Києві до 20 000
+       */
+      name: string;
+    };
+    /**
+     * NotificationListing
+     * @description Оголошення **зараз** — те, чим воно стало після сповіщення.
+     */
+    NotificationListing: {
+      /**
+       * Id
+       * @description Ідентифікатор оголошення в нашій базі
+       * @example 142
+       */
+      id: number;
+      /**
+       * Olx Id
+       * @description Ідентифікатор оголошення в OLX
+       * @example 930202706
+       */
+      olx_id: number;
+      /**
+       * Title
+       * @description Заголовок
+       * @example iPhone 15 Pro 256GB
+       */
+      title: string;
+      /**
+       * Url
+       * @description Посилання на оголошення в OLX
+       * @example https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html
+       */
+      url: string;
+      /**
+       * Photo Url
+       * @description Перше фото, готове до показу: розмір у шаблон CDN уже підставлено. `null` — фото немає.
+       * @example https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s=400x400
+       */
+      photo_url?: string | null;
+      /**
+       * @description Стан на боці OLX: `active` — ще продається, `removed` — знято, `unknown` — перевірити не вдалося.
+       * @example active
+       */
+      status: components["schemas"]["ListingStatus"];
+      /**
+       * Removed At
+       * @description Коли помітили, що оголошення зникло (UTC)
+       */
+      removed_at?: string | null;
+      /**
+       * Price
+       * @description Ціна зараз. `null` — оголошення без ціни.
+       * @example 24000.00
+       */
+      price?: string | null;
+      /**
+       * Currency
+       * @description Валюта зараз
+       * @example UAH
+       */
+      currency?: string | null;
+    };
+    /**
+     * NotificationPage
+     * @description Сторінка історії.
+     *
+     *     Конверт, а не голий масив: без `total` неможливо ні показати «1–20 з 137»,
+     *     ні зрозуміти, чи є куди гортати далі, — а другим запитом за лічильником
+     *     ходити безглуздо, коли він рахується тим самим `WHERE`.
+     * @example {
+     *       "has_more": false,
+     *       "items": [],
+     *       "limit": 20,
+     *       "offset": 0,
+     *       "total": 0
+     *     }
+     */
+    NotificationPage: {
+      /**
+       * Items
+       * @description Рядки історії, найновіші згори
+       */
+      items: components["schemas"]["NotificationRead"][];
+      /**
+       * Total
+       * @description Скільки всього рядків підходить під фільтри
+       * @example 137
+       */
+      total: number;
+      /**
+       * Limit
+       * @description Скільки просили
+       * @example 20
+       */
+      limit: number;
+      /**
+       * Offset
+       * @description Скільки пропустили
+       * @example 0
+       */
+      offset: number;
+      /**
+       * Has More
+       * @description Чи є ще рядки далі
+       * @example true
+       */
+      has_more: boolean;
+    };
+    /**
+     * NotificationRead
+     * @description Один рядок історії: що надіслали, чим це закінчилося і що змінилося.
+     * @example {
+     *       "created_at": "2026-08-13T18:30:00Z",
+     *       "currency_at_notification": "UAH",
+     *       "delivery_status": "sent",
+     *       "description_changed": false,
+     *       "filter": {
+     *         "id": 7,
+     *         "name": "iPhone 15 у Києві до 20 000"
+     *       },
+     *       "id": 512,
+     *       "listing": {
+     *         "currency": "UAH",
+     *         "id": 142,
+     *         "olx_id": 930202706,
+     *         "price": "24000.00",
+     *         "status": "active",
+     *         "title": "iPhone 15 Pro 256GB",
+     *         "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
+     *       },
+     *       "price_at_notification": "25000.00",
+     *       "price_changed": true,
+     *       "sent_at": "2026-08-13T18:30:04Z"
+     *     }
+     */
+    NotificationRead: {
+      /**
+       * Id
+       * @description Ідентифікатор сповіщення
+       * @example 512
+       */
+      id: number;
+      /**
+       * Created At
+       * Format: date-time
+       * @description Коли сповіщення поставлено в чергу, тобто коли знайшли оголошення (UTC)
+       */
+      created_at: string;
+      /**
+       * @description `pending` — у черзі, `sent` — доставлено, `failed` — не вдалося
+       * @example sent
+       */
+      delivery_status: components["schemas"]["DeliveryStatus"];
+      /**
+       * Sent At
+       * @description Коли доставили (UTC). `null` — ще не доставлено.
+       */
+      sent_at?: string | null;
+      /**
+       * Error
+       * @description Текст останньої помилки доставки
+       * @example Немає активного каналу доставки: Telegram не підключений
+       */
+      error?: string | null;
+      /**
+       * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть Telegram», а не як помилку.
+       * @example no_channel
+       */
+      failure?: components["schemas"]["DeliveryFailure"] | null;
+      /** @description Фільтр, який знайшов оголошення */
+      filter: components["schemas"]["NotificationFilterRef"];
+      /** @description Оголошення в поточному стані */
+      listing: components["schemas"]["NotificationListing"];
+      /**
+       * Price At Notification
+       * @description Ціна на момент сповіщення — з найсвіжішого зліпка не пізніше `created_at`. `null` — зліпків до цього моменту немає.
+       * @example 25000.00
+       */
+      price_at_notification?: string | null;
+      /**
+       * Currency At Notification
+       * @description Валюта на момент сповіщення
+       * @example UAH
+       */
+      currency_at_notification?: string | null;
+      /**
+       * Price Changed
+       * @description Ціна (або валюта) зараз відрізняється від ціни на момент сповіщення
+       * @example true
+       */
+      price_changed: boolean;
+      /**
+       * Description Changed
+       * @description Опис оголошення змінювався після сповіщення
+       * @example false
+       */
+      description_changed: boolean;
     };
     /**
      * OwnerType
@@ -2296,6 +2571,96 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_notifications: {
+    parameters: {
+      query?: {
+        /** @description Показати лише сповіщення цього фільтра. Чужий або неіснуючий id — **404**. */
+        filter_id?: number | null;
+        /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `unknown` — перевірити не вдалося. */
+        listing_status?: components["schemas"]["ListingStatus"] | null;
+        /** @description Лише ті оголошення, що змінилися після сповіщення: `price` — ціна або валюта, `description` — опис, `any` — будь-що з цього. */
+        changed?: components["schemas"]["ListingChange"] | null;
+        /** @description Чим закінчилася доставка: `pending`, `sent` або `failed`. */
+        delivery_status?: components["schemas"]["DeliveryStatus"] | null;
+        /** @description Скільки рядків повернути */
+        limit?: number;
+        /** @description Скільки рядків пропустити */
+        offset?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationPage"];
+        };
       };
       /** @description Токен відсутній, прострочений або відкликаний */
       401: {

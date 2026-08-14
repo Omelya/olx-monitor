@@ -12,5 +12,12 @@ from app.services.auth import AuthService
 from app.services.channels import ChannelService
 from app.services.dictionaries import DictionaryService
 from app.services.filters import FilterService
+from app.services.notifications import NotificationService
 
-__all__ = ["AuthService", "ChannelService", "DictionaryService", "FilterService"]
+__all__ = [
+    "AuthService",
+    "ChannelService",
+    "DictionaryService",
+    "FilterService",
+    "NotificationService",
+]

@@ -1,0 +1,322 @@
+"""Історія сповіщень: що надсилали і що з тим оголошенням стало потім.
+
+Правило ізоляції те саме, що у фільтрах і каналах: `user_id` входить у `WHERE`
+кожного запиту, а не перевіряється окремим `if` після вибірки. Фільтрація за
+чужим `filter_id` дає **404**, а не порожню сторінку: 404 однаковий і для
+чужого фільтра, і для неіснуючого, тож перебором id нічого не дізнатися.
+
+**Головне тут — один запит на сторінку, а не один на рядок.** «Ціна на момент
+сповіщення» лежить не в `notifications`, а в найсвіжішому зліпку оголошення не
+пізніше `notifications.created_at`. Наївна реалізація питає цей зліпок для
+кожного рядка окремо — двадцять рядків на сторінці перетворюються на двадцять
+один запит. Замість цього — `LEFT JOIN LATERAL (… ORDER BY captured_at DESC
+LIMIT 1)`: Postgres виконує його як пошук по індексу
+`ix_listing_snapshots_listing_id_captured_at` і бере рівно один рядок на
+оголошення. Так само дістається й перше фото
+(`uq_listing_photos_listing_position`).
+
+`LEFT JOIN`, а не `JOIN`: оголошення без жодного зліпка (або без фото) — це
+нормальний рядок історії, а не привід зникнути з видачі.
+
+Прапорці «ціна змінилася» / «опис змінено» рахує теж SQL — бо за ними ще й
+фільтрують, а фільтрувати вже завантажену сторінку означало б зламати
+пагінацію: користувач попросив би 20 рядків, а отримав три.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy import ColumnElement, Row, Select, and_, func, or_, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import LateralFromClause
+
+from app.models import (
+    DeliveryStatus,
+    Filter,
+    Listing,
+    ListingPhoto,
+    ListingSnapshot,
+    ListingStatus,
+    Notification,
+)
+from app.olx import render_photo_url
+from app.schemas.notification import (
+    CARD_PHOTO_SIZE,
+    DEFAULT_PAGE_SIZE,
+    DeliveryFailure,
+    ListingChange,
+    NotificationFilterRef,
+    NotificationListing,
+    NotificationPage,
+    NotificationRead,
+)
+from app.services.delivery import NO_CHANNEL_ERROR
+from app.services.filters import FilterService
+
+
+class NotificationService:
+    """Історія сповіщень у межах одного користувача."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._filters = FilterService(session)
+
+    async def history(
+        self,
+        user_id: int,
+        *,
+        filter_id: int | None = None,
+        listing_status: ListingStatus | None = None,
+        changed: ListingChange | None = None,
+        delivery_status: DeliveryStatus | None = None,
+        limit: int = DEFAULT_PAGE_SIZE,
+        offset: int = 0,
+    ) -> NotificationPage:
+        """Сторінка історії, найновіші згори.
+
+        Чужий (як і неіснуючий) `filter_id` — `FilterNotFoundError`: мовчазна
+        порожня сторінка на друкарську помилку в id виглядала б як «історія
+        порожня», і користувач шукав би проблему не там.
+        """
+        if filter_id is not None:
+            await self._filters.get_owned(user_id, filter_id)
+
+        snapshot = _snapshot_at_notification()
+        conditions = _conditions(
+            snapshot,
+            user_id=user_id,
+            filter_id=filter_id,
+            listing_status=listing_status,
+            changed=changed,
+            delivery_status=delivery_status,
+        )
+
+        total = await self._count(snapshot, conditions, with_snapshot=changed is not None)
+        rows = (
+            await self._session.execute(_page(snapshot, conditions, limit=limit, offset=offset))
+        ).all()
+
+        return NotificationPage(
+            items=[_to_read(row) for row in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+            has_more=offset + len(rows) < total,
+        )
+
+    async def _count(
+        self,
+        snapshot: LateralFromClause,
+        conditions: Sequence[ColumnElement[bool]],
+        *,
+        with_snapshot: bool,
+    ) -> int:
+        """Скільки всього рядків підходить під ті самі умови.
+
+        Зліпок підмішується лише коли умови на нього справді посилаються:
+        без фільтра за змінами лічильник обходиться самим індексом
+        `ix_notifications_user_id_created_at`.
+        """
+        statement = (
+            select(func.count())
+            .select_from(Notification)
+            .join(Listing, Listing.id == Notification.listing_id)
+        )
+        if with_snapshot:
+            statement = statement.outerjoin(snapshot, true())
+        return int(await self._session.scalar(statement.where(*conditions)) or 0)
+
+
+# ─────────────────────────────── запит ───────────────────────────────
+
+
+def _snapshot_at_notification() -> LateralFromClause:
+    """Зліпок оголошення на момент сповіщення — один рядок на сповіщення.
+
+    `captured_at <= created_at` з `ORDER BY captured_at DESC LIMIT 1`, тобто
+    «останнє, що ми знали про оголошення, коли писали користувачу». Рівність
+    тут не випадковість: зліпок і сповіщення створюються в одній транзакції, а
+    `now()` у Postgres — час її початку, тож мітки збігаються до мікросекунди.
+
+    `id` у вибірці потрібен не для показу, а щоб відрізнити «зліпка немає» від
+    «зліпок є, але ціна в ньому NULL»: після `LEFT JOIN` обидва випадки
+    виглядають однаково.
+    """
+    return (
+        select(
+            ListingSnapshot.id.label("id"),
+            ListingSnapshot.price.label("price"),
+            ListingSnapshot.currency.label("currency"),
+            ListingSnapshot.description.label("description"),
+        )
+        .where(
+            ListingSnapshot.listing_id == Notification.listing_id,
+            ListingSnapshot.captured_at <= Notification.created_at,
+        )
+        .order_by(ListingSnapshot.captured_at.desc())
+        .limit(1)
+        .lateral("snapshot_at_notification")
+    )
+
+
+def _first_photo() -> LateralFromClause:
+    """Перше фото оголошення — теж один рядок, теж по індексу позицій."""
+    return (
+        select(ListingPhoto.url.label("url"))
+        .where(ListingPhoto.listing_id == Notification.listing_id)
+        .order_by(ListingPhoto.position)
+        .limit(1)
+        .lateral("first_photo")
+    )
+
+
+def _price_changed(snapshot: LateralFromClause) -> ColumnElement[bool]:
+    """Ціна зараз розійшлася з ціною на момент сповіщення.
+
+    Валюта — частина ознаки: 500 USD замість 500 UAH це зміна ціни, а не
+    збіг чисел. `IS DISTINCT FROM`, а не `<>`, бо будь-яка зі сторін може бути
+    NULL (оголошення «ціну договірну» не має), і `NULL <> 5` дало б NULL, тобто
+    «зміни немає».
+    """
+    return and_(
+        snapshot.c.id.isnot(None),
+        or_(
+            Listing.price.is_distinct_from(snapshot.c.price),
+            Listing.currency.is_distinct_from(snapshot.c.currency),
+        ),
+    )
+
+
+def _description_changed(snapshot: LateralFromClause) -> ColumnElement[bool]:
+    """Опис правили після того, як ми надіслали сповіщення."""
+    return and_(
+        snapshot.c.id.isnot(None),
+        Listing.description.is_distinct_from(snapshot.c.description),
+    )
+
+
+def _conditions(
+    snapshot: LateralFromClause,
+    *,
+    user_id: int,
+    filter_id: int | None,
+    listing_status: ListingStatus | None,
+    changed: ListingChange | None,
+    delivery_status: DeliveryStatus | None,
+) -> list[ColumnElement[bool]]:
+    """Умови вибірки — одні й ті самі для сторінки й для лічильника."""
+    conditions: list[ColumnElement[bool]] = [Notification.user_id == user_id]
+    if filter_id is not None:
+        conditions.append(Notification.filter_id == filter_id)
+    if listing_status is not None:
+        conditions.append(Listing.status == listing_status)
+    if delivery_status is not None:
+        conditions.append(Notification.delivery_status == delivery_status)
+    match changed:
+        case ListingChange.ANY:
+            conditions.append(or_(_price_changed(snapshot), _description_changed(snapshot)))
+        case ListingChange.PRICE:
+            conditions.append(_price_changed(snapshot))
+        case ListingChange.DESCRIPTION:
+            conditions.append(_description_changed(snapshot))
+        case None:
+            pass
+    return conditions
+
+
+def _page(
+    snapshot: LateralFromClause,
+    conditions: Sequence[ColumnElement[bool]],
+    *,
+    limit: int,
+    offset: int,
+) -> Select[Any]:
+    """Сама сторінка: сповіщення + оголошення + фільтр + зліпок + фото.
+
+    Порядок — за спаданням `created_at`, тобто рівно той, під який заведений
+    `ix_notifications_user_id_created_at`. `id` другим ключем, бо сповіщення
+    одного проходу мають однаковий `created_at` (`now()` — час транзакції), і
+    без нього сторінки могли б перетасуватися між запитами.
+    """
+    photo = _first_photo()
+    return (
+        select(
+            Notification.id,
+            Notification.created_at,
+            Notification.delivery_status,
+            Notification.sent_at,
+            Notification.error,
+            Filter.id.label("filter_id"),
+            Filter.name.label("filter_name"),
+            Listing.id.label("listing_id"),
+            Listing.olx_id,
+            Listing.title,
+            Listing.url,
+            Listing.status.label("listing_status"),
+            Listing.removed_at,
+            Listing.price,
+            Listing.currency,
+            snapshot.c.price.label("price_then"),
+            snapshot.c.currency.label("currency_then"),
+            photo.c.url.label("photo_template"),
+            _price_changed(snapshot).label("price_changed"),
+            _description_changed(snapshot).label("description_changed"),
+        )
+        .join(Listing, Listing.id == Notification.listing_id)
+        .join(Filter, Filter.id == Notification.filter_id)
+        .outerjoin(snapshot, true())
+        .outerjoin(photo, true())
+        .where(*conditions)
+        .order_by(Notification.created_at.desc(), Notification.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+
+
+# ─────────────────────────────── відповідь ───────────────────────────────
+
+
+def _to_read(row: Row[Any]) -> NotificationRead:
+    return NotificationRead(
+        id=row.id,
+        created_at=row.created_at,
+        delivery_status=row.delivery_status,
+        sent_at=row.sent_at,
+        error=row.error,
+        failure=_failure(row.delivery_status, row.error),
+        filter=NotificationFilterRef(id=row.filter_id, name=row.filter_name),
+        listing=NotificationListing(
+            id=row.listing_id,
+            olx_id=row.olx_id,
+            title=row.title,
+            url=row.url,
+            photo_url=(
+                render_photo_url(row.photo_template, CARD_PHOTO_SIZE, CARD_PHOTO_SIZE)
+                if row.photo_template
+                else None
+            ),
+            status=row.listing_status,
+            removed_at=row.removed_at,
+            price=row.price,
+            currency=row.currency,
+        ),
+        price_at_notification=row.price_then,
+        currency_at_notification=row.currency_then,
+        price_changed=row.price_changed,
+        description_changed=row.description_changed,
+    )
+
+
+def _failure(status: DeliveryStatus, error: str | None) -> DeliveryFailure | None:
+    """Текст помилки → машиночитна причина.
+
+    «Немає активного каналу» відрізняється від решти навмисно: це найчастіший
+    `failed` у сервісі — так виглядає історія кожного, хто ще не підключив
+    Telegram, — і показувати його як збій доставки означало б лякати
+    користувача власною ж ненастроєною прив'язкою.
+    """
+    if status is not DeliveryStatus.FAILED:
+        return None
+    return DeliveryFailure.NO_CHANNEL if error == NO_CHANNEL_ERROR else DeliveryFailure.SEND_FAILED

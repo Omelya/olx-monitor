@@ -5,6 +5,7 @@ export const REGISTER_ROUTE = "/register";
 export const FILTERS_ROUTE = "/filters";
 export const NEW_FILTER_ROUTE = "/filters/new";
 export const CHANNELS_ROUTE = "/channels";
+export const HISTORY_ROUTE = "/history";
 
 /** Куди йде авторизований користувач за замовчуванням. */
 export const DEFAULT_AUTHED_ROUTE = FILTERS_ROUTE;

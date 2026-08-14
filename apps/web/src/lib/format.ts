@@ -89,3 +89,52 @@ const priceFormatter = new Intl.NumberFormat("uk-UA", { maximumFractionDigits: 2
 export function formatPrice(value: number): string {
   return priceFormatter.format(value);
 }
+
+const CURRENCY_SIGNS: Record<string, string> = { UAH: "грн", USD: "$", EUR: "€" };
+
+/**
+ * «25 000 грн» із того, як гроші приходять з API.
+ *
+ * Ціна там — **рядок**, а не число: у базі це `numeric`, і Pydantic серіалізує
+ * його точно, без округлення через double. Для показу число все одно потрібне,
+ * тож розбір живе тут, а не розповзається по компонентах.
+ *
+ * `null` замість «0» чи «—», коли ціни немає: як саме позначити «ціну не
+ * вказано», вирішує той, хто показує.
+ */
+export function formatMoney(
+  value: string | number | null | undefined,
+  currency?: string | null,
+): string | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const amount = Number(value);
+  if (Number.isNaN(amount)) {
+    return null;
+  }
+  const sign = currency ? (CURRENCY_SIGNS[currency] ?? currency) : null;
+  // Нерозривний пробіл — щоб «25 000 грн» не переносилося посеред числа.
+  return sign ? `${priceFormatter.format(amount)} ${sign}` : priceFormatter.format(amount);
+}
+
+/** Куди поїхала ціна: `null` — порівняти неможливо (немає однієї з них або різні валюти). */
+export function priceDirection(
+  before: string | number | null | undefined,
+  after: string | number | null | undefined,
+  currencyBefore?: string | null,
+  currencyAfter?: string | null,
+): "up" | "down" | null {
+  if (before === null || before === undefined || after === null || after === undefined) {
+    return null;
+  }
+  if (currencyBefore !== currencyAfter) {
+    return null;
+  }
+  const from = Number(before);
+  const to = Number(after);
+  if (Number.isNaN(from) || Number.isNaN(to) || from === to) {
+    return null;
+  }
+  return to > from ? "up" : "down";
+}

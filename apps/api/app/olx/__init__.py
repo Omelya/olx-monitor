@@ -60,6 +60,7 @@ from app.olx.models import (
     OfferPrice,
     SearchPage,
     parse_price,
+    render_photo_url,
 )
 from app.olx.params import build_search_params
 from app.olx.text import strip_html
@@ -104,5 +105,6 @@ __all__ = [
     "parse_districts",
     "parse_price",
     "parse_regions",
+    "render_photo_url",
     "strip_html",
 ]
