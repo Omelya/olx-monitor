@@ -31,9 +31,11 @@ NOTHING ... RETURNING` робить прохід ідемпотентним: с�
 збіг теж засіє мовчки. Це свідомий вибір на користь безпечнішої відмови —
 пропустити одне сповіщення краще, ніж надіслати п'ятдесят.
 
-**4. Повторна відправка неможлива структурно.** `UNIQUE (filter_id, listing_id)`
-на `notifications`: конфлікт на цьому індексі означає «вже сповіщали», а не
-помилку.
+**4. Повторна відправка неможлива структурно.** `UNIQUE (filter_id, listing_id,
+type, event_key)` на `notifications`: конфлікт на цьому індексі означає «вже
+сповіщали», а не помилку. Для події «знайдено нове оголошення» `event_key`
+порожній, тож ключ згортається рівно до пари «фільтр + оголошення» — рубіж той
+самий, що й був до розділення подій і доставок.
 
 **5. Дублікат не сповіщає вдруге.** Те саме оголошення висить на OLX по кілька
 разів — перевиставлене, перепощене в іншу категорію, виставлене перекупником.
@@ -58,7 +60,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from pydantic import ValidationError
 from sqlalchemy import ColumnClause, func, literal_column, or_, select
@@ -68,7 +70,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.dedup import DuplicateDetector
-from app.models import Filter, FilterMatch, Listing, Notification, User
+from app.models import Filter, FilterMatch, Listing, Notification, NotificationType, User
 from app.olx import MAX_LIMIT, Offer, OlxBlockedError, OlxError, SearchPage, ShouldContinue
 from app.schemas.filter import FilterParams, SortBy
 from app.services.listings import ListingStore, StoredListing
@@ -78,6 +80,13 @@ logger = logging.getLogger(__name__)
 #: `interval '1 second'` як літерал: множимо його на колонку з інтервалом
 #: фільтра. Через bind-параметр Postgres не зміг би вивести тип.
 _ONE_SECOND: ColumnClause[Any] = literal_column("interval '1 second'")
+
+#: Ключ ідемпотентності події «знайдено нове оголошення». Порожній навмисно:
+#: про одне оголошення такий факт може статися рівно раз, тож ключ події
+#: згортається до пари «фільтр + оголошення» — того самого четвертого рубежу
+#: новизни. Типам, де подія повторювана (зниження ціни), знадобиться ключ, який
+#: розрізняє випадки.
+NEW_LISTING_EVENT_KEY: Final = ""
 
 
 class PollStatus(StrEnum):
@@ -426,13 +435,19 @@ class FilterPoller:
         return set(await self._session.scalars(statement))
 
     async def _notify(self, instance: Filter, items: Sequence[StoredListing]) -> int:
-        """Поставити сповіщення в чергу (`pending`) — по одному на оголошення.
+        """Поставити подію в чергу (`pending`) — по одній на оголошення.
 
-        Доставка — наступна задача; тут ми лише створюємо рядки. `channel_id`
-        свідомо `NULL`: канал вибирає той, хто відправляє, і на момент
-        постановки в чергу він ще може змінитися.
+        Створюється саме **подія** («фільтр знайшов оголошення»), а не факт
+        доставки: куди її розвести, вирішує той, хто відправляє
+        (`app/services/delivery.py`), і на момент постановки в чергу набір
+        каналів користувача ще може змінитися.
 
         `ON CONFLICT DO NOTHING` — штатний захист від повторної відправки.
+        Ключ конфлікту включає тип події та її `event_key`, але для
+        `new_listing` ключ порожній, тож умова згортається рівно до
+        «`(filter_id, listing_id)` вже є» — четвертий рубіж новизни
+        недоторканий.
+
         `IntegrityError` навколо — другий рубіж: якщо унікальність спрацює
         інакше (наприклад, лок на фільтр устиг протухнути й два проходи
         зійшлися), це «вже сповіщали», а не збій. Вставка йде в savepoint, тож
@@ -448,12 +463,19 @@ class FilterPoller:
                         "user_id": instance.user_id,
                         "filter_id": instance.id,
                         "listing_id": item.listing_id,
+                        "type": NotificationType.NEW_LISTING,
+                        "event_key": NEW_LISTING_EVENT_KEY,
                     }
                     for item in items
                 ]
             )
             .on_conflict_do_nothing(
-                index_elements=[Notification.filter_id, Notification.listing_id]
+                index_elements=[
+                    Notification.filter_id,
+                    Notification.listing_id,
+                    Notification.type,
+                    Notification.event_key,
+                ]
             )
             .returning(Notification.listing_id)
         )

@@ -6,9 +6,10 @@
   в колонку сміття на кшталт `"Sent"` або `"telegramm"`;
 * enum займає 4 байти й порівнюється як int, а не як рядок;
 * набори тут майже статичні, а те, що очікувано розширюватиметься
-  (`notification_channel_type`), уже заведене з усіма значеннями наперед —
-  MVP реалізує лише `telegram`, але `email` і `webpush` уже існують у типі,
-  тож нових DDL при їх увімкненні не буде.
+  (`notification_channel_type`, `notification_type`), уже заведене з усіма
+  значеннями наперед — MVP шле лише в `telegram` і лише про `new_listing`, але
+  `email`, `webpush` і `price_drop` уже існують у типах, тож нових DDL при їх
+  увімкненні не буде.
 
 Мінус нативних enum — `ALTER TYPE ... DROP VALUE` не існує (видалити значення
 можна лише перестворенням типу). Для наших наборів це прийнятно: значення
@@ -46,17 +47,53 @@ class ListingStatus(StrEnum):
 
 
 class DeliveryStatus(StrEnum):
-    """Стан доставки одного сповіщення."""
+    """Стан доставки.
+
+    Значення одне й те саме для рядка доставки (`notification_deliveries`) і
+    для підсумку події (`notifications.delivery_status`) — саме тому тип у БД
+    один. Правило згортання кількох доставок в один підсумок — у
+    `app/services/delivery.py`.
+    """
 
     PENDING = "pending"
     SENT = "sent"
     FAILED = "failed"
 
 
+class NotificationType(StrEnum):
+    """Що саме сталося — тип події, про яку сповіщаємо.
+
+    `price_drop` заведений наперед, як `email`/`webpush` у `ChannelType`: логіка
+    під нього ще не написана, але тип у БД уже є, тож її поява не потягне DDL.
+    Ключ ідемпотентності в кожного типу свій (`notifications.event_key`).
+    """
+
+    #: Фільтр знайшов оголошення, якого раніше не бачив.
+    NEW_LISTING = "new_listing"
+    #: Ціна відомого оголошення знизилася.
+    PRICE_DROP = "price_drop"
+
+
+class DeliveryFailure(StrEnum):
+    """Чому доставка не вдалася — машиночитно, щоб UI не парсив текст помилки.
+
+    Розрізняти ці два випадки важливо: `no_channel` — це не збій сервісу, а
+    «ви ще не підключили жодного каналу», і показувати його червоним означає
+    лякати користувача власною ж недоробленою настройкою.
+    """
+
+    #: Надсилати нікуди: жодного активного каналу доставки немає.
+    NO_CHANNEL = "no_channel"
+    #: Канал був, але відправка не вдалася — деталі в `error`.
+    SEND_FAILED = "send_failed"
+
+
 #: Імена типів у БД. Винесені в константи, бо потрібні ще й у міграції.
 CHANNEL_TYPE_ENUM = "notification_channel_type"
 LISTING_STATUS_ENUM = "listing_status"
 DELIVERY_STATUS_ENUM = "notification_delivery_status"
+NOTIFICATION_TYPE_ENUM = "notification_type"
+DELIVERY_FAILURE_ENUM = "notification_delivery_failure"
 
 
 def pg_enum(python_enum: type[StrEnum], name: str) -> SAEnum:

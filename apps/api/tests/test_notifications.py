@@ -33,6 +33,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    ChannelType,
+    DeliveryFailure,
     DeliveryStatus,
     Filter,
     Listing,
@@ -40,6 +42,9 @@ from app.models import (
     ListingSnapshot,
     ListingStatus,
     Notification,
+    NotificationChannel,
+    NotificationDelivery,
+    NotificationType,
     User,
 )
 from app.services.delivery import NO_CHANNEL_ERROR
@@ -120,6 +125,37 @@ async def make_notification(
     session.add(notification)
     await session.commit()
     return notification
+
+
+async def make_delivery(
+    session: AsyncSession,
+    notification: Notification,
+    *,
+    channel: NotificationChannel | None = None,
+    status: DeliveryStatus = DeliveryStatus.SENT,
+    **overrides: Any,
+) -> NotificationDelivery:
+    """Рядок доставки події в один канал."""
+    values: dict[str, Any] = {
+        "notification_id": notification.id,
+        "channel_id": None if channel is None else channel.id,
+        "channel_type": None if channel is None else channel.type,
+        "status": status,
+    }
+    values.update(overrides)
+    delivery = NotificationDelivery(**values)
+    session.add(delivery)
+    await session.commit()
+    return delivery
+
+
+async def make_channel(
+    session: AsyncSession, user: User, *, channel_type: ChannelType = ChannelType.TELEGRAM
+) -> NotificationChannel:
+    channel = NotificationChannel(user_id=user.id, type=channel_type, config={"chat_id": 42})
+    session.add(channel)
+    await session.commit()
+    return channel
 
 
 async def get_user(session: AsyncSession, email: str) -> User:
@@ -218,7 +254,7 @@ async def test_row_carries_listing_filter_and_delivery(
     db_session.add(ListingPhoto(listing_id=listing.id, url=PHOTO_TEMPLATE + "second", position=1))
     await db_session.commit()
     await make_snapshot(db_session, listing, captured_at=NOW)
-    await make_notification(
+    notification = await make_notification(
         db_session,
         owner.user,
         instance,
@@ -226,13 +262,28 @@ async def test_row_carries_listing_filter_and_delivery(
         delivery_status=DeliveryStatus.SENT,
         sent_at=NOW + timedelta(seconds=4),
     )
+    channel = await make_channel(db_session, owner.user)
+    await make_delivery(
+        db_session, notification, channel=channel, sent_at=NOW + timedelta(seconds=4)
+    )
 
     [item] = (await history(client, owner))["items"]
 
     assert item["filter"]["name"] == "iPhone 15 у Києві"
+    assert item["type"] == "new_listing"
     assert item["delivery_status"] == "sent"
     assert item["sent_at"] is not None
     assert item["failure"] is None
+    assert item["deliveries"] == [
+        {
+            "channel_id": channel.id,
+            "channel_type": "telegram",
+            "status": "sent",
+            "sent_at": item["sent_at"],
+            "error": None,
+            "failure": None,
+        }
+    ]
     assert item["listing"]["olx_id"] == 222
     assert item["listing"]["title"] == "iPhone 15 Pro 256GB"
     assert item["listing"]["status"] == "active"
@@ -263,6 +314,82 @@ async def test_newest_first(client: AsyncClient, db_session: AsyncSession, owner
     page = await history(client, owner)
 
     assert [item["listing"]["olx_id"] for item in page["items"]] == [302, 301, 300]
+
+
+# ───────────────────────── подія і її доставки ─────────────────────────
+
+
+async def test_row_shows_every_channel_separately(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Дві доставки однієї події — два рядки подробиць, а не один «останній»."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 230)
+    telegram = await make_channel(db_session, owner.user, channel_type=ChannelType.TELEGRAM)
+    email = await make_channel(db_session, owner.user, channel_type=ChannelType.EMAIL)
+    notification = await make_notification(
+        db_session, owner.user, instance, listing, delivery_status=DeliveryStatus.SENT, sent_at=NOW
+    )
+    await make_delivery(db_session, notification, channel=telegram, sent_at=NOW)
+    await make_delivery(
+        db_session,
+        notification,
+        channel=email,
+        status=DeliveryStatus.FAILED,
+        error="SMTP 550",
+        failure=DeliveryFailure.SEND_FAILED,
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    # Підсумок — «доїхало хоч кудись», подробиці — по каналах.
+    assert item["delivery_status"] == "sent"
+    assert [(row["channel_type"], row["status"]) for row in item["deliveries"]] == [
+        ("telegram", "sent"),
+        ("email", "failed"),
+    ]
+    assert item["deliveries"][1]["error"] == "SMTP 550"
+
+
+async def test_two_events_about_one_listing_are_two_rows(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Різні типи подій про одне оголошення — два незалежні рядки історії.
+
+    Стара схема цього не вміла: `UNIQUE (filter_id, listing_id)` фізично не
+    давала вставити другий рядок.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 231)
+    await make_notification(db_session, owner.user, instance, listing, created_at=NOW)
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        created_at=NOW + timedelta(hours=1),
+        type=NotificationType.PRICE_DROP,
+        event_key="20000.00 UAH",
+    )
+
+    page = await history(client, owner)
+
+    assert page["total"] == 2
+    assert [item["type"] for item in page["items"]] == ["price_drop", "new_listing"]
+
+
+async def test_event_without_deliveries_has_an_empty_list(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Подію ще не встигли розвести по каналах — це порожній список, не `null`."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 232)
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["delivery_status"] == "pending"
+    assert item["deliveries"] == []
 
 
 # ───────────────────────── ціна на момент сповіщення ─────────────────────────
@@ -407,10 +534,12 @@ async def mixed(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> 
     phones = await make_filter(db_session, owner.user, name="телефони")
     bikes = await make_filter(db_session, owner.user, name="велосипеди")
 
+    channel = await make_channel(db_session, owner.user)
+
     # 1. Звичайний доставлений рядок, нічого не змінилося.
     plain = await make_listing(db_session, 600)
     await make_snapshot(db_session, plain, captured_at=NOW - timedelta(hours=1))
-    await make_notification(
+    delivered = await make_notification(
         db_session,
         owner.user,
         phones,
@@ -419,6 +548,7 @@ async def mixed(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> 
         delivery_status=DeliveryStatus.SENT,
         sent_at=NOW,
     )
+    await make_delivery(db_session, delivered, channel=channel, sent_at=NOW)
 
     # 2. Ціна впала.
     cheaper = await make_listing(db_session, 601, price=Decimal("20000.00"))
@@ -440,7 +570,7 @@ async def mixed(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> 
     await make_snapshot(
         db_session, gone, captured_at=NOW - timedelta(hours=1), description="Продам терміново"
     )
-    await make_notification(
+    no_channel = await make_notification(
         db_session,
         owner.user,
         phones,
@@ -449,11 +579,18 @@ async def mixed(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> 
         delivery_status=DeliveryStatus.FAILED,
         error=NO_CHANNEL_ERROR,
     )
+    await make_delivery(
+        db_session,
+        no_channel,
+        status=DeliveryStatus.FAILED,
+        error=NO_CHANNEL_ERROR,
+        failure=DeliveryFailure.NO_CHANNEL,
+    )
 
     # 4. Інший фільтр — щоб `filter_id` було що відсікати.
     other = await make_listing(db_session, 603)
     await make_snapshot(db_session, other, captured_at=NOW - timedelta(hours=1))
-    await make_notification(
+    send_failed = await make_notification(
         db_session,
         owner.user,
         bikes,
@@ -462,8 +599,16 @@ async def mixed(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> 
         delivery_status=DeliveryStatus.FAILED,
         error="Telegram відповів 400",
     )
+    await make_delivery(
+        db_session,
+        send_failed,
+        channel=channel,
+        status=DeliveryStatus.FAILED,
+        error="Telegram відповів 400",
+        failure=DeliveryFailure.SEND_FAILED,
+    )
 
-    return {"phones": phones.id, "bikes": bikes.id}
+    return {"phones": phones.id, "bikes": bikes.id, "channel": channel.id}
 
 
 def olx_ids(page: dict[str, Any]) -> list[int]:

@@ -624,14 +624,19 @@ export interface components {
      * @description Чому доставка не вдалася — машиночитно, щоб UI не парсив текст помилки.
      *
      *     Розрізняти ці два випадки важливо: `no_channel` — це не збій сервісу, а
-     *     «ви ще не підключили Telegram», і показувати його червоним означає лякати
-     *     користувача власною ж недоробленою настройкою.
+     *     «ви ще не підключили жодного каналу», і показувати його червоним означає
+     *     лякати користувача власною ж недоробленою настройкою.
      * @enum {string}
      */
     DeliveryFailure: "no_channel" | "send_failed";
     /**
      * DeliveryStatus
-     * @description Стан доставки одного сповіщення.
+     * @description Стан доставки.
+     *
+     *     Значення одне й те саме для рядка доставки (`notification_deliveries`) і
+     *     для підсумку події (`notifications.delivery_status`) — саме тому тип у БД
+     *     один. Правило згортання кількох доставок в один підсумок — у
+     *     `app/services/delivery.py`.
      * @enum {string}
      */
     DeliveryStatus: "pending" | "sent" | "failed";
@@ -1121,6 +1126,53 @@ export interface components {
       created_at: string;
     };
     /**
+     * NotificationDeliveryRead
+     * @description Що сталося з подією в одному конкретному каналі.
+     *
+     *     `channel_id` — `null`, якщо канал уже від'єднали (або доставляти не було
+     *     куди взагалі). Саме тому поруч є `channel_type`: «поїхало в Telegram» —
+     *     історичний факт, і він має пережити від'єднання каналу.
+     * @example {
+     *       "channel_id": 3,
+     *       "channel_type": "telegram",
+     *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "status": "sent"
+     *     }
+     */
+    NotificationDeliveryRead: {
+      /**
+       * Channel Id
+       * @description Канал, у який доставляли. `null` — канал від'єднано або його не було.
+       * @example 3
+       */
+      channel_id?: number | null;
+      /**
+       * @description Чим доставляли. `null` — доставляти не було куди.
+       * @example telegram
+       */
+      channel_type?: components["schemas"]["ChannelType"] | null;
+      /**
+       * @description `pending` — у черзі, `sent` — доставлено, `failed` — не вдалося
+       * @example sent
+       */
+      status: components["schemas"]["DeliveryStatus"];
+      /**
+       * Sent At
+       * @description Коли доставили в цей канал (UTC)
+       */
+      sent_at?: string | null;
+      /**
+       * Error
+       * @description Текст помилки доставки в цей канал
+       */
+      error?: string | null;
+      /**
+       * @description Причина невдачі, машиночитно
+       * @example no_channel
+       */
+      failure?: components["schemas"]["DeliveryFailure"] | null;
+    };
+    /**
      * NotificationFilterRef
      * @description Фільтр, який знайшов оголошення, — рівно стільки, скільки треба списку.
      * @example {
@@ -1248,10 +1300,22 @@ export interface components {
     };
     /**
      * NotificationRead
-     * @description Один рядок історії: що надіслали, чим це закінчилося і що змінилося.
+     * @description Один рядок історії: що сталося, чим це закінчилося і що змінилося.
+     *
+     *     ⚠️ Доставок у однієї події стільки, скільки в користувача активних каналів.
+     *     Тому `delivery_status` тут — **підсумок**, а подробиці по кожному каналу —
+     *     у `deliveries`.
      * @example {
      *       "created_at": "2026-08-13T18:30:00Z",
      *       "currency_at_notification": "UAH",
+     *       "deliveries": [
+     *         {
+     *           "channel_id": 3,
+     *           "channel_type": "telegram",
+     *           "sent_at": "2026-08-13T18:30:04Z",
+     *           "status": "sent"
+     *         }
+     *       ],
      *       "delivery_status": "sent",
      *       "description_changed": false,
      *       "filter": {
@@ -1270,7 +1334,8 @@ export interface components {
      *       },
      *       "price_at_notification": "25000.00",
      *       "price_changed": true,
-     *       "sent_at": "2026-08-13T18:30:04Z"
+     *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "type": "new_listing"
      *     }
      */
     NotificationRead: {
@@ -1287,26 +1352,36 @@ export interface components {
        */
       created_at: string;
       /**
-       * @description `pending` — у черзі, `sent` — доставлено, `failed` — не вдалося
+       * @description Що сталося: `new_listing` — знайдено нове оголошення
+       * @example new_listing
+       */
+      type: components["schemas"]["NotificationType"];
+      /**
+       * @description **Підсумок** по всіх каналах: `pending` — хоч одна доставка ще в черзі, `sent` — хоч одна доїхала, `failed` — не доїхала жодна.
        * @example sent
        */
       delivery_status: components["schemas"]["DeliveryStatus"];
       /**
        * Sent At
-       * @description Коли доставили (UTC). `null` — ще не доставлено.
+       * @description Коли доставили вперше (UTC). `null` — ще нікуди не доставлено.
        */
       sent_at?: string | null;
       /**
        * Error
-       * @description Текст останньої помилки доставки
-       * @example Немає активного каналу доставки: Telegram не підключений
+       * @description Текст останньої помилки доставки; по каналах — у `deliveries`
+       * @example Немає активного каналу доставки: жоден канал не підключений
        */
       error?: string | null;
       /**
-       * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть Telegram», а не як помилку.
+       * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть канал», а не як помилку.
        * @example no_channel
        */
       failure?: components["schemas"]["DeliveryFailure"] | null;
+      /**
+       * Deliveries
+       * @description Подробиці по кожному каналу — рядок на пару «подія × канал». Порожній список — подію ще не встигли розвести по каналах.
+       */
+      deliveries?: components["schemas"]["NotificationDeliveryRead"][];
       /** @description Фільтр, який знайшов оголошення */
       filter: components["schemas"]["NotificationFilterRef"];
       /** @description Оголошення в поточному стані */
@@ -1336,6 +1411,16 @@ export interface components {
        */
       description_changed: boolean;
     };
+    /**
+     * NotificationType
+     * @description Що саме сталося — тип події, про яку сповіщаємо.
+     *
+     *     `price_drop` заведений наперед, як `email`/`webpush` у `ChannelType`: логіка
+     *     під нього ще не написана, але тип у БД уже є, тож її поява не потягне DDL.
+     *     Ключ ідемпотентності в кожного типу свій (`notifications.event_key`).
+     * @enum {string}
+     */
+    NotificationType: "new_listing" | "price_drop";
     /**
      * OwnerType
      * @description `owner_type` — хто подав оголошення.

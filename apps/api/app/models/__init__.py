@@ -7,7 +7,13 @@
 """
 
 from app.models.base import Base
-from app.models.enums import ChannelType, DeliveryStatus, ListingStatus
+from app.models.enums import (
+    ChannelType,
+    DeliveryFailure,
+    DeliveryStatus,
+    ListingStatus,
+    NotificationType,
+)
 from app.models.filter import Filter
 from app.models.filter_match import FilterMatch
 from app.models.listing import Listing
@@ -15,12 +21,14 @@ from app.models.listing_photo import ListingPhoto
 from app.models.listing_snapshot import ListingSnapshot
 from app.models.notification import Notification
 from app.models.notification_channel import NotificationChannel
+from app.models.notification_delivery import NotificationDelivery
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
 
 __all__ = [
     "Base",
     "ChannelType",
+    "DeliveryFailure",
     "DeliveryStatus",
     "Filter",
     "FilterMatch",
@@ -30,6 +38,8 @@ __all__ = [
     "ListingStatus",
     "Notification",
     "NotificationChannel",
+    "NotificationDelivery",
+    "NotificationType",
     "TelegramAccount",
     "User",
 ]

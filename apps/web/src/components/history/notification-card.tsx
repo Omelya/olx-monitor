@@ -1,9 +1,11 @@
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  BellIcon,
   CheckIcon,
   ClockIcon,
   ImageOffIcon,
+  MailIcon,
   PencilLineIcon,
   SendIcon,
   TriangleAlertIcon,
@@ -12,7 +14,11 @@ import Link from "next/link";
 
 import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
-import type { NotificationRead } from "@/lib/api/types";
+import type {
+  ChannelType,
+  DeliveryStatus as DeliveryStatusValue,
+  NotificationRead,
+} from "@/lib/api/types";
 import { formatMoney, priceDirection } from "@/lib/format";
 import { CHANNELS_ROUTE } from "@/lib/routes";
 
@@ -136,12 +142,23 @@ function StatusBadge({ item }: { item: NotificationRead }) {
 /**
  * Підвал картки: коли знайшли, який фільтр і чим закінчилася доставка.
  *
- * ⚠️ `failed` через непідключений Telegram — це не збій сервісу, а найчастіший
- * стан у того, хто ще не дійшов до `/channels`. Тому він показується підказкою
- * з посиланням, а не червоною помилкою: лякати користувача власною
- * ненастроєною прив'язкою немає за що.
+ * ⚠️ Доставок у однієї події стільки, скільки в користувача каналів, і статуси
+ * в них розходяться: Telegram міг дійти, а пошта — ні. Тому рядок зверху — це
+ * **підсумок** («доїхало хоч кудись?»), а подробиці по каналах показуються
+ * окремо й лише тоді, коли їх більше за одну або коли щось пішло не так:
+ * людині з одним підключеним Telegram зайвий рядок «telegram: надіслано»
+ * нічого не додає.
+ *
+ * ⚠️ `failed` через жоден непідключений канал — це не збій сервісу, а
+ * найчастіший стан у того, хто ще не дійшов до `/channels`. Тому він
+ * показується підказкою з посиланням, а не червоною помилкою: лякати
+ * користувача власною ненастроєною прив'язкою немає за що.
  */
 function Delivery({ item }: { item: NotificationRead }) {
+  const deliveries = item.deliveries ?? [];
+  const detailed = deliveries.filter((delivery) => delivery.channel_type !== null);
+  const showDetails = detailed.length > 1 || detailed.some((row) => row.status !== "sent");
+
   return (
     <div className="mt-3 space-y-2">
       <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -153,9 +170,27 @@ function Delivery({ item }: { item: NotificationRead }) {
         <DeliveryStatus item={item} />
       </div>
 
+      {showDetails ? (
+        <ul className="text-muted-foreground space-y-1 text-xs">
+          {detailed.map((delivery, index) => (
+            <li
+              key={delivery.channel_id ?? `${delivery.channel_type}-${index}`}
+              className="flex flex-wrap items-center gap-x-2"
+            >
+              <ChannelIcon type={delivery.channel_type} />
+              <span className="font-medium">{CHANNEL_LABELS[delivery.channel_type ?? ""]}</span>
+              <span>— {DELIVERY_LABELS[delivery.status]}</span>
+              {delivery.status === "failed" && delivery.error ? (
+                <span className="min-w-0 truncate">({delivery.error})</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       {item.failure === "no_channel" ? (
         <p className="bg-muted/60 text-muted-foreground rounded-lg px-3 py-2 text-xs leading-relaxed">
-          Оголошення знайшлося, але надіслати його нікуди — Telegram ще не підключений.{" "}
+          Оголошення знайшлося, але надіслати його нікуди — жоден канал ще не підключений.{" "}
           <Link href={CHANNELS_ROUTE} className="text-foreground font-medium underline">
             Підключити канал
           </Link>
@@ -169,6 +204,31 @@ function Delivery({ item }: { item: NotificationRead }) {
       ) : null}
     </div>
   );
+}
+
+/** Назви каналів людською мовою. Ключ `""` — канал уже від'єднали. */
+const CHANNEL_LABELS: Record<string, string> = {
+  telegram: "Telegram",
+  email: "Пошта",
+  webpush: "Сповіщення в браузері",
+  "": "Канал",
+};
+
+const DELIVERY_LABELS: Record<DeliveryStatusValue, string> = {
+  pending: "у черзі",
+  sent: "надіслано",
+  failed: "не надіслано",
+};
+
+function ChannelIcon({ type }: { type: ChannelType | null | undefined }) {
+  const className = "size-3.5 shrink-0";
+  if (type === "email") {
+    return <MailIcon aria-hidden className={className} />;
+  }
+  if (type === "webpush") {
+    return <BellIcon aria-hidden className={className} />;
+  }
+  return <SendIcon aria-hidden className={className} />;
 }
 
 function DeliveryStatus({ item }: { item: NotificationRead }) {
