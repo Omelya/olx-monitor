@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -178,6 +179,17 @@ class Settings(BaseSettings):
     dedup_common_photo_min_listings: int = 3
     #: Стеля кандидатів на кожну з трьох вибірок пошуку.
     dedup_max_candidates: int = 20
+
+    # ── Сповіщення про зниження ціни ─────────────────────────────────
+    #: Наскільки має подешевшати оголошення, щоб про це варто було написати.
+    #: Пороги два, і спрацьовує **будь-який** — див. `app/services/price_drop.py`.
+    #: 5% ловить дешеві товари, де гривні мало важать (200 → 190 помітно),…
+    price_drop_min_percent: Decimal = Decimal("5")
+    #: …а 500 ₴ — дорогі, де мало важать відсотки: справжнє зниження з хвилі 3
+    #: (33 500 → 32 000) — це лише 4.5%, але півтори тисячі гривень. Поріг
+    #: рахується у валюті оголошення: курсів у сервісі немає, тож для $ і € він
+    #: виходить суворішим — тобто помилка в бік мовчання.
+    price_drop_min_amount: Decimal = Decimal("500")
 
     # ── Telegram ─────────────────────────────────────────────────────
     #: Токен бота від @BotFather. Порожній — штатний стан: бот тоді не

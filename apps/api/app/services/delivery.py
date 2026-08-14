@@ -1,9 +1,12 @@
 """Розведення подій по каналах: `pending` → `sent` або `failed`.
 
 Опитування фільтрів створює **події** в `notifications` (`app/services/
-polling.py`) і на цьому зупиняється. Тут кожна подія перетворюється на рядки
+polling.py`), трекінг додає до них «ціна впала» (`app/services/price_drop.py`),
+і на цьому обидва зупиняються. Тут кожна подія перетворюється на рядки
 доставки — по одному на кожен активний канал користувача — і кожен з них
-або їде, або фіксує причину, чому не поїхав.
+або їде, або фіксує причину, чому не поїхав. Тип події цикл доставки не
+розбирає: він однаково розводить будь-яку, а що саме написати — знає модуль
+каналу.
 
 Рішення, які варто пояснити.
 
@@ -75,9 +78,11 @@ from app.models import (
     Notification,
     NotificationChannel,
     NotificationDelivery,
+    NotificationType,
     User,
 )
 from app.services.channels import ChannelService
+from app.services.price_drop import PriceDrop
 
 logger = logging.getLogger(__name__)
 
@@ -474,7 +479,28 @@ def _payload(notification: Notification) -> NotificationPayload:
         listing=notification.listing,
         filter_name=notification.filter.name,
         photo_url=_first_photo(notification.listing),
+        price_drop=_price_drop(notification),
     )
+
+
+def _price_drop(notification: Notification) -> PriceDrop | None:
+    """Падіння ціни з ключа події — і жодного зайвого запиту в базу.
+
+    Подія «ціна впала» несе обидві ціни в `event_key` саме для цього: канал
+    складає «було → стало», не питаючи ні зліпків, ні сусідніх сповіщень.
+    Нечитабельний ключ — не привід не доставити: повідомлення піде як звичайне,
+    а рядок у лозі покаже, що саме зламалося.
+    """
+    if notification.type is not NotificationType.PRICE_DROP:
+        return None
+    drop = PriceDrop.parse(notification.event_key)
+    if drop is None:
+        logger.warning(
+            "Подія %s: ключ падіння ціни %r не читається — шлю як звичайне сповіщення",
+            notification.id,
+            notification.event_key,
+        )
+    return drop
 
 
 def _first_photo(listing: Listing) -> str | None:

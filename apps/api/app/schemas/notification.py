@@ -16,6 +16,12 @@
 через `ListingStore`): тоді «ціна на момент сповіщення» невідома, обидва
 прапорці `false`, і жодна ознака зміни не вигадується.
 
+Подій при цьому два типи, і плутати їх не можна. `new_listing` — «фільтр
+знайшов оголошення»; `price_drop` — «у вже надісланому впала ціна», і в такому
+рядку є `price_drop` із обома цінами. Це не те саме, що `price_changed`:
+перший — те, **про що ми сповістили**, другий — те, що сталося з оголошенням
+**після** сповіщення й нікому не надсилалося.
+
 Друга ідея — **доставок у однієї події кілька**. Користувач із Telegram і
 поштою отримує обидва повідомлення, і статуси в них можуть розійтися. Тому в
 рядку два рівні: `delivery_status`/`sent_at`/`failure` — підсумок («доїхало хоч
@@ -97,6 +103,37 @@ class NotificationDeliveryRead(BaseModel):
         description="Причина невдачі, машиночитно",
         examples=[DeliveryFailure.NO_CHANNEL],
     )
+
+
+class NotificationPriceDrop(BaseModel):
+    """Про яке саме падіння ми сповістили — «було → стало».
+
+    Береться з самої події (`notifications.event_key`), а не з поточних цін:
+    після сповіщення ціна могла змінитися ще раз, а рядок історії має
+    показувати те, що ми справді надіслали. Різниця в грошах і відсотках
+    рахується там же, де й для повідомлення в канал, — щоб веб і Telegram не
+    округляли по-різному.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "was": "29500.00",
+                    "now": "27800.00",
+                    "currency": "UAH",
+                    "amount": "1700.00",
+                    "percent": "5.8",
+                }
+            ]
+        }
+    )
+
+    was: Decimal = Field(description="Ціна, про яку сповіщали до цього", examples=["29500.00"])
+    now: Decimal = Field(description="Ціна, про яку сповістили тепер", examples=["27800.00"])
+    currency: str | None = Field(default=None, description="Валюта обох цін", examples=["UAH"])
+    amount: Decimal = Field(description="На скільки подешевшало", examples=["1700.00"])
+    percent: Decimal = Field(description="На скільки подешевшало у відсотках", examples=["5.8"])
 
 
 class NotificationFilterRef(BaseModel):
@@ -197,7 +234,10 @@ class NotificationRead(BaseModel):
         description="Коли сповіщення поставлено в чергу, тобто коли знайшли оголошення (UTC)"
     )
     type: NotificationType = Field(
-        description="Що сталося: `new_listing` — знайдено нове оголошення",
+        description=(
+            "Що сталося: `new_listing` — знайдено нове оголошення, "
+            "`price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)"
+        ),
         examples=[NotificationType.NEW_LISTING],
     )
     delivery_status: DeliveryStatus = Field(
@@ -250,6 +290,14 @@ class NotificationRead(BaseModel):
     )
     description_changed: bool = Field(
         description="Опис оголошення змінювався після сповіщення", examples=[False]
+    )
+    price_drop: NotificationPriceDrop | None = Field(
+        default=None,
+        description=(
+            "Про яке падіння ціни ми сповістили. `null` для всіх подій, крім `price_drop`. "
+            "⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** "
+            "сповіщення, а це — те, про що сповіщення й було."
+        ),
     )
 
 
