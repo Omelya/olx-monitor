@@ -6,7 +6,9 @@
 реєстр:
 
 ```python
-registry = ChannelRegistry([TelegramChannelSender(TelegramSender(transport))])
+registry = ChannelRegistry(
+    [TelegramChannelSender(TelegramSender(transport)), EmailChannelSender(MailSender(smtp))]
+)
 ```
 
 Чого в модулі каналу бути не повинно: знання про чергу, про статуси доставки і
@@ -15,6 +17,7 @@ registry = ChannelRegistry([TelegramChannelSender(TelegramSender(transport))])
 """
 
 from app.channels.base import ChannelRegistry, ChannelSender, NotificationPayload
+from app.channels.email import EmailChannelSender
 from app.channels.errors import (
     ChannelError,
     ChannelRejectedError,
@@ -32,6 +35,7 @@ __all__ = [
     "ChannelSender",
     "ChannelThrottledError",
     "ChannelUnavailableError",
+    "EmailChannelSender",
     "NotificationPayload",
     "TelegramChannelSender",
 ]

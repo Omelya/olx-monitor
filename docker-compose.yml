@@ -43,6 +43,22 @@ x-api-environment: &api-environment
   TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
   NOTIFICATION_DELIVERY_INTERVAL_SECONDS: ${NOTIFICATION_DELIVERY_INTERVAL_SECONDS:-15}
   TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN: ${TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN:-10}
+  # Пошта. Дефолти — прод-значення Resend (587 + STARTTLS, логін «resend»,
+  # пароль — API-ключ). Порожній SMTP_HOST — штатний стан: канал email тоді
+  # просто недоступний. У dev ці змінні перекриває docker-compose.override.yml
+  # (Mailpit: 1025, без TLS), тож різниця між оточеннями — тільки тут.
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  # ⚠️ Поки домен у Resend не підтверджений, дозволений лише onboarding@resend.dev
+  # і лише на адресу власника акаунта — див. README, розділ «Пошта».
+  EMAIL_FROM: ${EMAIL_FROM:-OLX Monitor <onboarding@resend.dev>}
+  # Куди ведуть посилання з листів (підтвердження адреси, відписка). Це домен
+  # фронтенду: лист відкривають на телефоні, де сесії немає.
+  PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
+  EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN: ${EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN:-3}
   # Дефолту навмисно немає: секрет приходить лише з .env (`make env` його
   # генерує). Порожній припустимий тільки локально — тоді API згенерує
   # тимчасовий і напише про це в лог.

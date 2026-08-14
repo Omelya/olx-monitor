@@ -1,6 +1,6 @@
 "use client";
 
-import { SendIcon, UnlinkIcon } from "lucide-react";
+import { MailIcon, SendIcon, UnlinkIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -24,25 +24,60 @@ import { disconnectChannelAction, sendChannelTestAction } from "@/lib/channels/a
 import { LOGIN_ROUTE } from "@/lib/routes";
 
 /**
- * Підключений канал: куди саме шле бот, чи він живий, перевірка й від'єднання.
+ * Підключений канал: куди саме шле сервіс, чи він живий, перевірка й
+ * від'єднання.
+ *
+ * Картка одна на обидва канали, бо дії над ними однакові: перевірити й
+ * від'єднати. Різниця — у підписах і в поясненні, чому канал вимкнувся: у
+ * Telegram це блокування бота, у пошті — остаточна відмова поштового сервера.
  *
  * Вимкнений канал показується так само помітно, як активний, і з поясненням:
- * єдина причина, чому він гасне сам, — користувач заблокував бота, і про це
- * треба сказати словами, а не сірою галочкою.
+ * сам він не гасне, тож про причину треба сказати словами, а не сірою галочкою.
  */
+
+/** Усе, чим канали різняться на цій картці, — в одному місці. */
+const LABELS = {
+  telegram: {
+    title: "Telegram",
+    icon: SendIcon,
+    testLabel: "Надіслати тестове повідомлення в Telegram",
+    testSuccess: "Тестове повідомлення надіслано — перевірте Telegram",
+    disconnectTitle: "Від'єднати Telegram?",
+    disconnectHint:
+      "Сповіщення про нові оголошення перестануть приходити в чат. Підключити знову можна будь-коли — новим посиланням.",
+    disconnected: "Telegram від'єднано",
+    inactive:
+      "Бот не зміг надіслати повідомлення — найімовірніше, його заблокували в Telegram. Розблокуйте бота й натисніть «Тестове повідомлення»: канал увімкнеться сам.",
+  },
+  email: {
+    title: "Пошта",
+    icon: MailIcon,
+    testLabel: "Надіслати тестовий лист",
+    testSuccess: "Тестовий лист надіслано — перевірте пошту",
+    disconnectTitle: "Від'єднати пошту?",
+    disconnectHint:
+      "Листи про нові оголошення перестануть приходити, а адресу ми забудемо. Підключити знову можна будь-коли — з новим підтвердженням.",
+    disconnected: "Пошту від'єднано",
+    inactive:
+      "Поштовий сервер остаточно відхилив цю адресу, тому канал вимкнено. Перевірте адресу й натисніть «Тестовий лист»: якщо лист дійде, канал увімкнеться сам.",
+  },
+} as const;
+
 export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
   const router = useRouter();
   const [testing, startTest] = useTransition();
   const [disconnecting, startDisconnect] = useTransition();
   const [open, setOpen] = useState(false);
 
+  const labels = channel.type === "email" ? LABELS.email : LABELS.telegram;
+  const Icon = labels.icon;
   const handleUnauthorized = () => router.replace(`${LOGIN_ROUTE}?reason=expired`);
 
   const sendTest = () => {
     startTest(async () => {
       const result = await sendChannelTestAction(channel.id);
       if (result.ok) {
-        toast.success("Тестове повідомлення надіслано — перевірте Telegram");
+        toast.success(labels.testSuccess);
         return;
       }
       if (result.code === "unauthorized") {
@@ -65,7 +100,7 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
         return;
       }
       setOpen(false);
-      toast.success("Telegram від'єднано");
+      toast.success(labels.disconnected);
     });
   };
 
@@ -74,23 +109,18 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-1">
           <h2 className="flex items-center gap-2 leading-snug font-medium">
-            Telegram
+            {labels.title}
             <Badge variant={channel.is_active ? "secondary" : "destructive"}>
               {channel.is_active ? "Активний" : "Вимкнено"}
             </Badge>
           </h2>
-          <p className="text-muted-foreground truncate text-sm">
-            {channel.telegram_username
-              ? `@${channel.telegram_username}`
-              : `Чат ${channel.telegram_chat_id ?? "—"}`}
-          </p>
+          <p className="text-muted-foreground truncate text-sm">{describe(channel)}</p>
         </div>
       </div>
 
       {!channel.is_active ? (
         <p className="bg-destructive/5 text-muted-foreground rounded-lg px-3 py-2 text-xs leading-relaxed">
-          Бот не зміг надіслати повідомлення — найімовірніше, його заблокували в Telegram.
-          Розблокуйте бота й натисніть «Тестове повідомлення»: канал увімкнеться сам.
+          {labels.inactive}
         </p>
       ) : null}
 
@@ -100,10 +130,14 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
           onClick={sendTest}
           disabled={testing}
           className="max-sm:flex-1"
-          aria-label="Надіслати тестове повідомлення в Telegram"
+          aria-label={labels.testLabel}
         >
-          {testing ? <Spinner aria-hidden /> : <SendIcon aria-hidden data-icon="inline-start" />}
-          {testing ? "Надсилаємо…" : "Тестове повідомлення"}
+          {testing ? <Spinner aria-hidden /> : <Icon aria-hidden data-icon="inline-start" />}
+          {testing
+            ? "Надсилаємо…"
+            : channel.type === "email"
+              ? "Тестовий лист"
+              : "Тестове повідомлення"}
         </Button>
 
         <AlertDialog open={open} onOpenChange={setOpen}>
@@ -117,11 +151,8 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
           />
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Від&apos;єднати Telegram?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Сповіщення про нові оголошення перестануть приходити. Підключити знову можна
-                будь-коли — новим посиланням.
-              </AlertDialogDescription>
+              <AlertDialogTitle>{labels.disconnectTitle}</AlertDialogTitle>
+              <AlertDialogDescription>{labels.disconnectHint}</AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel disabled={disconnecting}>Скасувати</AlertDialogCancel>
@@ -139,4 +170,14 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
       </div>
     </div>
   );
+}
+
+/** Куди саме йдуть сповіщення — рядок під заголовком картки. */
+function describe(channel: NotificationChannelRead): string {
+  if (channel.type === "email") {
+    return channel.email ?? "Адреса невідома";
+  }
+  return channel.telegram_username
+    ? `@${channel.telegram_username}`
+    : `Чат ${channel.telegram_chat_id ?? "—"}`;
 }

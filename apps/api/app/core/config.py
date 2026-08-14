@@ -209,6 +209,58 @@ class Settings(BaseSettings):
     #: Скільки символів опису лишати в повідомленні.
     telegram_description_max_chars: int = 220
 
+    # ── Пошта: SMTP ──────────────────────────────────────────────────
+    #: ⚠️ Транспорт — SMTP, і це навмисно, хоч провайдер і Resend. У Resend є
+    #: SMTP-шлюз, тож вибір провайдера від цього не змінюється, а виграш —
+    #: локальна перевірка наживо: у dev-стеку піднятий Mailpit, і різниця між
+    #: dev і продом зводиться до цих чотирьох змінних. Жодного `if provider ==`
+    #: у коді немає й бути не повинно.
+    #:
+    #:   dev  — SMTP_HOST=mailpit,          порт 1025, SMTP_SECURITY=none
+    #:   prod — SMTP_HOST=smtp.resend.com,  порт 587,  SMTP_SECURITY=starttls,
+    #:          SMTP_USERNAME=resend, SMTP_PASSWORD=<API-ключ Resend>
+    #:
+    #: Порожній хост — штатний стан, як порожній токен бота: канал `email`
+    #: тоді недоступний із зрозумілим поясненням, решта стека працює.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    #: У Resend логін завжди буквально `resend`, а пароль — API-ключ.
+    #: Порожні — Mailpit і локальні релеї автентифікації не просять.
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    #: `starttls` — 587 (Resend), `ssl` — 465, `none` — Mailpit на 1025.
+    smtp_security: Literal["none", "starttls", "ssl"] = "starttls"
+    smtp_timeout_seconds: float = 30.0
+
+    # ── Пошта: листи ─────────────────────────────────────────────────
+    #: Відправник у форматі `Ім'я <адреса>`. ⚠️ Поки домен у Resend не
+    #: підтверджений, він приймає лише `onboarding@resend.dev` і лише на
+    #: адресу власника акаунта — це поведінка сервісу, а не наша (див. README).
+    email_from: str = "OLX Monitor <onboarding@resend.dev>"
+    #: Куди веде посилання з листа (підтвердження адреси, відписка). Це адреса
+    #: фронтенду, а не API: людина відкриває лист на телефоні, де сесії немає.
+    public_web_url: str = "http://localhost:3000"
+    #: Скільки живе код підтвердження адреси. Доба, а не 15 хвилин як у
+    #: Telegram: пошту читають не одразу, а прострочений код тут коштує
+    #: повторного листа — тобто ще однієї відправки на чужу адресу.
+    email_confirm_token_ttl_seconds: int = 24 * 60 * 60
+    #: Скільки символів опису лишати в листі. Більше, ніж у Telegram: у листі
+    #: немає ліміту підпису до фото, а прокрутити зайвий абзац дешевше, ніж
+    #: недочитати оголошення.
+    email_description_max_chars: int = 400
+    #: Скільки разів повторити відправку після тимчасового збою або 4xx.
+    email_send_max_retries: int = 3
+    email_retry_backoff_seconds: float = 1.0
+    email_retry_backoff_max_seconds: float = 30.0
+    #: ⚠️ Темп на адресу — свідомо жорсткіший за Telegram (1.5 с). Десяток
+    #: листів за хвилину на одну адресу — це не «швидко», а пряма дорога в
+    #: спам: репутація відправника падає від частоти, а не від обсягу.
+    email_min_interval_per_address_seconds: float = 5.0
+    #: І стеля на прохід теж нижча за телеграмну (10). Решта черги поїде
+    #: наступним циклом. Правильне рішення — збирати кілька подій в один лист;
+    #: воно потребує змін у моделі доставки, тож поки що це темп (див. README).
+    email_max_messages_per_address_per_run: int = 3
+
     # ── Доставка сповіщень ───────────────────────────────────────────
     #: Як часто beat запускає доставку `pending`-сповіщень.
     notification_delivery_interval_seconds: int = 15
@@ -353,6 +405,24 @@ class Settings(BaseSettings):
             return None
         token = self.telegram_bot_token.get_secret_value().strip()
         return token or None
+
+    @property
+    def smtp_configured(self) -> bool:
+        """Чи є куди слати пошту. Дзеркало `telegram_token is not None`."""
+        return bool(self.smtp_host and self.smtp_host.strip())
+
+    @property
+    def smtp_secret(self) -> str | None:
+        """Пароль SMTP у відкритому вигляді (у Resend це API-ключ)."""
+        if self.smtp_password is None:
+            return None
+        secret = self.smtp_password.get_secret_value().strip()
+        return secret or None
+
+    @property
+    def web_url(self) -> str:
+        """`public_web_url` без хвостового «/» — щоб посилання не двоїлися."""
+        return self.public_web_url.rstrip("/")
 
     @property
     def database_url(self) -> str:

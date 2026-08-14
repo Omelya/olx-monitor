@@ -15,12 +15,18 @@
 
 **Redis фальшивий.** Denylist токенів — єдине, що ходить у Redis; `fakeredis`
 дає ту саму семантику (включно з TTL) без зовнішнього сервісу.
+
+**Пошта вимкнена за замовчуванням.** У dev-стеку `SMTP_HOST=mailpit`, і той
+самий env бачить `pytest` усередині контейнера — тобто без цього запобіжника
+тести розсилали б справжні листи в Mailpit і засмічували доказову базу живого
+прогону. Тест, якому пошта потрібна, підставляє фальшивий транспорт через
+`get_mail_transport` (див. `tests/mail_fakes.py`).
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -32,10 +38,12 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
+from app.api.deps import get_mail_transport
 from app.core.config import settings
 from app.core.db import get_session
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.main import app
+from tests.mail_fakes import FakeMailTransport
 
 API_ROOT = Path(__file__).resolve().parent.parent
 
@@ -106,6 +114,21 @@ async def db_session(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
             await session.close()
             if transaction.is_active:
                 await transaction.rollback()
+
+
+@pytest.fixture(autouse=True)
+def no_real_smtp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Жоден тест не має права надіслати справжній лист."""
+    monkeypatch.setattr(settings, "smtp_host", None)
+
+
+@pytest.fixture
+def mail() -> Iterator[FakeMailTransport]:
+    """Підставний SMTP замість справжнього — і ним же ловимо лист."""
+    transport = FakeMailTransport()
+    app.dependency_overrides[get_mail_transport] = lambda: transport
+    yield transport
+    app.dependency_overrides.pop(get_mail_transport, None)
 
 
 @pytest.fixture

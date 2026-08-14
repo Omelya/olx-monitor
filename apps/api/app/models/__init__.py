@@ -7,6 +7,7 @@
 """
 
 from app.models.base import Base
+from app.models.email_address import EMAIL_MAX_LENGTH, EmailAddress
 from app.models.enums import (
     ChannelType,
     DeliveryFailure,
@@ -26,10 +27,12 @@ from app.models.telegram_account import TelegramAccount
 from app.models.user import User
 
 __all__ = [
+    "EMAIL_MAX_LENGTH",
     "Base",
     "ChannelType",
     "DeliveryFailure",
     "DeliveryStatus",
+    "EmailAddress",
     "Filter",
     "FilterMatch",
     "Listing",

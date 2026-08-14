@@ -29,6 +29,7 @@ PostgreSQL 16. Моделі — `apps/api/app/models/`, міграції —
 ```mermaid
 erDiagram
     users ||--o{ telegram_accounts : "прив'язані чати"
+    users ||--o{ email_addresses : "підтверджені адреси"
     users ||--o{ notification_channels : "канали доставки"
     users ||--o{ filters : "створює"
     users ||--o{ notifications : "отримує"
@@ -95,6 +96,35 @@ Telegram-чат, прив'язаний до облікового запису.
 
 Рядок з `linked_at IS NULL` — це «запрошення», а не прив'язка.
 
+### `email_addresses`
+
+Поштова адреса, **підтверджена власником акаунта**.
+
+| Колонка | Тип | Примітки |
+| --- | --- | --- |
+| `id` | bigint PK | |
+| `user_id` | bigint → `users.id` **CASCADE** | |
+| `email` | varchar(320) | нижній регістр; 320 = 64 (локальна частина) + `@` + 255 (домен), RFC 5321 |
+| `confirm_token` | varchar(64) **UNIQUE**, nullable | одноразовий код підтвердження, гаситься після використання |
+| `confirm_token_expires_at` | timestamptz | |
+| `confirmed_at` | timestamptz, nullable | `NULL` — адресу ще не підтверджено, **слати на неї не можна** |
+| `unsubscribe_token` | varchar(64) **UNIQUE**, NOT NULL | їде в кожному листі; строку життя не має |
+| `created_at` | timestamptz = `now()` | |
+
+Унікальність — `(user_id, email)`, а **не** глобальна на `email`. Це навмисна
+відмінність від `telegram_accounts.telegram_chat_id`: одна скринька може
+належати двом акаунтам (спільна пошта відділу), кожен із них довів доступ до неї
+окремо, і відписка одного не має вимикати сповіщення іншому. Telegram-чат так не
+може: там «від'єднати» перестало б означати «перестати отримувати».
+
+**Сценарій підтвердження** дослівно повторює прив'язку Telegram: рядок з
+`confirmed_at IS NULL` — це «запрошення», а не адреса. Без цього розділення
+сервіс став би інструментом розсилання спаму на чужі адреси від нашого імені.
+
+`unsubscribe_token` окремий від `confirm_token` і без строку: відписка має
+працювати завжди, а не поки живий код підтвердження. Помирає він разом із
+рядком — від'єднання каналу видаляє й адресу.
+
 ### `notification_channels`
 
 Куди доставляти. Специфіка транспорту — у `config`, а не в колонках: інакше
@@ -115,13 +145,17 @@ Telegram-чат, прив'язаний до облікового запису.
 // telegram
 {"telegram_account_id": 12}          // або {"chat_id": 123456789}
 // email
-{"email": "user@example.com"}
+{"email_address_id": 7, "email": "user@example.com", "unsubscribe_token": "…"}
 // webpush
 {"endpoint": "...", "keys": {"p256dh": "...", "auth": "..."}}
 ```
 
-У MVP реально працює лише `telegram`; `email` і `webpush` уже є в enum, тож їх
-увімкнення не потребуватиме DDL.
+Адреса й код відписки дублюються в `config` навмисно — тим самим прийомом, що й
+`chat_id` для Telegram: доставці не потрібен ще один запит у `email_addresses`,
+щоб дізнатися, куди слати й яке посилання «відписатися» покласти в лист.
+
+Працюють `telegram` і `email`; `webpush` уже є в enum, тож його увімкнення не
+потребуватиме DDL.
 
 ### `filters`
 
@@ -334,7 +368,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 
 | Видаляємо | Зникає | Виживає |
 | --- | --- | --- |
-| `users` | `filters`, `notification_channels`, `telegram_accounts`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
+| `users` | `filters`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
 | `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | усе інше |
 | `notifications` | свої `notification_deliveries` | канали й оголошення |
 | `notification_channels` | нічого | `notification_deliveries` лишаються з `channel_id = NULL` і збереженим `channel_type` |
@@ -371,9 +405,11 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `ix_listing_photos_phash` *(частковий)* | listing_photos | найдешевший перший прохід дедуплікації — точний збіг хешів |
 | `ix_listing_photos_unhashed` *(частковий)* | listing_photos | черга хешування: `WHERE phash IS NULL`. З часом майже порожній — у ньому лишаються тільки свіжі фото й ті, що не похешуються ніколи |
 | `ix_telegram_accounts_link_token_expires_at` *(частковий)* | telegram_accounts | чистка прострочених запрошень (`WHERE linked_at IS NULL`) |
+| `ix_email_addresses_confirm_token_expires_at` *(частковий)* | email_addresses | те саме для пошти (`WHERE confirmed_at IS NULL`) |
 
 Плюс звичайні індекси за FK там, де вони не покриті складеними:
-`ix_telegram_accounts_user_id`, `ix_notification_channels_user_id`,
+`ix_telegram_accounts_user_id`, `ix_email_addresses_user_id`,
+`ix_notification_channels_user_id`,
 `ix_notifications_listing_id`, `ix_notification_deliveries_channel_id`.
 
 ---
@@ -436,7 +472,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `listings.address_normalized` | нечіткого пошуку за адресою поки немає, і GIN-індексу під неї теж: `map.lat/lon` в OLX розмиті до району, а сам рядок — це «область, місто, район», під який у Києві підпадають десятки тисяч оголошень. Для порівняння вже знайдених кандидатів індекс не потрібен |
 | `listing_snapshots` (уся таблиця) | сповіщення «змінилася ціна / опис» |
 | `notifications.type` = `price_drop` | той самий тип події: схема вже вміє другу подію про одне оголошення, лишилося навчити поллер її створювати |
-| `notification_channels.type` = `email`, `webpush` | інші канали доставки: модуль каналу (`app/channels/`) + рядок у реєстрі |
+| `notification_channels.type` = `webpush` | третій канал доставки: модуль каналу (`app/channels/`) + рядок у реєстрі. `email` уже реалізований |
 | `listings.refreshed_at` | відрізняти реально нові оголошення від піднятих |
 
 ---

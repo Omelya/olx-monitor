@@ -8,7 +8,7 @@ API_RUN      := $(COMPOSE) run --rm --no-deps api
 WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 
 .PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
-        health migrate migration downgrade shell psql redis-cli \
+        mail health migrate migration downgrade shell psql redis-cli \
         test test-verbose test-live generate-api refresh-dictionaries \
         lint lint-api lint-web format typecheck check clean
 
@@ -58,6 +58,10 @@ logs-beat: ## Логи Celery beat
 
 logs-bot: ## Логи Telegram-бота
 	$(COMPOSE) logs -f bot
+
+mail: ## Відкрити Mailpit — усі листи, які надіслав dev-стек
+	@echo "Mailpit: http://localhost:$${MAILPIT_HTTP_PORT:-8025}"
+	@open "http://localhost:$${MAILPIT_HTTP_PORT:-8025}" 2>/dev/null || true
 
 health: ## Перевірити GET /health
 	@curl -sS -w "\nHTTP %{http_code}\n" http://localhost:$${API_PORT:-8000}/health

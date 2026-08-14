@@ -1,12 +1,12 @@
-"""Схеми каналів сповіщень і прив'язки Telegram."""
+"""Схеми каналів сповіщень: прив'язка Telegram і підтвердження пошти."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-from app.models import ChannelType
+from app.models import EMAIL_MAX_LENGTH, ChannelType
 
 
 class NotificationChannelRead(BaseModel):
@@ -51,7 +51,15 @@ class NotificationChannelRead(BaseModel):
         description="@username без «@». Може змінитися будь-коли — ідентифікатором не є.",
         examples=["vlad"],
     )
-    linked_at: datetime | None = Field(default=None, description="Коли прив'язали Telegram (UTC)")
+    email: str | None = Field(
+        default=None,
+        description="Підтверджена адреса, на яку йдуть листи (лише для `type = email`)",
+        examples=["vlad@example.com"],
+    )
+    linked_at: datetime | None = Field(
+        default=None,
+        description="Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти",
+    )
     created_at: datetime = Field(description="Коли канал створено (UTC)")
 
 
@@ -104,8 +112,80 @@ class ChannelTestResult(BaseModel):
         }
     )
 
-    delivered: bool = Field(description="Чи прийняв Telegram повідомлення", examples=[True])
+    delivered: bool = Field(description="Чи прийняв канал повідомлення", examples=[True])
     message: str = Field(
         description="Що показати користувачу",
         examples=["Тестове повідомлення надіслано"],
+    )
+
+
+class EmailChannelCreate(BaseModel):
+    """Тіло `POST /channels/email` — адреса, на яку слати сповіщення."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{"email": "vlad@example.com"}]})
+
+    email: EmailStr = Field(
+        description=(
+            "Адреса для сповіщень. Підтвердження обов'язкове: до переходу за "
+            "посиланням з листа на цю адресу нічого не надсилається."
+        ),
+        max_length=EMAIL_MAX_LENGTH,
+        examples=["vlad@example.com"],
+    )
+
+
+class EmailConfirmationRead(BaseModel):
+    """Відповідь `POST /channels/email` — лист поїхав."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"email": "vlad@example.com", "expires_at": "2026-08-15T18:30:00Z"}]
+        }
+    )
+
+    email: str = Field(description="Адреса, на яку надіслано лист", examples=["vlad@example.com"])
+    expires_at: datetime = Field(description="Коли посилання в листі перестане діяти (UTC)")
+
+
+class EmailTokenRequest(BaseModel):
+    """Тіло публічних `POST /channels/email/confirm` і `.../unsubscribe`.
+
+    Код — єдиний доказ, хто ти: ці два маршрути доступні без автентифікації,
+    бо лист відкривають у поштовому клієнті, де сесії немає.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"token": "8Xk2mQ9vRt4LpZ7nBc1WfY3s"}]}
+    )
+
+    token: str = Field(
+        description="Код із посилання в листі",
+        min_length=1,
+        max_length=64,
+        examples=["8Xk2mQ9vRt4LpZ7nBc1WfY3s"],
+    )
+
+
+class EmailConfirmResult(BaseModel):
+    """Відповідь `POST /channels/email/confirm`."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{"email": "vlad@example.com"}]})
+
+    email: str = Field(description="Підтверджена адреса", examples=["vlad@example.com"])
+
+
+class EmailUnsubscribeResult(BaseModel):
+    """Відповідь `POST /channels/email/unsubscribe`.
+
+    `email` буває `null`: коду немає або ним уже скористалися. Це **не**
+    помилка — людина, яка натиснула «відписатися» двічі, має обидва рази
+    побачити «готово», а не «щось пішло не так».
+    """
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{"email": "vlad@example.com"}]})
+
+    email: str | None = Field(
+        default=None,
+        description="Адреса, яку відключили. `null` — коду немає або відписка вже сталася.",
+        examples=["vlad@example.com"],
     )
