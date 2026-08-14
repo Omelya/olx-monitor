@@ -1,6 +1,6 @@
-import { chromium, request, type FullConfig } from "@playwright/test";
+import { chromium, request, type BrowserContext, type FullConfig } from "@playwright/test";
 
-import { createAccount, PASSWORD, uniqueEmail } from "./backend";
+import { createAccount, createFilter, type Account, PASSWORD, uniqueEmail } from "./backend";
 
 /**
  * Дочекатися застосунку й прогріти маршрути перед прогоном.
@@ -25,6 +25,18 @@ import { createAccount, PASSWORD, uniqueEmail } from "./backend";
  */
 
 const ROUTES = ["/login", "/register", "/filters", "/filters/new", "/channels", "/history"];
+
+/**
+ * Сторінка редагування — окремо: це динамічний маршрут (`/filters/[id]`), і
+ * прогріти його можна лише справжнім id. Без цього `next dev` компілює його
+ * посеред прогону, у найгірший момент — коли поруч уже працює браузер.
+ */
+async function warmupFilterRoute(context: BrowserContext, account: Account): Promise<void> {
+  const filter = await createFilter(account, "Прогрів", { query: "warmup" });
+  const page = await context.newPage();
+  await page.goto(`/filters/${filter.id}`, { timeout: 180_000, waitUntil: "load" });
+  await page.close();
+}
 
 async function waitForApp(baseURL: string): Promise<void> {
   const deadline = Date.now() + 180_000;
@@ -81,6 +93,7 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
       // хай краще впаде конкретний тест зі своїм зрозумілим слідом.
       await page.goto(route, { timeout: 180_000, waitUntil: "load" }).catch(() => undefined);
     }
+    await warmupFilterRoute(context, account).catch(() => undefined);
   } finally {
     await context.close();
     await browser.close();
