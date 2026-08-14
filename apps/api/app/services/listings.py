@@ -1,7 +1,9 @@
 """Запис оголошень OLX у базу: `listings`, `listing_photos`, `listing_snapshots`.
 
 Модуль нічого не знає ні про фільтри, ні про сповіщення — це рівень «зберегти
-те, що побачили». Хто саме побачив, вирішує `app/services/polling.py`.
+те, що побачили». Хто саме побачив, вирішують `app/services/polling.py`
+(оголошення з видачі фільтра) і `app/services/tracking.py` (поштучна перевірка
+стану вже відомих).
 
 Три рішення, які варто пояснити.
 
@@ -22,7 +24,9 @@ ON CONFLICT (olx_id) DO UPDATE` робить це атомарним; `first_see
 **Зліпок пишеться лише на зміну.** Перший — разом із самим оголошенням, щоб
 історія завжди мала точку відліку; далі — тільки коли змінилися ціна, валюта,
 заголовок, опис або статус. Інакше таблиця росла б на десятки рядків за
-годину на кожне оголошення (`docs/schema.md`).
+годину на кожне оголошення (`docs/schema.md`). Це правило одне на обидві точки
+входу: і на `save_many()` (бачили в видачі), і на `mark_status()` (перевірка
+показала, що оголошення зникло).
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -121,6 +125,48 @@ class ListingStore:
             published_at=offer.created_time,
         )
 
+    async def mark_status(self, listing_id: int, status: ListingStatus) -> bool:
+        """Позначити стан, який видно не з видачі, а з перевірки оголошення.
+
+        Друга точка входу в цей модуль — для трекінгу (`app/services/tracking.py`):
+        410 і 404 тіла оголошення не повертають, тож `save_many()` тут
+        незастосовний, а правило «зліпок лише на реальну зміну» має лишитися
+        одним на весь сервіс. Повертає `True`, якщо стан справді змінився і в
+        історію додано зліпок.
+
+        `removed_at` проставляється лише для `removed`: 410 означає «оголошення
+        точно було і зникло», а `unknown` — «перевірити не вдалося», і ставити
+        йому дату зникнення означало б вигадати подію, якої ми не бачили.
+        """
+        current = await self._load_current(listing_id)
+        if current is None:
+            # Оголошення видалили з бази між вибіркою і перевіркою — не наша біда.
+            logger.info("Оголошення %s зникло з бази — стан не оновлюю", listing_id)
+            return False
+        if current.status is status:
+            return False
+
+        values: dict[str, Any] = {"status": status}
+        if status is ListingStatus.REMOVED:
+            values["removed_at"] = func.now()
+        await self._session.execute(
+            update(Listing).where(Listing.id == listing_id).values(**values)
+        )
+        # Зміст лишається тим, який ми бачили востаннє: змінився саме стан.
+        self._session.add(
+            _snapshot_row(
+                listing_id,
+                {
+                    "price": current.price,
+                    "currency": current.currency,
+                    "title": current.title,
+                    "description": current.description,
+                    "status": status,
+                },
+            )
+        )
+        return True
+
     async def _load_previous(self, olx_ids: Iterable[int]) -> dict[int, _Snapshot]:
         """Стан відомих оголошень до запису — одним запитом на всю пачку."""
         ids = set(olx_ids)
@@ -148,6 +194,31 @@ class ListingStore:
             )
             for row in rows
         }
+
+    async def _load_current(self, listing_id: int) -> _Snapshot | None:
+        """Стан одного відомого оголошення — те саме, але за нашим id."""
+        row = (
+            await self._session.execute(
+                select(
+                    Listing.id,
+                    Listing.title,
+                    Listing.description,
+                    Listing.price,
+                    Listing.currency,
+                    Listing.status,
+                ).where(Listing.id == listing_id)
+            )
+        ).first()
+        if row is None:
+            return None
+        return _Snapshot(
+            listing_id=row.id,
+            title=row.title,
+            description=row.description,
+            price=row.price,
+            currency=row.currency,
+            status=row.status,
+        )
 
     async def _sync_photos(self, listing_id: int, offer: Offer) -> None:
         """Привести `listing_photos` у відповідність до відповіді OLX.

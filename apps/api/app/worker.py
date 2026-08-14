@@ -25,7 +25,7 @@ celery_app = Celery(
     "olx_monitor",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.tasks.polling", "app.tasks.delivery"],
+    include=["app.tasks.polling", "app.tasks.delivery", "app.tasks.tracking"],
 )
 
 celery_app.conf.update(
@@ -62,6 +62,14 @@ celery_app.conf.update(
             "task": "app.tasks.delivery.deliver_pending_notifications",
             "schedule": float(settings.notification_delivery_interval_seconds),
             "options": {"expires": settings.notification_delivery_interval_seconds},
+        },
+        # Трекінг стану вже відомих оголошень: що зникло, що подешевшало.
+        # Тут один запит на КОЖНЕ оголошення, тому прохід обмежений бюджетом
+        # (`LISTING_TRACKER_BATCH_SIZE`), а не «перевірити все, що набралося».
+        "track-known-listings": {
+            "task": "app.tasks.tracking.track_known_listings",
+            "schedule": float(settings.listing_tracker_interval_seconds),
+            "options": {"expires": settings.listing_tracker_interval_seconds},
         },
     },
 )
