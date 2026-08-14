@@ -29,7 +29,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import literal_column, select, update
+from sqlalchemy import ColumnElement, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dedup import DuplicateDetector
@@ -79,7 +79,7 @@ async def a_day_passes(session: AsyncSession) -> None:
     модуля). Зсуваються зліпки, сповіщення й `last_seen_at` — тобто рівно те,
     що в проді розсунув би сам плин часу між проходами.
     """
-    day = literal_column("interval '1 day'")
+    day: ColumnElement[timedelta] = literal_column("interval '1 day'")
     await session.execute(
         update(ListingSnapshot).values(captured_at=ListingSnapshot.captured_at - day)
     )
