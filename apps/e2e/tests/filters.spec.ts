@@ -41,7 +41,9 @@ test.describe("Фільтри", () => {
     await page.getByRole("button", { name: "Створити фільтр" }).click();
 
     await expect(page).toHaveURL(/\/filters$/);
-    await expect(page.getByRole("link", { name: "iPhone 15 у Києві" })).toBeVisible();
+    // `exact` обов'язковий: у картці фільтра дві посилки з його назвою —
+    // заголовок і кнопка-олівець з `aria-label="Редагувати фільтр «…»"`.
+    await expect(page.getByRole("link", { name: "iPhone 15 у Києві", exact: true })).toBeVisible();
 
     // Головне тут — що з комбобоксів у бекенд поїхали id, а не назви.
     const saved = await listFilters(account);
@@ -76,8 +78,8 @@ test.describe("Фільтри", () => {
     await page.getByRole("button", { name: "Зберегти зміни" }).click();
 
     await expect(page).toHaveURL(/\/filters$/);
-    await expect(page.getByRole("link", { name: "Нове ім'я" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Старе ім'я" })).toBeHidden();
+    await expect(page.getByRole("link", { name: "Нове ім'я", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Старе ім'я", exact: true })).toBeHidden();
 
     const [saved] = await listFilters(account);
     expect(saved?.name).toBe("Нове ім'я");
@@ -126,7 +128,7 @@ test.describe("Фільтри", () => {
     await page.getByRole("button", { name: `Видалити фільтр «${filter.name}»` }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Скасувати" }).click();
 
-    await expect(page.getByRole("link", { name: filter.name })).toBeVisible();
+    await expect(page.getByRole("link", { name: filter.name, exact: true })).toBeVisible();
     expect(await listFilters(account)).toHaveLength(1);
   });
 });
