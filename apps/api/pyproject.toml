@@ -27,6 +27,10 @@ dependencies = [
     # час київський. Пакет робить `ZoneInfo("Europe/Kyiv")` працездатним
     # незалежно від того, що встановлено в системі.
     "tzdata>=2025.1",
+    # Декодування картинок для перцептивного хеша (app/dedup/hashing.py).
+    # Свідомо БЕЗ numpy/scipy та `imagehash`: dHash — це тридцять рядків на
+    # чистому Python, а scipy тягне за собою ~100 МБ у образ заради одного DCT.
+    "pillow>=11.0.0",
 ]
 
 [dependency-groups]

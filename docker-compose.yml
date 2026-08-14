@@ -22,6 +22,16 @@ x-api-environment: &api-environment
   OLX_MAX_PAGES_PER_POLL: ${OLX_MAX_PAGES_PER_POLL:-3}
   OLX_MAX_CONCURRENT_REQUESTS: ${OLX_MAX_CONCURRENT_REQUESTS:-2}
   LISTING_MAX_AGE_DAYS: ${LISTING_MAX_AGE_DAYS:-3}
+  # Дедуплікація. Хешування фото — окрема задача за бюджетом; пороги пошуку
+  # калібровані на реальних даних, тому послаблювати їх наосліп не варто
+  # (див. README, «Дедуплікація» і scripts/dedup_report.py).
+  PHOTO_HASH_INTERVAL_SECONDS: ${PHOTO_HASH_INTERVAL_SECONDS:-60}
+  PHOTO_HASH_BATCH_SIZE: ${PHOTO_HASH_BATCH_SIZE:-200}
+  PHOTO_HASH_CONCURRENCY: ${PHOTO_HASH_CONCURRENCY:-4}
+  PHOTO_MIN_REQUEST_INTERVAL_SECONDS: ${PHOTO_MIN_REQUEST_INTERVAL_SECONDS:-0.25}
+  DEDUP_PHASH_MAX_DISTANCE: ${DEDUP_PHASH_MAX_DISTANCE:-6}
+  DEDUP_COMMON_PHOTO_MIN_LISTINGS: ${DEDUP_COMMON_PHOTO_MIN_LISTINGS:-3}
+  DEDUP_TITLE_IDENTICAL: ${DEDUP_TITLE_IDENTICAL:-0.90}
   # Telegram. Порожній токен — штатний стан: бот не стартує, доставка мовчки
   # пропускає цикл, решта стека працює як завжди. @username потрібен лише для
   # deep link — якщо його не задати, застосунок спитає Telegram сам.

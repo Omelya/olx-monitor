@@ -43,6 +43,10 @@ class Listing(IdMixin, Base):
         ),
         # Прибиральник: «активні оголошення, яких давно не було у видачі».
         Index("ix_listings_status_last_seen_at", "status", "last_seen_at"),
+        # Найчастіший вид перепосту — те саме оголошення від того самого
+        # продавця, тож пошук кандидатів у дублікати починається звідси
+        # (`app/dedup/detector.py`). Частковий: `seller_id` бува́є NULL.
+        Index("ix_listings_seller_id", "seller_id", postgresql_where="seller_id IS NOT NULL"),
         # Обхід дублікатів у зворотний бік: усі клони одного оригіналу.
         Index(
             "ix_listings_duplicate_of_id",
