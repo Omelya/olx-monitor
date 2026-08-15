@@ -38,6 +38,8 @@ export interface paths {
      * @description Створює обліковий запис за email і паролем. Email нормалізується (обрізаються пробіли, регістр приводиться до нижнього), пароль зберігається як argon2id-хеш.
      *
      *     Токенів **не видає** — після реєстрації треба зробити `POST /auth/login`.
+     *
+     *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["register"];
     delete?: never;
@@ -60,6 +62,8 @@ export interface paths {
      * @description Повертає короткоживучий `access_token` (для звичайних запитів) і довгоживучий `refresh_token` (лише для `POST /auth/refresh`).
      *
      *     На невірний email і на невірний пароль відповідь однакова — щоб не можна було перебором з'ясувати, які email зареєстровані.
+     *
+     *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["login"];
     delete?: never;
@@ -258,6 +262,8 @@ export interface paths {
      *     Код живе **15 хвилин** і гасне після першого використання. Попередній невикористаний код перестає діяти: живий код у користувача завжди один.
      *
      *     `deep_link` буває `null` — якщо сервер не знає @username бота (немає `TELEGRAM_BOT_USERNAME` і Telegram недосяжний). Тоді покажіть користувачу код і попросіть надіслати боту `/start <token>`.
+     *
+     *     **Обмеження частоти** — за користувачем і за адресою запиту; на вичерпаному ліміті `429` із `Retry-After`.
      */
     post: operations["create_telegram_link_token"];
     delete?: never;
@@ -2115,6 +2121,23 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   login: {
@@ -2173,6 +2196,23 @@ export interface operations {
            *             "message": "price_from не може бути більшим за price_to"
            *           }
            *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
            *       }
            *     }
            */
@@ -2894,6 +2934,23 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   create_email_channel: {
@@ -2975,7 +3032,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Забагато запитів — спробуйте пізніше */
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
       429: {
         headers: {
           [name: string]: unknown;
@@ -2984,8 +3041,8 @@ export interface operations {
           /**
            * @example {
            *       "error": {
-           *         "code": "email_confirmation_throttled",
-           *         "message": "Лист підтвердження вже надіслано. Перевірте пошту або спробуйте за хвилину."
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
            *       }
            *     }
            */
