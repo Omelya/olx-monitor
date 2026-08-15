@@ -1,0 +1,37 @@
+{
+  "_note": "How the API answers for live vs removed vs non-existent ads. 410 + [] means the ad existed and is gone; 404 means the id never resolved at all.",
+  "outcomes": {
+    "never existed (id=1)": {
+      "id": 1,
+      "http_status": 404,
+      "body": {
+        "error": {
+          "status": 404,
+          "title": "Not Found",
+          "detail": "Ad not found."
+        }
+      }
+    },
+    "out of range": {
+      "id": 999999999999,
+      "http_status": 404,
+      "body": {
+        "error": {
+          "status": 404,
+          "title": "Not Found",
+          "detail": "Ad not found."
+        }
+      }
+    },
+    "removed / expired": {
+      "id": 893603830,
+      "http_status": 410,
+      "body": []
+    },
+    "still live": {
+      "id": 893603829,
+      "http_status": 200,
+      "body": "<full offer omitted>"
+    }
+  }
+}

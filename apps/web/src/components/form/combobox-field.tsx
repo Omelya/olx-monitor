@@ -1,0 +1,168 @@
+"use client";
+
+import { useId, useState, type ReactNode } from "react";
+import { Controller, useFormContext } from "react-hook-form";
+
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+
+import { fieldErrorMessage } from "./field-error-message";
+
+/**
+ * Випадний список із пошуком, під'єднаний до `react-hook-form`.
+ *
+ * Створений під довідники OLX, а вони великі: 1917 міст у Львівській області і
+ * 2202 категорії. Звідси три рішення.
+ *
+ * **Значення — рядок, а не число.** Так само, як у решті полів форми: `<input>`
+ * і `<select>` віддають рядки, і схема валідації вже вміє перетворювати їх на
+ * `number | null`. Порожній рядок = «не задано».
+ *
+ * **Показуємо не більше `MAX_VISIBLE` збігів.** Малювати дві тисячі рядків
+ * немає сенсу ні для браузера, ні для людини: список довший за екран однаково
+ * гортають пошуком. Коли збігів більше, під списком з'являється підказка.
+ *
+ * **Обране значення завжди має що показати.** Якщо в полі є id, якого немає в
+ * списку, комбобокс показує `#268` замість порожнечі. Це не заглушка на
+ * випадок «раптом»: саме так виглядає редагування збереженого фільтра, поки
+ * довідник їде.
+ *
+ * Помилку завантаження компонент **не** обробляє — це справа того, хто його
+ * використовує: там, де довідник не приїхав, замість комбобокса показується
+ * поле для ручного введення id (`components/filters/location-fields.tsx`).
+ */
+
+export interface ComboboxOption {
+  /** Значення поля форми: id рядком. */
+  value: string;
+  label: string;
+  /** Контекст під назвою (шлях у дереві категорій). Бере участь у пошуку. */
+  hint?: string;
+}
+
+/** Скільки збігів малюємо. 100 — це вже більше, ніж хтось прогортає. */
+const MAX_VISIBLE = 100;
+
+/** Пошук по назві **і** по підказці — інакше «Електроніка» не знайде своїх нащадків. */
+function matches(option: ComboboxOption, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") {
+    return true;
+  }
+  return `${option.label} ${option.hint ?? ""}`.toLowerCase().includes(needle);
+}
+
+export function ComboboxField({
+  name,
+  label,
+  options,
+  placeholder,
+  description,
+  disabled = false,
+  isLoading = false,
+}: {
+  name: string;
+  label: string;
+  options: readonly ComboboxOption[];
+  placeholder?: string;
+  description?: ReactNode;
+  disabled?: boolean;
+  isLoading?: boolean;
+}) {
+  const { control, formState } = useFormContext();
+  const error = fieldErrorMessage(formState.errors, name);
+  const id = useId();
+  const descriptionId = `${id}-description`;
+  const errorId = `${id}-error`;
+
+  // Фільтрує сам `Combobox` — ми лише повторюємо його підрахунок, щоб знати,
+  // чи є що ховати за межею `MAX_VISIBLE`. Інакше підказка «показано перші
+  // 100 з 2202» світилася б і тоді, коли збігів насправді два.
+  const [query, setQuery] = useState("");
+  const matchedCount = options.filter((option) => matches(option, query)).length;
+
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Controller
+        control={control}
+        name={name}
+        render={({ field }) => {
+          const current = String(field.value ?? "");
+          const selected = resolveSelected(options, current);
+          // Синтетичний варіант домішується до списку, щоб `Combobox` мав що
+          // показати в інпуті: без нього обране значення виглядало б порожнім.
+          const items = selected && !options.includes(selected) ? [selected, ...options] : options;
+
+          return (
+            <Combobox
+              items={items}
+              value={selected}
+              onValueChange={(option: ComboboxOption | null) => field.onChange(option?.value ?? "")}
+              isItemEqualToValue={(a: ComboboxOption, b: ComboboxOption) => a.value === b.value}
+              filter={matches}
+              limit={MAX_VISIBLE}
+              onInputValueChange={setQuery}
+              disabled={disabled || isLoading}
+            >
+              <ComboboxInput
+                id={id}
+                ref={field.ref}
+                onBlur={field.onBlur}
+                placeholder={isLoading ? "Завантажуємо…" : placeholder}
+                disabled={disabled || isLoading}
+                showClear={selected !== null}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={
+                  [description ? descriptionId : null, error ? errorId : null]
+                    .filter(Boolean)
+                    .join(" ") || undefined
+                }
+                className="h-10 w-full md:h-9"
+              />
+              <ComboboxContent>
+                <ComboboxEmpty>Нічого не знайдено</ComboboxEmpty>
+                <ComboboxList>
+                  {(option: ComboboxOption) => (
+                    <ComboboxItem key={option.value} value={option}>
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{option.label}</span>
+                        {option.hint ? (
+                          <span className="text-muted-foreground truncate text-xs">
+                            {option.hint}
+                          </span>
+                        ) : null}
+                      </span>
+                    </ComboboxItem>
+                  )}
+                </ComboboxList>
+                {matchedCount > MAX_VISIBLE ? (
+                  <p className="text-muted-foreground border-t px-3 py-2 text-xs">
+                    Показано перші {MAX_VISIBLE} з {matchedCount} — уточніть запит.
+                  </p>
+                ) : null}
+              </ComboboxContent>
+            </Combobox>
+          );
+        }}
+      />
+      {description ? <FieldDescription id={descriptionId}>{description}</FieldDescription> : null}
+      <FieldError id={errorId}>{error}</FieldError>
+    </Field>
+  );
+}
+
+/** Обраний варіант зі списку або «сирий id», якщо довідника ще (чи вже) немає. */
+function resolveSelected(options: readonly ComboboxOption[], value: string): ComboboxOption | null {
+  if (value === "") {
+    return null;
+  }
+  return options.find((option) => option.value === value) ?? { value, label: `#${value}` };
+}

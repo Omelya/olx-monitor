@@ -1,0 +1,357 @@
+"""Схеми фільтрів — включно з `FilterParams`, схемою пошукових параметрів OLX.
+
+Про `FilterParams`. Поля названі **не з голови**: усі вони звірені з розвідкою
+внутрішнього API OLX (`docs/olx-api/README.md`, §3.1 — там перелічені лише
+параметри, перевірені особисто, зі зміною `visible_total_count`). Відповідність
+наша ↔ OLX:
+
+| Тут | Параметр OLX |
+|---|---|
+| `query` | `query` |
+| `category_id` | `category_id` |
+| `region_id` / `city_id` / `district_id` | так само |
+| `price_from` / `price_to` | `filter_float_price:from` / `:to` |
+| `currency` | `currency` |
+| `state` | `filter_enum_state[N]` |
+| `owner_type` | `owner_type` |
+| `sort_by` | `sort_by` |
+
+Ми зберігаємо **свої** імена, а не сирі OLX-параметри: сирі містять `:` і `[]`,
+незручні і як ключі JSON, і як поля згенерованого TypeScript-клієнта.
+Перекладає їх fetcher — саме він знає поточний діалект OLX.
+
+⚠️ Головний ризик, задокументований у §3.2 розвідки: **OLX мовчки ігнорує
+невідомі параметри**. Помилка в назві не дасть ні 400, ні попередження — фільтр
+просто працюватиме ширше, ніж очікує користувач. Тому `extra="allow"` тут не
+означає «клади що хочеш»: додаткові ключі мусять виглядати як справжні
+категорійні фільтри OLX (`filter_enum_*`, `filter_float_*`), інакше друкарська
+помилка тихо осіла б у БД.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated, Any, Final
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.core.config import settings
+
+
+class OwnerType(StrEnum):
+    """`owner_type` — хто подав оголошення."""
+
+    PRIVATE = "private"
+    BUSINESS = "business"
+
+
+class ItemState(StrEnum):
+    """`filter_enum_state` — стан товару."""
+
+    NEW = "new"
+    USED = "used"
+
+
+class SortBy(StrEnum):
+    """`sort_by`. Перелічені лише три перевірені значення (розвідка, §3.1).
+
+    ⚠️ `CREATED_AT_DESC` сортує **не** за датою створення, а за часом останнього
+    підняття (§6.1), тому новизну однаково доводиться визначати на нашому боці.
+    """
+
+    CREATED_AT_DESC = "created_at:desc"
+    PRICE_ASC = "filter_float_price:asc"
+    PRICE_DESC = "filter_float_price:desc"
+
+
+class Currency(StrEnum):
+    """Валюта ціни. OLX параметр приймає, але впливу на вибірку не помічено (§3.1)."""
+
+    UAH = "UAH"
+    USD = "USD"
+    EUR = "EUR"
+
+
+#: Межа ціни у фільтрі. `float`, а не `Decimal`, — і це не порушує домовленість
+#: «гроші рахуємо в Numeric» з `docs/schema.md`: та домовленість про **суми**
+#: (колонка `listings.price`), а тут — межа пошуку. Її ніколи не додають і не
+#: множать, вона лежить у JSONB, а в самому OLX цей параметр так і зветься —
+#: `filter_float_price:from` (§3.1 розвідки).
+#:
+#: Практичний наслідок: Pydantic валідує `Decimal` як «число **або** рядок», і
+#: схема запиту розійшлася б зі схемою відповіді — у OpenAPI з'явилися б
+#: `FilterParams-Input` і `FilterParams-Output`, а в згенерованому клієнті —
+#: два різні типи замість одного.
+Price = Annotated[float, Field(ge=0, le=1e12)]
+
+#: Дозволена форма додаткових ключів: категорійні фільтри OLX
+#: (`return_filters=true` віддає їх перелік для конкретної категорії, §4.2).
+_EXTRA_KEY_RE: Final = re.compile(r"^filter_(enum|float)_[a-z0-9_]+(:(from|to))?$")
+_SCALAR_TYPES: Final = (str, int, float, bool)
+
+
+class FilterParams(BaseModel):
+    """Параметри пошуку OLX.
+
+    Мінімум один зі звужувальних параметрів (`query`, `category_id`,
+    `region_id`, `city_id`) обов'язковий: фільтр без жодного з них означає
+    «уся видача OLX» — і користувачу це не потрібно, і для OLX це найдорожчий
+    можливий запит.
+    """
+
+    model_config = ConfigDict(
+        # Категорійні фільтри OLX залежать від категорії, і перелічити їх у
+        # схемі неможливо — див. докстрінг модуля.
+        extra="allow",
+        json_schema_extra={
+            "examples": [
+                {
+                    "query": "iphone 15",
+                    "category_id": 85,
+                    "region_id": 25,
+                    "city_id": 268,
+                    "price_from": 5000,
+                    "price_to": 20000,
+                    "currency": "UAH",
+                    "state": ["used"],
+                    "owner_type": "private",
+                }
+            ]
+        },
+    )
+
+    query: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Повнотекстовий пошук",
+        examples=["iphone 15"],
+    )
+    category_id: int | None = Field(
+        default=None,
+        gt=0,
+        description="Категорія OLX. Єдиний параметр, який OLX валідує строго: неіснуючий id → 400.",
+        examples=[85],
+    )
+    region_id: int | None = Field(
+        default=None, gt=0, description="Область (`/geo-encoder/regions/`)", examples=[25]
+    )
+    city_id: int | None = Field(default=None, gt=0, description="Місто", examples=[268])
+    district_id: int | None = Field(
+        default=None,
+        gt=0,
+        description="Район міста; має сенс лише разом із `city_id`",
+        examples=[17],
+    )
+    price_from: Price | None = Field(
+        default=None, description="Ціна від, у валюті оголошення", examples=[5000]
+    )
+    price_to: Price | None = Field(default=None, description="Ціна до", examples=[20000])
+    currency: Currency | None = Field(
+        default=None, description="Валюта ціни", examples=[Currency.UAH]
+    )
+    state: list[ItemState] | None = Field(
+        default=None,
+        description="Стан товару; порожній список = без обмеження",
+        examples=[["used"]],
+    )
+    owner_type: OwnerType | None = Field(
+        default=None, description="Тип продавця", examples=[OwnerType.PRIVATE]
+    )
+    sort_by: SortBy | None = Field(
+        default=None,
+        description="Сортування видачі OLX. Не впливає на визначення новизни.",
+        examples=[SortBy.CREATED_AT_DESC],
+    )
+
+    @field_validator("query", mode="after")
+    @classmethod
+    def _strip_query(cls, value: str | None) -> str | None:
+        stripped = value.strip() if value else None
+        return stripped or None
+
+    @model_validator(mode="after")
+    def _check_extra_keys(self) -> FilterParams:
+        """Не дати друкарській помилці тихо осісти в JSONB (див. §3.2 розвідки)."""
+        for key, value in (self.model_extra or {}).items():
+            if not _EXTRA_KEY_RE.match(key):
+                raise ValueError(
+                    f"невідомий параметр {key!r}: додаткові ключі мають бути "
+                    "категорійними фільтрами OLX (filter_enum_* / filter_float_*)"
+                )
+            items = value if isinstance(value, list) else [value]
+            if not all(isinstance(item, _SCALAR_TYPES) for item in items):
+                raise ValueError(
+                    f"значення параметра {key!r} має бути скаляром або списком скалярів"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _check_price_range(self) -> FilterParams:
+        if (
+            self.price_from is not None
+            and self.price_to is not None
+            and self.price_from > self.price_to
+        ):
+            raise ValueError("price_from не може бути більшим за price_to")
+        return self
+
+    @model_validator(mode="after")
+    def _check_district_needs_city(self) -> FilterParams:
+        if self.district_id is not None and self.city_id is None:
+            raise ValueError("district_id має сенс лише разом із city_id")
+        return self
+
+    @model_validator(mode="after")
+    def _check_not_empty(self) -> FilterParams:
+        narrowing = (self.query, self.category_id, self.region_id, self.city_id)
+        if all(value is None for value in narrowing):
+            raise ValueError(
+                "потрібен хоча б один зі звужувальних параметрів: "
+                "query, category_id, region_id або city_id"
+            )
+        return self
+
+
+def _validate_name(value: str) -> str:
+    """Ім'я без пробілів по краях і не порожнє після обрізання."""
+    name = value.strip()
+    if not name:
+        raise ValueError("ім'я фільтра не може бути порожнім")
+    return name
+
+
+FilterName = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=200,
+        description="Людська назва фільтра",
+        examples=["iPhone 15 у Києві до 20 000"],
+    ),
+]
+
+CheckInterval = Annotated[
+    int,
+    Field(
+        ge=settings.min_check_interval_seconds,
+        le=settings.max_check_interval_seconds,
+        description=(
+            f"Періодичність перевірки, секунди. Мінімум "
+            f"{settings.min_check_interval_seconds} — в OLX ходимо консервативно."
+        ),
+        examples=[300],
+    ),
+]
+
+
+class FilterCreate(BaseModel):
+    """Тіло `POST /filters`."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "name": "iPhone 15 у Києві до 20 000",
+                    "params": {
+                        "query": "iphone 15",
+                        "category_id": 85,
+                        "city_id": 268,
+                        "price_to": 20000,
+                        "currency": "UAH",
+                    },
+                    "check_interval_seconds": 300,
+                    "is_active": True,
+                }
+            ]
+        },
+    )
+
+    name: FilterName
+    params: FilterParams
+    check_interval_seconds: CheckInterval = 300
+    is_active: bool = Field(default=True, description="Створити одразу увімкненим", examples=[True])
+
+    _normalize_name = field_validator("name", mode="after")(_validate_name)
+
+
+class FilterUpdate(BaseModel):
+    """Тіло `PUT /filters/{filter_id}` — повна заміна редагованих полів.
+
+    Це саме PUT, а не PATCH: `name` і `params` обов'язкові, а не передані
+    `check_interval_seconds`/`is_active` **повертаються до значень за
+    замовчуванням** (300 с і `true`). Щоб просто увімкнути або вимкнути фільтр,
+    існує `PATCH /filters/{filter_id}/active` — він не потребує знання решти полів.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "name": "iPhone 15 Pro у Києві",
+                    "params": {"query": "iphone 15 pro", "category_id": 85, "city_id": 268},
+                    "check_interval_seconds": 600,
+                    "is_active": True,
+                }
+            ]
+        },
+    )
+
+    name: FilterName
+    params: FilterParams
+    check_interval_seconds: CheckInterval = 300
+    is_active: bool = Field(default=True, description="Стан після оновлення", examples=[True])
+
+    _normalize_name = field_validator("name", mode="after")(_validate_name)
+
+
+class FilterActiveUpdate(BaseModel):
+    """Тіло `PATCH /filters/{filter_id}/active`."""
+
+    model_config = ConfigDict(
+        extra="forbid", json_schema_extra={"examples": [{"is_active": False}]}
+    )
+
+    is_active: bool = Field(
+        description="Увімкнути (`true`) чи вимкнути (`false`)", examples=[False]
+    )
+
+
+class FilterRead(BaseModel):
+    """Фільтр так, як його бачить власник."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(description="Ідентифікатор фільтра", examples=[7])
+    name: str = Field(description="Назва", examples=["iPhone 15 у Києві до 20 000"])
+    is_active: bool = Field(description="Чи перевіряє його воркер", examples=[True])
+    params: FilterParams = Field(description="Параметри пошуку OLX")
+    check_interval_seconds: int = Field(
+        description="Періодичність перевірки, секунди", examples=[300]
+    )
+    last_checked_at: datetime | None = Field(
+        default=None,
+        description="Коли воркер востаннє ходив в OLX. `null` — жодного разу.",
+        examples=["2026-08-13T18:30:00Z"],
+    )
+    last_seen_listing_at: datetime | None = Field(
+        default=None,
+        description="`published_at` найсвіжішого баченого оголошення",
+        examples=["2026-08-13T18:29:12Z"],
+    )
+    created_at: datetime = Field(description="Створено (UTC)")
+    updated_at: datetime = Field(description="Востаннє змінено (UTC)")
+
+
+def dump_params(params: FilterParams) -> dict[str, Any]:
+    """`FilterParams` → чистий JSON-словник для колонки `filters.params`.
+
+    `mode="json"` тут обов'язковий: інакше в JSONB поїдуть StrEnum-об'єкти,
+    яких `json.dumps` не вміє. `exclude_none` — щоб не засмічувати рядок
+    двома десятками `null` (у відповіді API вони, навпаки, є: так клієнт
+    бачить повний перелік полів).
+    """
+    return params.model_dump(mode="json", exclude_none=True)

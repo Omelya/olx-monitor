@@ -1,0 +1,152 @@
+"""Celery-задачі опитування фільтрів.
+
+Дві задачі, і поділ між ними принциповий.
+
+`schedule_due_filters` — планувальник. Раз на десяток секунд бере фільтри, яким
+пора, і ставить **по задачі на кожен**. Одна велика задача, яка обходить усі
+фільтри послідовно, виглядала б простіше, але один повільний фільтр (ретраї,
+таймаут) затримав би всіх інших, а падіння на середині залишило б половину
+неопитаною.
+
+`poll_filter` — власне прохід по одному фільтру. Уся бізнес-логіка живе в
+`app/services/polling.py`; тут — координація, якої в сервісі бути не повинно:
+
+* **лок на `filter_id`** з TTL: якщо попереднє опитування ще йде, нове тихо
+  виходить, а не дублює запити в OLX;
+* **глобальна межа одночасних запитів** до OLX (`OlxRequestSlot`) — на весь
+  воркер, а не на процес. Слота немає — задача не чекає, а повертається в
+  чергу з відкладеним стартом: тримати процес воркера очікуванням не можна;
+* **бекоф** після серії невдач — щоб зламаний фільтр не ходив в OLX із тією ж
+  частотою, що й здоровий.
+
+Ввічливість до OLX тримається на трьох незалежних речах: пауза між запитами
+всередині `OlxClient`, рознесення задач у часі при постановці в чергу і
+глобальна межа одночасних запитів.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from celery import shared_task
+from celery.exceptions import MaxRetriesExceededError
+
+from app.core.config import settings
+from app.core.db import session_factory
+from app.core.locks import FilterBackoff, OlxRequestSlot, filter_lock
+from app.core.loop import run_async
+from app.core.redis import redis_client
+from app.olx import OlxClient
+from app.services.polling import FilterPoller, PollResult, PollStatus, select_due_filter_ids
+
+logger = logging.getLogger(__name__)
+
+#: Скільки разів задача спробує дочекатися вільного слота, перш ніж здатися й
+#: лишити фільтр наступному циклу планувальника.
+_BUSY_MAX_RETRIES = 3
+
+
+@shared_task(name="app.tasks.polling.schedule_due_filters", ignore_result=True)
+def schedule_due_filters() -> dict[str, int]:
+    """Поставити в чергу опитування всіх фільтрів, яким пора."""
+    filter_ids = run_async(_due_filter_ids())
+    for index, filter_id in enumerate(filter_ids):
+        poll_filter.apply_async(args=(filter_id,), countdown=_spread(index))
+    if filter_ids:
+        logger.info("Заплановано опитування %s фільтрів: %s", len(filter_ids), filter_ids)
+    return {"scheduled": len(filter_ids)}
+
+
+@shared_task(bind=True, name="app.tasks.polling.poll_filter")
+def poll_filter(self: Any, filter_id: int) -> dict[str, Any]:
+    """Один прохід по фільтру: OLX → `listings` → `filter_matches` → `notifications`."""
+    result = run_async(_poll(filter_id))
+    if result is not None:
+        return result.as_dict()
+    # Усі слоти зайняті. Це не помилка, а нормальна робота обмежувача: пробуємо
+    # трохи пізніше, замість ставити в чергу ще один запит до OLX.
+    try:
+        raise self.retry(countdown=_busy_delay(), max_retries=_BUSY_MAX_RETRIES)
+    except MaxRetriesExceededError:
+        logger.warning("Фільтр %s: усі слоти запитів до OLX зайняті — пропускаю цикл", filter_id)
+    return {"filter_id": filter_id, "status": "busy"}
+
+
+async def _due_filter_ids() -> list[int]:
+    """Кому пора — за вирахуванням тих, хто зараз на бекофі після невдач."""
+    async with session_factory() as session:
+        filter_ids = await select_due_filter_ids(
+            session, limit=settings.filter_scheduler_batch_size
+        )
+    if not filter_ids:
+        return []
+    paused = await _backoff().paused(filter_ids)
+    if paused:
+        logger.info("Пропускаю фільтри на бекофі після невдач: %s", sorted(paused))
+    return [filter_id for filter_id in filter_ids if filter_id not in paused]
+
+
+async def _poll(filter_id: int) -> PollResult | None:
+    """Опитування під локом і слотом. `None` — вільного слота немає."""
+    lock = filter_lock(redis_client, filter_id, ttl_seconds=settings.filter_lock_ttl_seconds)
+    if not await lock.acquire():
+        logger.info("Фільтр %s уже опитується — виходжу", filter_id)
+        return PollResult(filter_id=filter_id, status=PollStatus.LOCKED)
+
+    try:
+        slot = OlxRequestSlot(
+            redis_client,
+            slots=settings.olx_max_concurrent_requests,
+            ttl_seconds=settings.olx_request_slot_ttl_seconds,
+        )
+        if not await slot.acquire():
+            return None
+        try:
+            result = await _run_poll(filter_id)
+        except Exception:
+            # Несподіваний збій має впасти гучно — з трейсбеком у логах. Але
+            # `last_checked_at` при цьому лишається старим, тобто фільтр одразу
+            # знову «пора»; бекоф не дає йому крутитися кожні десять секунд.
+            await _backoff().register_failure(
+                filter_id, base_delay_seconds=settings.min_check_interval_seconds
+            )
+            raise
+        finally:
+            await slot.release()
+    finally:
+        # Лок знімається раніше, ніж пишеться бекоф: бекоф — це стан фільтра,
+        # а не критична секція.
+        await lock.release()
+
+    backoff = _backoff()
+    if result.status is PollStatus.FAILED:
+        await backoff.register_failure(
+            filter_id,
+            base_delay_seconds=result.interval_seconds or settings.min_check_interval_seconds,
+        )
+    else:
+        await backoff.reset(filter_id)
+    return result
+
+
+async def _run_poll(filter_id: int) -> PollResult:
+    # Клієнт створюється на задачу, а не на процес: він тримає пул з'єднань і
+    # власну паузу ввічливості, а спільний стан між задачами тут не потрібен —
+    # частоту й так обмежує слот.
+    async with OlxClient() as olx, session_factory() as session:
+        return await FilterPoller(session, olx).poll(filter_id)
+
+
+def _backoff() -> FilterBackoff:
+    return FilterBackoff(redis_client, max_delay_seconds=settings.filter_backoff_max_seconds)
+
+
+def _spread(index: int) -> float:
+    """Затримка старту i-ї задачі, щоб пачка не пішла в OLX однією секундою."""
+    return min(index * settings.filter_poll_spread_seconds, settings.filter_poll_max_spread_seconds)
+
+
+def _busy_delay() -> float:
+    """Через скільки пробувати, коли всі слоти зайняті."""
+    return max(settings.filter_poll_spread_seconds, 1.0)

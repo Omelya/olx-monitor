@@ -1,0 +1,112 @@
+import { NextResponse, type NextRequest } from "next/server";
+
+import { requestTokenRefresh } from "@/lib/auth/refresh";
+import {
+  ACCESS_TOKEN_COOKIE,
+  REFRESH_TOKEN_COOKIE,
+  clearedTokenCookies,
+  isTokenUsable,
+  tokenCookies,
+  type TokenCookie,
+} from "@/lib/auth/tokens";
+import { DEFAULT_AUTHED_ROUTE, GUEST_ROUTES, LOGIN_ROUTE, safeNextPath } from "@/lib/routes";
+
+/**
+ * Воротар маршрутів і проактивне оновлення токена.
+ *
+ * 1. Неавторизованого із захищеного маршруту відправляє на `/login`
+ *    (із `?next=`, щоб після входу повернути туди, куди він ішов).
+ * 2. Авторизованого з `/login` і `/register` — на `/filters`.
+ * 3. Якщо access-токен протух, а refresh ще живий — тихо міняє пару тут, до
+ *    рендеру сторінки. Під час рендеру RSC куки писати не можна, тому це
+ *    єдине місце, де оновлення непомітне для користувача.
+ *
+ * Оновлення навмисно **не** робиться на префетчах Next.js: бекенд ротує
+ * refresh-токени (старий гасне після обміну), а префетчі летять пачками —
+ * паралельні обміни одним токеном вибили б користувача із сесії.
+ */
+
+function isPrefetch(request: NextRequest): boolean {
+  return (
+    request.headers.get("next-router-prefetch") === "1" ||
+    request.headers.get("purpose") === "prefetch"
+  );
+}
+
+function isGuestRoute(pathname: string): boolean {
+  return GUEST_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`));
+}
+
+function applyCookies(response: NextResponse, cookies: readonly TokenCookie[]): NextResponse {
+  for (const cookie of cookies) {
+    response.cookies.set(cookie.name, cookie.value, cookie.options);
+  }
+  return response;
+}
+
+export async function middleware(request: NextRequest): Promise<NextResponse> {
+  const { pathname, search } = request.nextUrl;
+  const guestRoute = isGuestRoute(pathname);
+
+  const accessToken = request.cookies.get(ACCESS_TOKEN_COOKIE)?.value;
+  const refreshToken = request.cookies.get(REFRESH_TOKEN_COOKIE)?.value;
+
+  let authenticated = isTokenUsable(accessToken);
+  let renewed: TokenCookie[] | null = null;
+  let sessionRejected = false;
+
+  if (!authenticated && refreshToken) {
+    if (isPrefetch(request)) {
+      // Не витрачаємо одноразовий refresh на префетч — справжня навігація
+      // оновить пару сама.
+      return NextResponse.next();
+    }
+    const outcome = await requestTokenRefresh(refreshToken);
+    if (outcome.status === "renewed") {
+      renewed = [...tokenCookies(outcome.tokens)];
+      request.cookies.set(ACCESS_TOKEN_COOKIE, outcome.tokens.access_token);
+      request.cookies.set(REFRESH_TOKEN_COOKIE, outcome.tokens.refresh_token);
+      authenticated = true;
+    } else if (outcome.status === "rejected") {
+      sessionRejected = true;
+    }
+  }
+
+  if (!authenticated && !guestRoute) {
+    const target = request.nextUrl.clone();
+    target.pathname = LOGIN_ROUTE;
+    target.search = "";
+    const from = safeNextPath(`${pathname}${search}`);
+    if (from) {
+      target.searchParams.set("next", from);
+    }
+    if (sessionRejected || refreshToken) {
+      target.searchParams.set("reason", "expired");
+    }
+    const response = NextResponse.redirect(target);
+    // Мертві куки стираємо, щоб на кожній наступній сторінці не ходити
+    // по новий токен даремно.
+    return sessionRejected ? applyCookies(response, clearedTokenCookies()) : response;
+  }
+
+  if (authenticated && guestRoute) {
+    const next = safeNextPath(request.nextUrl.searchParams.get("next")) ?? DEFAULT_AUTHED_ROUTE;
+    const target = new URL(next, request.nextUrl);
+    return applyCookies(NextResponse.redirect(target), renewed ?? []);
+  }
+
+  // `{ request }` обов'язковий: інакше сторінка відрендериться зі старою,
+  // уже протухлою кукою, і апікол усередині RSC отримає 401.
+  return applyCookies(NextResponse.next({ request }), renewed ?? []);
+}
+
+export const config = {
+  matcher: [
+    /*
+     * Усе, крім:
+     *  - `/api/*` — власні Route Handler-и (вхід/вихід мають працювати без сесії);
+     *  - службової статики Next.js та файлів із розширенням.
+     */
+    "/((?!api/|_next/static|_next/image|favicon.ico|.*\\.[\\w]+$).*)",
+  ],
+};

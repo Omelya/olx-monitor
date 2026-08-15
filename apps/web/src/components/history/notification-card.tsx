@@ -1,0 +1,202 @@
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CheckIcon,
+  ClockIcon,
+  ImageOffIcon,
+  PencilLineIcon,
+  SendIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
+import Link from "next/link";
+
+import { RelativeTime } from "@/components/relative-time";
+import { Badge } from "@/components/ui/badge";
+import type { NotificationRead } from "@/lib/api/types";
+import { formatMoney, priceDirection } from "@/lib/format";
+import { CHANNELS_ROUTE } from "@/lib/routes";
+
+/**
+ * Один рядок історії: що надіслали, чим це закінчилося і що з тим оголошенням
+ * стало потім.
+ *
+ * Головне тут — два зрізи одного оголошення поруч. Ціна на момент сповіщення
+ * показується **закресленою** поряд з поточною, а не в окремому полі: інакше
+ * читачу довелося б порівнювати два числа самому.
+ */
+export function NotificationCard({ item }: { item: NotificationRead }) {
+  const { listing } = item;
+  const priceNow = formatMoney(listing.price, listing.currency);
+  const priceThen = formatMoney(item.price_at_notification, item.currency_at_notification);
+  const direction = priceDirection(
+    item.price_at_notification,
+    listing.price,
+    item.currency_at_notification,
+    listing.currency,
+  );
+
+  return (
+    <li className="bg-card rounded-xl border p-3 sm:p-4">
+      <div className="flex gap-3">
+        <Thumbnail url={listing.photo_url} title={listing.title} />
+
+        <div className="min-w-0 flex-1 space-y-2">
+          <h3 className="leading-snug font-medium">
+            <a
+              href={listing.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
+            >
+              {listing.title}
+            </a>
+          </h3>
+
+          <ul className="flex flex-wrap gap-1.5">
+            <li>
+              <StatusBadge item={item} />
+            </li>
+            {item.price_changed ? (
+              <li>
+                <Badge variant="outline" className="gap-1">
+                  {direction === "down" ? (
+                    <ArrowDownIcon aria-hidden data-icon="inline-start" />
+                  ) : direction === "up" ? (
+                    <ArrowUpIcon aria-hidden data-icon="inline-start" />
+                  ) : null}
+                  Ціна змінилася
+                </Badge>
+              </li>
+            ) : null}
+            {item.description_changed ? (
+              <li>
+                <Badge variant="outline" className="gap-1">
+                  <PencilLineIcon aria-hidden data-icon="inline-start" />
+                  Опис змінено
+                </Badge>
+              </li>
+            ) : null}
+          </ul>
+
+          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+            {item.price_changed && priceThen ? (
+              <span className="text-muted-foreground line-through">{priceThen}</span>
+            ) : null}
+            <span className="font-medium">{priceNow ?? "Ціну не вказано"}</span>
+          </p>
+        </div>
+      </div>
+
+      <Delivery item={item} />
+    </li>
+  );
+}
+
+/**
+ * Мініатюра першого фото.
+ *
+ * Звичайний `<img>`, а не `next/image`: посилання вже приходить з CDN OLX
+ * рівно того розміру, який нам потрібен (його підставляє бекенд), тож
+ * оптимізатору Next нічого додати — він лише проксіював би чужий CDN через
+ * наш сервер і додав ще одну точку відмови.
+ */
+function Thumbnail({ url, title }: { url: string | null | undefined; title: string }) {
+  if (!url) {
+    return (
+      <div className="bg-muted text-muted-foreground flex size-20 shrink-0 items-center justify-center rounded-lg sm:size-24">
+        <ImageOffIcon aria-hidden className="size-5" />
+        <span className="sr-only">Без фото</span>
+      </div>
+    );
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- див. докстрінг вище
+    <img
+      src={url}
+      alt={title}
+      loading="lazy"
+      decoding="async"
+      className="bg-muted size-20 shrink-0 rounded-lg object-cover sm:size-24"
+    />
+  );
+}
+
+/** Що з оголошенням зараз: ще продається, знято чи перевірити не вдалося. */
+function StatusBadge({ item }: { item: NotificationRead }) {
+  switch (item.listing.status) {
+    case "removed":
+      return <Badge variant="destructive">Видалено</Badge>;
+    case "unknown":
+      return <Badge variant="outline">Стан невідомий</Badge>;
+    default:
+      return <Badge variant="secondary">Активне</Badge>;
+  }
+}
+
+/**
+ * Підвал картки: коли знайшли, який фільтр і чим закінчилася доставка.
+ *
+ * ⚠️ `failed` через непідключений Telegram — це не збій сервісу, а найчастіший
+ * стан у того, хто ще не дійшов до `/channels`. Тому він показується підказкою
+ * з посиланням, а не червоною помилкою: лякати користувача власною
+ * ненастроєною прив'язкою немає за що.
+ */
+function Delivery({ item }: { item: NotificationRead }) {
+  return (
+    <div className="mt-3 space-y-2">
+      <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="inline-flex min-w-0 items-center gap-1">
+          <ClockIcon aria-hidden className="size-3.5 shrink-0" />
+          <RelativeTime iso={item.created_at} />
+        </span>
+        <span className="max-w-full min-w-0 truncate">фільтр «{item.filter.name}»</span>
+        <DeliveryStatus item={item} />
+      </div>
+
+      {item.failure === "no_channel" ? (
+        <p className="bg-muted/60 text-muted-foreground rounded-lg px-3 py-2 text-xs leading-relaxed">
+          Оголошення знайшлося, але надіслати його нікуди — Telegram ще не підключений.{" "}
+          <Link href={CHANNELS_ROUTE} className="text-foreground font-medium underline">
+            Підключити канал
+          </Link>
+        </p>
+      ) : null}
+
+      {item.failure === "send_failed" ? (
+        <p className="bg-destructive/5 text-muted-foreground rounded-lg px-3 py-2 text-xs leading-relaxed">
+          Не вдалося доставити: {item.error ?? "невідома помилка"}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function DeliveryStatus({ item }: { item: NotificationRead }) {
+  if (item.delivery_status === "sent") {
+    return (
+      <span className="ml-auto inline-flex items-center gap-1">
+        <CheckIcon aria-hidden className="size-3.5 shrink-0" />
+        надіслано
+        {item.sent_at ? (
+          <>
+            {" "}
+            <RelativeTime iso={item.sent_at} />
+          </>
+        ) : null}
+      </span>
+    );
+  }
+  if (item.delivery_status === "pending") {
+    return (
+      <span className="ml-auto inline-flex items-center gap-1">
+        <SendIcon aria-hidden className="size-3.5 shrink-0" />у черзі на відправку
+      </span>
+    );
+  }
+  return (
+    <span className="ml-auto inline-flex items-center gap-1">
+      <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+      не надіслано
+    </span>
+  );
+}

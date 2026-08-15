@@ -1,0 +1,48 @@
+"""Користувач сервісу."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from sqlalchemy import Boolean, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base
+from app.models.mixins import IdMixin, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.filter import Filter
+    from app.models.notification import Notification
+    from app.models.notification_channel import NotificationChannel
+    from app.models.telegram_account import TelegramAccount
+
+
+class User(IdMixin, TimestampMixin, Base):
+    """Обліковий запис: реєстрація через email + пароль."""
+
+    __tablename__ = "users"
+
+    #: Нормалізований (lowercase, обрізаний) email — за це відповідає рівень
+    #: застосунку, БД лише тримає унікальність.
+    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    #: Хеш пароля разом з алгоритмом і сіллю (PHC-рядок, напр. argon2id).
+    password_hash: Mapped[str] = mapped_column(nullable=False)
+    #: Деактивований користувач лишається в БД, але не логіниться і не
+    #: отримує сповіщень — воркер має перевіряти цей прапорець.
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
+
+    telegram_accounts: Mapped[list[TelegramAccount]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    channels: Mapped[list[NotificationChannel]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    filters: Mapped[list[Filter]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    notifications: Mapped[list[Notification]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    def __repr__(self) -> str:
+        return f"<User id={self.id} email={self.email!r}>"

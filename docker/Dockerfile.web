@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1.7
+# Next.js 15 (App Router) — dev-стадія з hot reload і prod-стадія на standalone-виводі.
+#
+# Контекст збірки — корінь репозиторію.
+
+ARG NODE_VERSION=22
+ARG PNPM_VERSION=10.34.5
+
+# ──────────────────────────────── base ────────────────────────────────
+FROM node:${NODE_VERSION}-alpine AS base
+ARG PNPM_VERSION
+
+# Ставимо pnpm напряму через npm: corepack вимагає мережевої перевірки
+# підписів, яка ламає збірку при розбіжності версій.
+RUN npm install --global "pnpm@${PNPM_VERSION}"
+
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    PNPM_HOME=/pnpm \
+    PATH=/pnpm:$PATH
+
+WORKDIR /app
+
+# ──────────────────────────────── deps ────────────────────────────────
+FROM base AS deps
+
+COPY apps/web/package.json apps/web/pnpm-lock.yaml ./
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile
+
+# ──────────────────────────────── dev ─────────────────────────────────
+# Використовується docker-compose.override.yml: код монтується томом.
+FROM deps AS dev
+
+COPY apps/web/ ./
+
+EXPOSE 3000
+ENV PORT=3000 HOSTNAME=0.0.0.0
+CMD ["pnpm", "dev"]
+
+# ─────────────────────────────── builder ──────────────────────────────
+FROM deps AS builder
+
+COPY apps/web/ ./
+
+# NEXT_PUBLIC_* вшивається в бандл на етапі збірки, тому приходить як build-arg.
+ARG NEXT_PUBLIC_API_URL=http://localhost:8000
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NODE_ENV=production
+
+RUN pnpm build
+
+# ─────────────────────────────── runner ───────────────────────────────
+FROM node:${NODE_VERSION}-alpine AS runner
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+
+WORKDIR /app
+
+RUN addgroup --system --gid 1001 nodejs \
+    && adduser --system --uid 1001 --ingroup nodejs nextjs
+
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+
+USER nextjs
+
+EXPOSE 3000
+CMD ["node", "server.js"]
