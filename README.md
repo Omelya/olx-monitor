@@ -58,10 +58,15 @@ apps/
       middleware.ts  # редіректи за станом сесії + оновлення access-токена
 docs/
   schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
-docker/           # Dockerfile.api, Dockerfile.web
+  deploy.md       # bootstrap VPS з нуля, GitHub Secrets, діагностика деплою
+docker/           # Dockerfile.api, Dockerfile.web, Caddyfile
 docker-compose.yml           # базовий стек (prod-подібний)
 docker-compose.override.yml  # dev: hot reload + проброс портів postgres/redis
+docker-compose.prod.yml      # прод-оверлей: образи з GHCR, Caddy, закриті порти
+scripts/
+  bootstrap-vps.sh # ідемпотентний bootstrap чистого VPS під деплой
 Makefile
+.github/workflows/ # ci.yml (lint/test/typecheck), deploy.yml (build + SSH-деплой)
 ```
 
 ## Вимоги
@@ -692,6 +697,19 @@ make prod-pull && make prod-migrate && make prod-up && make prod-health
 > Оверлей використовує теги `!reset`, тому потрібен Docker Compose ≥ 2.24.
 > На старішій версії він не прочитається зовсім — і це навмисно краще, ніж
 > мовчки піднятий стек із відкритим портом 8000.
+
+## Деплой
+
+Push у `main` проходить CI, збирає образи `api` і `web` у GHCR під тегом SHA
+коміту й котить їх на VPS по SSH: `.github/workflows/deploy.yml` (гейт —
+`.github/workflows/ci.yml`, той самий workflow, що й на PR). VPS сам нічого
+не збирає — лише тягне готові образи.
+
+Як підняти чистий VPS під це (Docker, SSH-ключ для Actions, файрвол, DNS),
+що завести в GitHub Secrets (окремо — `PROD_ENV`, це весь файл `.env`
+одним блоком) і як діагностувати перший деплой — детально в
+[`docs/deploy.md`](docs/deploy.md). Частину bootstrap-кроків автоматизує
+[`scripts/bootstrap-vps.sh`](scripts/bootstrap-vps.sh).
 
 ## Що далі
 
