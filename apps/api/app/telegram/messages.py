@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import html
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from app.core.config import settings
 from app.models import Listing
@@ -42,7 +42,15 @@ from app.notifications import (
     format_percent,
     shorten,
 )
-from app.services.price_drop import PriceDrop
+
+# ⚠️ Тільки для типів. Справжній імпорт `app.services.*` звідси замикає коло:
+# `app.telegram` тягне цей модуль зі свого `__init__`, той — `app.services`,
+# а `app.services.channels` імпортує `TelegramSender` із `app.telegram`, який
+# на той момент ініціалізований лише наполовину. Ламається на процесі, який
+# починає саме з `app.telegram` — тобто на боті (`python -m app.bot`), а не на
+# API. Та й напрямок залежності тут зворотний: транспорт не має знати сервіси.
+if TYPE_CHECKING:
+    from app.services.price_drop import PriceDrop
 
 #: Ліміти Telegram (Bot API, `sendPhoto.caption` і `sendMessage.text`).
 CAPTION_LIMIT: Final = 1024
