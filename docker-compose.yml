@@ -1,0 +1,193 @@
+name: ${COMPOSE_PROJECT_NAME:-olx-monitor}
+
+# ─────────────────────────── спільні фрагменти ───────────────────────────
+# api, worker і beat — це один образ і один набір env; різниця лише в команді.
+
+x-api-environment: &api-environment
+  ENVIRONMENT: ${ENVIRONMENT:-local}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  POSTGRES_USER: ${POSTGRES_USER:-olx}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olx}
+  POSTGRES_DB: ${POSTGRES_DB:-olx_monitor}
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  REDIS_DB: ${REDIS_DB:-0}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  # Воркер: опитування фільтрів. Решта параметрів (локи, бекоф, рознесення
+  # задач у часі) має розумні дефолти в app/core/config.py — у compose винесене
+  # лише те, що справді доводиться крутити.
+  FILTER_SCHEDULER_INTERVAL_SECONDS: ${FILTER_SCHEDULER_INTERVAL_SECONDS:-10}
+  OLX_MAX_PAGES_PER_POLL: ${OLX_MAX_PAGES_PER_POLL:-3}
+  OLX_MAX_CONCURRENT_REQUESTS: ${OLX_MAX_CONCURRENT_REQUESTS:-2}
+  LISTING_MAX_AGE_DAYS: ${LISTING_MAX_AGE_DAYS:-3}
+  # Трекінг стану відомих оголошень. Бюджет — це прямо кількість запитів до
+  # OLX за прохід (один на оголошення), тому він у compose, а не лише в коді.
+  LISTING_TRACKER_INTERVAL_SECONDS: ${LISTING_TRACKER_INTERVAL_SECONDS:-300}
+  LISTING_TRACKER_BATCH_SIZE: ${LISTING_TRACKER_BATCH_SIZE:-25}
+  # Дедуплікація. Хешування фото — окрема задача за бюджетом; пороги пошуку
+  # калібровані на реальних даних, тому послаблювати їх наосліп не варто
+  # (див. README, «Дедуплікація» і scripts/dedup_report.py).
+  PHOTO_HASH_INTERVAL_SECONDS: ${PHOTO_HASH_INTERVAL_SECONDS:-60}
+  PHOTO_HASH_BATCH_SIZE: ${PHOTO_HASH_BATCH_SIZE:-200}
+  PHOTO_HASH_CONCURRENCY: ${PHOTO_HASH_CONCURRENCY:-4}
+  PHOTO_MIN_REQUEST_INTERVAL_SECONDS: ${PHOTO_MIN_REQUEST_INTERVAL_SECONDS:-0.25}
+  DEDUP_PHASH_MAX_DISTANCE: ${DEDUP_PHASH_MAX_DISTANCE:-6}
+  DEDUP_COMMON_PHOTO_MIN_LISTINGS: ${DEDUP_COMMON_PHOTO_MIN_LISTINGS:-3}
+  DEDUP_TITLE_IDENTICAL: ${DEDUP_TITLE_IDENTICAL:-0.90}
+  # Telegram. Порожній токен — штатний стан: бот не стартує, доставка мовчки
+  # пропускає цикл, решта стека працює як завжди. @username потрібен лише для
+  # deep link — якщо його не задати, застосунок спитає Telegram сам.
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+  NOTIFICATION_DELIVERY_INTERVAL_SECONDS: ${NOTIFICATION_DELIVERY_INTERVAL_SECONDS:-15}
+  TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN: ${TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN:-10}
+  # Дефолту навмисно немає: секрет приходить лише з .env (`make env` його
+  # генерує). Порожній припустимий тільки локально — тоді API згенерує
+  # тимчасовий і напише про це в лог.
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+  ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+  REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-2592000}
+  MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
+  MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
+  # Клієнт до OLX. User-Agent сюди свідомо не винесений: порожнє значення
+  # перетерло б робочий дефолт, а з бібліотечним UA WAF віддає 403.
+  OLX_BASE_URL: ${OLX_BASE_URL:-https://www.olx.ua}
+  OLX_TIMEOUT_SECONDS: ${OLX_TIMEOUT_SECONDS:-15}
+  OLX_MIN_REQUEST_INTERVAL_SECONDS: ${OLX_MIN_REQUEST_INTERVAL_SECONDS:-2}
+  OLX_MAX_RETRIES: ${OLX_MAX_RETRIES:-3}
+  # Довідники OLX: строк свіжості кешу і строк його зберігання як резерву.
+  DICTIONARY_CACHE_TTL_SECONDS: ${DICTIONARY_CACHE_TTL_SECONDS:-604800}
+  DICTIONARY_CACHE_RETENTION_SECONDS: ${DICTIONARY_CACHE_RETENTION_SECONDS:-7776000}
+
+x-api-service: &api-service
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.api
+    target: prod
+  image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-api:${IMAGE_TAG:-latest}
+  restart: unless-stopped
+  environment: *api-environment
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks: [backend]
+
+services:
+  # ─────────────────────────────── postgres ──────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-olx}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olx}
+      POSTGRES_DB: ${POSTGRES_DB:-olx_monitor}
+      # Дані лежать у підкаталозі, щоб іменований том не конфліктував із lost+found.
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-olx} -d ${POSTGRES_DB:-olx_monitor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [backend]
+
+  # ──────────────────────────────── redis ────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks: [backend]
+
+  # ───────────────────────────────── api ─────────────────────────────────
+  api:
+    <<: *api-service
+    command:
+      ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request
+          sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5).status == 200 else 1)
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 20s
+
+  # ──────────────────────────────── worker ───────────────────────────────
+  worker:
+    <<: *api-service
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
+
+  # ───────────────────────────────── beat ────────────────────────────────
+  beat:
+    <<: *api-service
+    # Розклад пишемо в /tmp: у dev-режимі /app — це змонтований том із репо.
+    command:
+      - celery
+      - -A
+      - app.worker.celery_app
+      - beat
+      - --loglevel=info
+      - --schedule=/tmp/celerybeat-schedule
+      - --pidfile=
+
+  # ────────────────────────────────── bot ────────────────────────────────
+  # Той самий образ, що api/worker/beat, — інший entrypoint. Long polling,
+  # без вебхука: публічного домену для нього ще немає.
+  bot:
+    <<: *api-service
+    command: ["python", "-m", "app.bot"]
+    # НЕ `unless-stopped`: без токена бот свідомо виходить з кодом 0, і
+    # перезапускати його щосекунди немає сенсу — це стан конфігурації, а не
+    # збій. Справжнє падіння (код ≠ 0) контейнер усе одно підніме.
+    restart: on-failure
+
+  # ───────────────────────────────── web ─────────────────────────────────
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+      target: runner
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      # Server-side fetch усередині docker-мережі.
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:8000}
+      # Той самий URL, що й build-arg, — щоб браузерні запити теж працювали.
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_started
+    networks: [backend]
+
+volumes:
+  postgres-data:
+  redis-data:
+
+networks:
+  backend:
+    driver: bridge

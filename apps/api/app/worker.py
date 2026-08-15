@@ -1,0 +1,109 @@
+"""Інстанс Celery — entrypoint для worker і beat.
+
+Запускається як:
+    celery -A app.worker.celery_app worker --loglevel=info
+    celery -A app.worker.celery_app beat   --loglevel=info
+
+Обидва процеси живуть у цьому ж пакеті `apps/api` — окремого застосунку
+для черг немає навмисно.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from celery import Celery
+from celery.signals import setup_logging, worker_process_shutdown
+
+from app.core.config import settings
+from app.core.db import dispose_engine
+from app.core.logging import configure_logging
+from app.core.loop import close_loop, run_async
+from app.core.redis import close_redis
+
+celery_app = Celery(
+    "olx_monitor",
+    broker=settings.celery_broker_url,
+    backend=settings.celery_result_backend,
+    include=[
+        "app.tasks.polling",
+        "app.tasks.delivery",
+        "app.tasks.tracking",
+        "app.tasks.dedup",
+    ],
+)
+
+celery_app.conf.update(
+    task_serializer="json",
+    result_serializer="json",
+    accept_content=["json"],
+    timezone="UTC",
+    enable_utc=True,
+    task_track_started=True,
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    worker_prefetch_multiplier=1,
+    result_expires=3600,
+    # Redis може підніматися трохи повільніше за воркер — не падаємо на старті.
+    broker_connection_retry_on_startup=True,
+    # Страховка від зависання: опитування фільтра — це в найгіршому випадку
+    # кілька сторінок із ретраями, тобто хвилини, а не десять хвилин. Задача,
+    # яка перевищила межу, вбивається разом із процесом (його замінить новий),
+    # а лок і слот у Redis звільняються за власним TTL.
+    task_time_limit=600,
+    beat_schedule={
+        # Планувальник опитування. Часто й дешево: сам він лише вибирає з БД
+        # фільтри, яким пора, і ставить по задачі на кожен.
+        "schedule-due-filters": {
+            "task": "app.tasks.polling.schedule_due_filters",
+            "schedule": float(settings.filter_scheduler_interval_seconds),
+            # Черга могла накопичити пропущені тіки, поки beat лежав; виконувати
+            # їх усі підряд немає сенсу — потрібен лише найсвіжіший.
+            "options": {"expires": settings.filter_scheduler_interval_seconds},
+        },
+        # Доставка того, що знайшло опитування. Окрема задача, а не хвіст
+        # `poll_filter`: похід в OLX і похід у Telegram не мають падати разом.
+        "deliver-pending-notifications": {
+            "task": "app.tasks.delivery.deliver_pending_notifications",
+            "schedule": float(settings.notification_delivery_interval_seconds),
+            "options": {"expires": settings.notification_delivery_interval_seconds},
+        },
+        # Трекінг стану вже відомих оголошень: що зникло, що подешевшало.
+        # Тут один запит на КОЖНЕ оголошення, тому прохід обмежений бюджетом
+        # (`LISTING_TRACKER_BATCH_SIZE`), а не «перевірити все, що набралося».
+        "track-known-listings": {
+            "task": "app.tasks.tracking.track_known_listings",
+            "schedule": float(settings.listing_tracker_interval_seconds),
+            "options": {"expires": settings.listing_tracker_interval_seconds},
+        },
+        # Перцептивні хеші фотографій для дедуплікації. Свідомо окремо від
+        # опитування: завантажити картинки — це десятки секунд, і платити ними
+        # під локом на фільтр не можна (`app/tasks/dedup.py`).
+        "hash-pending-photos": {
+            "task": "app.tasks.dedup.hash_pending_photos",
+            "schedule": float(settings.photo_hash_interval_seconds),
+            "options": {"expires": settings.photo_hash_interval_seconds},
+        },
+    },
+)
+
+
+@setup_logging.connect
+def _configure_celery_logging(**_kwargs: Any) -> None:
+    """Єдиний формат логів для API, worker і beat."""
+    configure_logging()
+
+
+@worker_process_shutdown.connect
+def _close_async_resources(**_kwargs: Any) -> None:
+    """Закрити пули БД і Redis разом із циклом, у якому вони створені.
+
+    Задачі виконуються в довгоживучому event loop процесу (`app/core/loop.py`),
+    тож і закривати з'єднання треба в ньому ж — інакше asyncpg лишить по собі
+    попередження про незакриті транспорти.
+    """
+    try:
+        run_async(dispose_engine())
+        run_async(close_redis())
+    finally:
+        close_loop()

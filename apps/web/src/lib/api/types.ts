@@ -1,0 +1,40 @@
+/**
+ * Зручні псевдоніми до типів зі згенерованої схеми.
+ *
+ * `schema.d.ts` руками не правиться — він перегенеровується з `/openapi.json`
+ * (`pnpm generate:api`). Цей файл лише дає коротші імена, щоб решта коду не
+ * писала `components["schemas"]["FilterRead"]` у кожному рядку.
+ */
+
+import type { components } from "./schema";
+
+export type FilterRead = components["schemas"]["FilterRead"];
+export type FilterCreate = components["schemas"]["FilterCreate"];
+export type FilterUpdate = components["schemas"]["FilterUpdate"];
+export type FilterParams = components["schemas"]["FilterParams"];
+export type Currency = components["schemas"]["Currency"];
+export type ItemState = components["schemas"]["ItemState"];
+export type OwnerType = components["schemas"]["OwnerType"];
+export type SortBy = components["schemas"]["SortBy"];
+export type NotificationChannelRead = components["schemas"]["NotificationChannelRead"];
+export type NotificationPage = components["schemas"]["NotificationPage"];
+export type NotificationRead = components["schemas"]["NotificationRead"];
+export type NotificationListing = components["schemas"]["NotificationListing"];
+export type ListingStatus = components["schemas"]["ListingStatus"];
+export type ListingChange = components["schemas"]["ListingChange"];
+export type DeliveryStatus = components["schemas"]["DeliveryStatus"];
+export type DeliveryFailure = components["schemas"]["DeliveryFailure"];
+export type TelegramLinkRead = components["schemas"]["TelegramLinkRead"];
+export type RegionRead = components["schemas"]["RegionRead"];
+export type CityRead = components["schemas"]["CityRead"];
+export type DistrictRead = components["schemas"]["DistrictRead"];
+export type CategoryRead = components["schemas"]["CategoryRead"];
+export type RegionList = components["schemas"]["RegionList"];
+export type CityList = components["schemas"]["CityList"];
+export type DistrictList = components["schemas"]["DistrictList"];
+export type CategoryList = components["schemas"]["CategoryList"];
+export type DictionarySource = components["schemas"]["DictionarySource"];
+export type TokenPair = components["schemas"]["TokenPair"];
+export type UserRead = components["schemas"]["UserRead"];
+export type ErrorResponse = components["schemas"]["ErrorResponse"];
+export type ErrorDetail = components["schemas"]["ErrorDetail"];

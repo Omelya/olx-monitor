@@ -1,0 +1,84 @@
+"""Pydantic-схеми: контракт HTTP-шару.
+
+Моделі SQLAlchemy назовні не віддаються ніколи — між БД і клієнтом завжди
+стоїть схема з цього пакета. Так у відповідь не потрапить `password_hash`
+навіть якщо хтось додасть його в модель.
+"""
+
+from app.schemas.auth import (
+    LoginRequest,
+    LogoutRequest,
+    RefreshRequest,
+    RegisterRequest,
+    TokenPair,
+)
+from app.schemas.channel import (
+    ChannelTestResult,
+    NotificationChannelRead,
+    TelegramLinkRead,
+)
+from app.schemas.dictionary import (
+    CategoryList,
+    CategoryRead,
+    CityList,
+    CityRead,
+    DictionarySource,
+    DistrictList,
+    DistrictRead,
+    RegionList,
+    RegionRead,
+)
+from app.schemas.filter import (
+    FilterActiveUpdate,
+    FilterCreate,
+    FilterParams,
+    FilterRead,
+    FilterUpdate,
+    ItemState,
+    OwnerType,
+    SortBy,
+)
+from app.schemas.notification import (
+    DeliveryFailure,
+    ListingChange,
+    NotificationFilterRef,
+    NotificationListing,
+    NotificationPage,
+    NotificationRead,
+)
+from app.schemas.user import UserRead
+
+__all__ = [
+    "CategoryList",
+    "CategoryRead",
+    "ChannelTestResult",
+    "CityList",
+    "CityRead",
+    "DeliveryFailure",
+    "DictionarySource",
+    "DistrictList",
+    "DistrictRead",
+    "FilterActiveUpdate",
+    "FilterCreate",
+    "FilterParams",
+    "FilterRead",
+    "FilterUpdate",
+    "ItemState",
+    "ListingChange",
+    "LoginRequest",
+    "LogoutRequest",
+    "NotificationChannelRead",
+    "NotificationFilterRef",
+    "NotificationListing",
+    "NotificationPage",
+    "NotificationRead",
+    "OwnerType",
+    "RefreshRequest",
+    "RegionList",
+    "RegionRead",
+    "RegisterRequest",
+    "SortBy",
+    "TelegramLinkRead",
+    "TokenPair",
+    "UserRead",
+]
