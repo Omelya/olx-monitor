@@ -40,14 +40,13 @@ export type ListingStatus = "active" | "removed" | "unknown";
 export type DeliveryStatus = "pending" | "sent" | "failed";
 
 /**
- * Текст, який бекенд перетворює на машиночитне `failure: "no_channel"`.
+ * Текст помилки, який записує сервіс доставки, коли надсилати нікуди.
  *
- * Мусить збігатися з `NO_CHANNEL_ERROR` у `app/services/delivery.py` — саме за
- * ним `app/services/notifications.py` відрізняє «Telegram не підключений» від
- * справжнього збою доставки. Розбіжність зламає рівно один тест, і той скаже,
- * що саме розійшлося.
+ * Мусить збігатися з `NO_CHANNEL_ERROR` у `app/services/delivery.py`, бо саме
+ * його показує картка історії. А от **причину** UI бере не звідси: вона лежить
+ * машиночитно в `notification_deliveries.failure` (див. `seedNotification`).
  */
-export const NO_CHANNEL_ERROR = "Немає активного каналу доставки: Telegram не підключений";
+export const NO_CHANNEL_ERROR = "Немає активного каналу доставки: жоден канал не підключений";
 
 export interface SeedNotification {
   userId: number;
@@ -76,7 +75,8 @@ export interface SeedNotification {
 let counter = 0;
 
 /**
- * Створити оголошення (за потреби — зі зліпком) і сповіщення про нього.
+ * Створити оголошення (за потреби — зі зліпком), сповіщення про нього та його
+ * доставку.
  *
  * @returns id створеного сповіщення.
  */
@@ -149,9 +149,46 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
        RETURNING id`,
       [seed.userId, seed.filterId, listingId, deliveryStatus, createdAt, seed.error ?? null],
     );
+    const notificationId = notification.rows[0]!.id;
+
+    // Доставка — окремий рядок, і сіяти саму лише подію вже не можна.
+    //
+    // Поки `channel_id` і `sent_at` лежали в `notifications`, події вистачало.
+    // Після поділу на події й доставки причина невдачі стала машиночитною і
+    // переїхала в `notification_deliveries.failure`; текст `notifications.error`
+    // лишився рівно текстом. `app/services/notifications.py` згортає причину
+    // події з причин її доставок — і подія **без жодної доставки** виходить
+    // `send_failed`, тобто рівно як справжній збій. Тому «нікуди не надіслане»
+    // без цього рядка виглядало б червоною помилкою замість підказки.
+    //
+    // `pending` рядка не отримує навмисно: доставки створює розведення по
+    // каналах, і саме так подія виглядає в базі до нього.
+    if (deliveryStatus !== "pending") {
+      // `channel_type IS NULL` — це не «канал невідомий», а окремий стан
+      // «надсилати не було куди»: за ним UI і відрізняє «підключіть канал» від
+      // «доставка впала». `channel_id` скрізь NULL — справжній канал тестам не
+      // потрібен, а історія доставок переживає його від'єднання за задумом.
+      const noChannel = deliveryStatus === "failed" && (seed.error ?? null) === NO_CHANNEL_ERROR;
+      await client.query(
+        `INSERT INTO notification_deliveries (notification_id, channel_id, channel_type, status,
+                                              sent_at, error, failure, created_at)
+         VALUES ($1, NULL, $2::notification_channel_type, $3::notification_delivery_status,
+                 CASE WHEN $3::notification_delivery_status = 'sent'
+                      THEN $4::timestamptz ELSE NULL END,
+                 $5, $6::notification_delivery_failure, $4::timestamptz)`,
+        [
+          notificationId,
+          noChannel ? null : "telegram",
+          deliveryStatus,
+          createdAt,
+          seed.error ?? null,
+          deliveryStatus === "failed" ? (noChannel ? "no_channel" : "send_failed") : null,
+        ],
+      );
+    }
 
     await client.query("COMMIT");
-    return Number(notification.rows[0]!.id);
+    return Number(notificationId);
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
