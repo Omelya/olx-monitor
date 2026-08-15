@@ -1,0 +1,154 @@
+name: CI
+
+# Тригери:
+# - pull_request: перевірка кожного PR перед мерджем.
+# - push у main: гейт ПЕРЕД деплоєм. Сама ця джоба нічого не деплоїть.
+# - workflow_call: щоб той самий набір джоб можна було вбудувати в інший
+#   workflow через `uses: ./.github/workflows/ci.yml` і повісити деплой на
+#   `needs:` без дублювання визначення джоб.
+#
+# Подвійного запуску на push у main НЕ буде, якщо CD-workflow наступної хвилі
+# НЕ додає власний `uses: ./.github/workflows/ci.yml` (це був би другий,
+# незалежний прогін цих самих джоб). Замість цього деплой має підписатися на
+# завершення ЦЬОГО workflow через `on.workflow_run: { workflows: ["CI"], types:
+# [completed] }` і в першому кроці перевірити
+# `github.event.workflow_run.conclusion == 'success'` — тоді на один push
+# лінт/тести відпрацьовують рівно один раз, а деплой лише читає результат.
+# Тригер `workflow_call` тут — не для деплою з main, а для інших workflow, яким
+# потрібно ПРОГНАТИ ці перевірки як частину свого власного запуску (наприклад,
+# release-workflow, що збирає й тестує white-label гілку).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+# Мінімальні права: цей workflow тільки читає код і нічого нікуди не пише.
+permissions:
+  contents: read
+
+# Три пуші поспіль в одну гілку/PR не повинні тримати чергу — скасовуємо
+# попередній незавершений запуск для того самого ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # uv.lock/pnpm-lock.yaml закомічені — фіксуємо версії менеджерів пакетів тут,
+  # а не покладаємось на PATH раннера.
+  UV_VERSION: "0.9.x"
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  lint-api:
+    name: lint-api
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Встановити Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Встановити залежності
+        run: uv sync --frozen
+
+      - name: ruff check
+        run: uv run ruff check .
+
+      - name: ruff format --check
+        run: uv run ruff format --check .
+
+      - name: mypy
+        run: uv run mypy
+
+  test-api:
+    name: test-api
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: olx
+          POSTGRES_PASSWORD: olx
+          POSTGRES_DB: olx_monitor
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U olx -d olx_monitor"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ENVIRONMENT: local
+      # Тестова база створюється самими тестами (потрібне право CREATE
+      # DATABASE) — підключення спершу йде до службової бази `postgres`,
+      # тому користувач/пароль ті самі, що й для service-контейнера вище.
+      TEST_DATABASE_URL: postgresql+asyncpg://olx:olx@localhost:5432/olx_monitor_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Встановити Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Встановити залежності
+        run: uv sync --frozen
+
+      # Маркер `live` вимкнений через `-m 'not live'` у addopts (pyproject.toml)
+      # — не переозначаємо `-m` тут, бо пізніший `-m` перекрив би дефолтний і
+      # тести почали б ходити в справжній OLX.
+      - name: pytest
+        run: uv run pytest
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/web/package.json
+
+      - name: Встановити Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Встановити залежності
+        run: pnpm install --frozen-lockfile
+
+      - name: eslint
+        run: pnpm lint
+
+      - name: prettier --check
+        run: pnpm format:check
+
+      - name: tsc --noEmit
+        run: pnpm typecheck
