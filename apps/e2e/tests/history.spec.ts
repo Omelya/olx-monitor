@@ -209,15 +209,18 @@ test.describe("Історія: чипси й пагінація", () => {
       price: 999,
       currency: "UAH",
       deliveryStatus: "failed",
-      // Саме цей текст бекенд перетворює на машиночитне `failure: "no_channel"`
-      // — і UI показує його підказкою, а не червоною помилкою.
+      // За цим текстом `seedNotification` кладе доставку з машиночитним
+      // `failure: "no_channel"` — і UI показує її підказкою, а не червоною
+      // помилкою.
       error: NO_CHANNEL_ERROR,
     });
 
     await page.goto("/history?delivery_status=failed");
 
     await expect(page.getByRole("link", { name: "Нікуди не надіслане" })).toBeVisible();
-    await expect(page.getByText(/Telegram ще не підключений/)).toBeVisible();
+    // «Жоден канал», а не «Telegram»: каналів у сервісі вже кілька, і підказка
+    // говорить саме про це.
+    await expect(page.getByText(/жоден канал ще не підключений/)).toBeVisible();
     await expect(page.getByRole("link", { name: "Підключити канал" })).toBeVisible();
   });
 });
