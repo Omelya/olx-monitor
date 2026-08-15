@@ -219,7 +219,7 @@ jobs:
           command -v docker >/dev/null 2>&1 || {
             echo "::error::На сервері немає docker"; exit 1; }
           docker info >/dev/null 2>&1 || {
-            echo "::error::Немає доступу до docker-демона: додай deploy-користувача у групу docker (usermod -aG docker \$USER) і перелогінься"; exit 1; }
+            echo "::error::Немає доступу до docker-демона: додай deploy-користувача у групу docker (usermod -aG docker $(id -un)) і перелогінься"; exit 1; }
           command -v make >/dev/null 2>&1 || {
             echo "::error::На сервері немає make (apt-get install -y make) — деплой викликає цілі prod-* із Makefile"; exit 1; }
 
@@ -227,7 +227,11 @@ jobs:
           # На старішій версії оверлей не читається ЗОВСІМ, і падіння виглядає
           # як загадкова помилка парсера — тому перевіряємо тут і словами.
           required=2.24.0
-          version=$(docker compose version --short 2>/dev/null | sed 's/^v//')
+          # `|| version=` обов'язковий: без нього `set -e` вбиває скрипт прямо
+          # на цьому присвоєнні (плагіна немає → docker виходить із 1 → pipefail),
+          # і крок падає з ПОРОЖНІМ логом — рівно та ситуація, від якої рятує
+          # текст нижче. З `||` невдача доходить до нього як порожній $version.
+          version=$(docker compose version --short 2>/dev/null | sed 's/^v//') || version=
           if [ -z "$version" ]; then
             echo "::error::Docker Compose v2 не встановлений (потрібен плагін docker-compose-plugin, а не старий docker-compose)"
             exit 1
@@ -322,6 +326,8 @@ jobs:
           set -euo pipefail
           cd "$DEPLOY_DIR"
 
+          COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+
           # Порядок принциповий: міграції ДО up, інакше свіжий api стартує на
           # старій схемі. Кожен крок ідемпотентний — повторний запуск того самого
           # коміта нічого не ламає (`upgrade head` на актуальній базі — no-op,
@@ -356,8 +362,83 @@ jobs:
             exit 1
           fi
 
+          echo "▸ celery (worker, beat)"
+          # `make prod-health` перевіряє лише api і web — тобто те, що видно
+          # ззовні. Якщо на новому образі не піднявся celery, деплой без цієї
+          # перевірки зеленів би, а опитування фільтрів мовчки стояло б — рівно
+          # та функція, заради якої сервіс існує.
+          #
+          # bot тут СВІДОМО відсутній: без TELEGRAM_BOT_TOKEN він штатно виходить
+          # із кодом 0 (тому в нього restart: on-failure, а не unless-stopped), і
+          # вимога «running» зробила б деплой вічно червоним у власника без бота.
+          # migrate — разова задача під профілем, її серед перевіряних теж немає.
+          #
+          # Критерій: контейнер running і не в циклі рестартів. `celery inspect
+          # ping` бачив би більше, але тягне власні таймаути й дає хибне червоне
+          # на завантаженому воркері — а хибне червоне тут гірше за відсутню
+          # перевірку, бо вчить не дивитися на червоні деплої.
+          CELERY="worker beat"
+
+          celery_state() {  # друкує «<сервіс> <status> <лічильник рестартів>»
+            _cid=$($COMPOSE ps -aq "$1" 2>/dev/null | head -n1) || _cid=
+            if [ -z "$_cid" ]; then printf '%s absent 0\n' "$1"; return 0; fi
+            printf '%s %s\n' "$1" \
+              "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$_cid" 2>/dev/null || echo 'absent 0')"
+          }
+          celery_snapshot() { for _s in $CELERY; do celery_state "$_s"; done; }
+          # $1 — сервіс, $2 — знімок, $3 — номер поля (2 = status, 3 = рестарти)
+          celery_field() { printf '%s\n' "$2" | awk -v s="$1" -v n="$3" '$1 == s { print $n }'; }
+
+          # Вікно очікування таке саме, як для api вище: celery піднімається не
+          # миттєво, і перевірка одразу після `up -d` була б тим самим багом.
+          celery_up=0
+          for attempt in $(seq 1 12); do
+            snap=$(celery_snapshot)
+            bad=
+            for svc in $CELERY; do
+              [ "$(celery_field "$svc" "$snap" 2)" = running ] || bad="$bad $svc=$(celery_field "$svc" "$snap" 2)"
+            done
+            if [ -z "$bad" ]; then celery_up=1; break; fi
+            echo "  спроба $attempt/12 —$bad, чекаю 10 с"
+            sleep 10
+          done
+          if [ "$celery_up" -ne 1 ]; then
+            echo "::error::celery не піднявся за ~2 хв:$bad. Стек не опитує фільтри — деплой не вважається успішним."
+            # shellcheck disable=SC2086
+            $COMPOSE logs --tail=50 --no-color $CELERY || true
+            exit 1
+          fi
+
+          # running ≠ живий: контейнер у циклі падінь теж буває running рівно в
+          # момент перевірки. Тому дивимось на ДЕЛЬТУ лічильника рестартів за
+          # вікно, а не на «лічильник = 0»: `up -d` без змін у конфігу контейнер
+          # не перестворює, і давній одиничний рестарт лишався б у ньому назавжди
+          # — тобто «= 0» червонило б справні деплої.
+          before=$(celery_snapshot)
+          sleep 20
+          after=$(celery_snapshot)
+          bad=
+          for svc in $CELERY; do
+            status=$(celery_field "$svc" "$after" 2)
+            was=$(celery_field "$svc" "$before" 3)
+            now=$(celery_field "$svc" "$after" 3)
+            if [ "$status" != running ]; then
+              bad="$bad $svc(став $status)"
+            elif [ "$was" != "$now" ]; then
+              bad="$bad $svc(рестарти $was→$now)"
+            fi
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::celery у циклі рестартів:$bad. Найчастіше — помилка в новому образі або недоступний брокер."
+            # shellcheck disable=SC2086
+            $COMPOSE logs --tail=50 --no-color $CELERY || true
+            exit 1
+          fi
+          echo "  живі (сервіс / стан / лічильник рестартів, незмінний за 20 с):"
+          printf '%s\n' "$after" | sed 's/^/    /'
+
           echo "▸ стан стека:"
-          docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+          $COMPOSE ps
           REMOTE_SCRIPT
 
       - name: Зовнішня перевірка https
@@ -381,7 +462,12 @@ jobs:
           echo "Перевіряю https://$domain/ ззовні…"
           code=000
           for attempt in 1 2 3 4 5 6; do
-            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://$domain/" || echo 000)
+            # `|| true`, а не `|| echo 000`: curl і сам друкує `000` у %{http_code},
+            # коли не достукався, — тобто `echo` дописав би ДРУГУ трійку нулів і в
+            # лог ішло б «останній: 000000». А якщо сервер відповів 200 і лише
+            # потім урвався зв'язок, curl теж виходить ненульовим, і дописаний
+            # `000` перетворив би живий сайт на «200000» — тобто на хибне червоне.
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://$domain/" || true)
             # 200 — сторінка, 307 — редірект на /login. Обидва означають «живий».
             case "$code" in
               2??|3??) echo "https://$domain/ → $code"; exit 0 ;;
@@ -396,6 +482,12 @@ jobs:
         if: failure()
         run: |
           set -euo pipefail
+          # Той самий запобіжник, що й у кроці прибирання креденшелів нижче:
+          # якщо впало ДО налаштування SSH (не задані секрети), ssh не має куди
+          # йти, і крок додав би в кінець логу «Could not resolve hostname
+          # deploy-target» — тобто прикрив би справжню причину останньою
+          # помилкою, на яку людина дивиться першою.
+          [ -f ~/.ssh/config ] || exit 0
           # shellcheck disable=SC2029
           ssh "$REMOTE" "DEPLOY_DIR='$DEPLOY_DIR' bash -s" <<'REMOTE_SCRIPT'
           # Без set -e: діагностика має домовити до кінця, навіть якщо частина
