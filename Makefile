@@ -2,7 +2,9 @@
 SHELL := /bin/bash
 
 COMPOSE      := docker compose
-COMPOSE_PROD := docker compose -f docker-compose.yml
+# Обидва `-f` обов'язкові: варто задати хоч один, і Compose перестає сам
+# підхоплювати docker-compose.override.yml — саме цього прод і потребує.
+COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
 API          := $(COMPOSE) exec api
 API_RUN      := $(COMPOSE) run --rm --no-deps api
 WEB_RUN      := $(COMPOSE) run --rm --no-deps web
@@ -10,7 +12,8 @@ WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 .PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
         health migrate migration downgrade shell psql redis-cli \
         test test-verbose test-live generate-api refresh-dictionaries \
-        lint lint-api lint-web format typecheck check clean
+        lint lint-api lint-web format typecheck check clean \
+        prod-pull prod-migrate prod-up prod-down prod-logs prod-ps prod-health
 
 help: ## Показати цей список команд
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -137,11 +140,40 @@ typecheck: ## mypy + tsc
 check: lint ## Аліас до lint
 
 # ─────────────────────────────── Прод ─────────────────────────────────
-prod-up: ## Підняти стек у prod-режимі (без override)
-	$(COMPOSE_PROD) up -d --build
+# Образи збирає CI й кладе в GHCR — тут їх лише тягнуть. Ці цілі викликає
+# деплой-скрипт, тому кожна самодостатня; порядок на деплої такий:
+#
+#   make prod-pull && make prod-migrate && make prod-up && make prod-health
+#
+# Міграції — окремим кроком ПЕРЕД `up`: інакше свіжий api стартує на старій
+# схемі. Потрібен лише живий postgres, і `prod-migrate` піднімає його сам.
 
-prod-down: ## Зупинити prod-стек
+prod-pull: ## Завантажити прод-образи з реєстру (IMAGE_TAG з .env)
+	$(COMPOSE_PROD) pull
+
+prod-migrate: ## Застосувати міграції прод-образом (потрібен лише postgres)
+	$(COMPOSE_PROD) run --rm migrate
+
+prod-up: ## Підняти прод-стек з уже завантажених образів (без збірки)
+	$(COMPOSE_PROD) up -d --remove-orphans
+
+prod-down: ## Зупинити прод-стек (дані в томах лишаються)
 	$(COMPOSE_PROD) down
+
+prod-ps: ## Статус прод-сервісів
+	$(COMPOSE_PROD) ps
+
+prod-logs: ## Логи прод-стека (make prod-logs s=caddy — окремий сервіс)
+	$(COMPOSE_PROD) logs -f $(s)
+
+# Зсередини мережі, бо назовні порти api й web не опубліковані. Публічну
+# сторону перевіряють ззовні: curl -I https://$DOMAIN (має бути 200 і валідний TLS).
+prod-health: ## Перевірити живий стек: /health в API і сторінка web
+	@$(COMPOSE_PROD) exec -T api python -c \
+		"import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=10).status == 200 else 1)" \
+		&& echo "api  /health        → 200"
+	@$(COMPOSE_PROD) exec -T caddy wget -q -O /dev/null http://web:3000/ \
+		&& echo "web  / (через мережу) → 200"
 
 # ─────────────────────────────── Прибирання ───────────────────────────
 clean: ## Знести контейнери РАЗОМ із томами (дані буде втрачено!)

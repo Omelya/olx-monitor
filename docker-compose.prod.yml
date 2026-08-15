@@ -1,0 +1,105 @@
+# Прод-контур. Накладається поверх базового файла:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# або просто `make prod-up` — усі цілі `prod-*` уже містять обидва `-f`.
+# `docker-compose.override.yml` сюди НЕ підмішується: Compose підхоплює його
+# автоматично тільки тоді, коли `-f` не задано жодного разу.
+#
+# Що цей файл міняє:
+#   • образи беруться готовими з реєстру (GHCR), а не збираються на місці:
+#     збірка Next.js їсть 1–2 ГБ RAM, і на VPS їй не місце — її робить CI;
+#   • секції `build:` знімаються зовсім — на сервері немає ні `apps/`, ні
+#     `docker/`, будувати там нема з чого й нема чим;
+#   • публікація портів api і web знімається — назовні дивиться лише Caddy.
+#
+# ⚠️ Теги `!reset` вимагають Docker Compose ≥ 2.24 (січень 2024). На старішій
+# версії файл не прочитається зовсім — і це навмисно краще, ніж мовчки
+# піднятий стек із відкритим портом 8000.
+#
+# ⚠️ І друге про `!reset`: тег працює лише там, де написаний БУКВАЛЬНО на
+# ключі сервісу. Через `<<:` він губиться — злитий ключ приходить уже без
+# тега, і `build:` з базового файла тихо повертається. Тому нижче кожен
+# сервіс має власний рядок `build: !reset null`, і виносити його в анкер не
+# можна, як би не хотілося.
+
+x-prod-api: &prod-api
+  # api, worker, beat, bot і migrate — це один образ, зібраний із apps/api.
+  image: ${IMAGE_REGISTRY:-ghcr.io/omelya/olx-monitor}-api:${IMAGE_TAG:-latest}
+  # Тег на деплої — SHA коміту, але `latest` теж має лишатися рухомим:
+  # без цього перевикористався б залежалий локальний шар.
+  pull_policy: always
+
+services:
+  # ───────────────────────────────── api ─────────────────────────────────
+  api:
+    <<: *prod-api
+    build: !reset null
+    # Порт 8000 назовні не потрібен: у браузер API не ходить ніколи. Клієнтський
+    # код б'є у Route Handlers самого Next.js (`/api/auth/*`, `/api/dictionaries/*`),
+    # а ті вже роблять server-side запит на `API_INTERNAL_URL` усередині мережі
+    # `backend`. Єдиний споживач API — контейнер web.
+    ports: !reset []
+
+  # ──────────────────────────────── worker ───────────────────────────────
+  worker:
+    <<: *prod-api
+    build: !reset null
+
+  # ───────────────────────────────── beat ────────────────────────────────
+  beat:
+    <<: *prod-api
+    build: !reset null
+
+  # ────────────────────────────────── bot ────────────────────────────────
+  bot:
+    <<: *prod-api
+    build: !reset null
+
+  # ──────────────────────────────── migrate ──────────────────────────────
+  # Той самий образ, що й рантайм, — щоб версія alembic і код міграцій
+  # збігалися з тим, що зараз поїде в прод. Запуск — `make prod-migrate`.
+  migrate:
+    <<: *prod-api
+    build: !reset null
+
+  # ───────────────────────────────── web ─────────────────────────────────
+  web:
+    image: ${IMAGE_REGISTRY:-ghcr.io/omelya/olx-monitor}-web:${IMAGE_TAG:-latest}
+    pull_policy: always
+    build: !reset null
+    # Слухає тільки Caddy, у межах мережі `backend`.
+    ports: !reset []
+
+  # ──────────────────────────────── caddy ────────────────────────────────
+  # Єдина точка входу ззовні: TLS, HTTP→HTTPS, стиснення, проксі на web.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      # HTTP/3. Caddy вмикає його сам і оголошує через Alt-Svc, тож без
+      # відкритого UDP браузер марно стукав би в закриті двері й падав на h2.
+      - "443:443/udp"
+    environment:
+      # Обидві змінні читає сам Caddy при розборі конфігу (див. docker/Caddyfile).
+      # `:?` — навмисно: деплой без домену має впасти тут, з виразним текстом, а
+      # не пізніше, на розборі Caddyfile.
+      DOMAIN: ${DOMAIN:?DOMAIN не заданий — вкажи домен сайту в .env}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL не заданий — вкажи пошту для Let's Encrypt у .env}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Іменовані томи, а не bind: у /data лежать видані сертифікати й ключ
+      # ACME-акаунта. Втратити їх на рестарті означає перевипуск щоразу — а в
+      # Let's Encrypt на це є ліміт (5 однакових сертифікатів на тиждень).
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_started
+    networks: [backend]
+
+volumes:
+  caddy-data:
+  caddy-config:
