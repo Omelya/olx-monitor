@@ -2,25 +2,25 @@ name: CI
 
 # Тригери:
 # - pull_request: перевірка кожного PR перед мерджем.
-# - push у main: гейт ПЕРЕД деплоєм. Сама ця джоба нічого не деплоїть.
-# - workflow_call: щоб той самий набір джоб можна було вбудувати в інший
-#   workflow через `uses: ./.github/workflows/ci.yml` і повісити деплой на
-#   `needs:` без дублювання визначення джоб.
+# - workflow_call: цей самий набір джоб вбудовується в .github/workflows/deploy.yml
+#   через `uses: ./.github/workflows/ci.yml`, і деплой висить на ньому через
+#   `needs:` — без дублювання визначення джоб.
 #
-# Подвійного запуску на push у main НЕ буде, якщо CD-workflow наступної хвилі
-# НЕ додає власний `uses: ./.github/workflows/ci.yml` (це був би другий,
-# незалежний прогін цих самих джоб). Замість цього деплой має підписатися на
-# завершення ЦЬОГО workflow через `on.workflow_run: { workflows: ["CI"], types:
-# [completed] }` і в першому кроці перевірити
-# `github.event.workflow_run.conclusion == 'success'` — тоді на один push
-# лінт/тести відпрацьовують рівно один раз, а деплой лише читає результат.
-# Тригер `workflow_call` тут — не для деплою з main, а для інших workflow, яким
-# потрібно ПРОГНАТИ ці перевірки як частину свого власного запуску (наприклад,
-# release-workflow, що збирає й тестує white-label гілку).
+# Тригера `push: [main]` тут навмисно НЕМАЄ: push у main ловить deploy.yml і
+# проганяє CI першою ж стадією. Якби `push` лишився й тут, на один push ішли б
+# два незалежні прогони тих самих джоб — один як гейт деплою, другий просто так.
+#
+# ⚠️ Тут раніше стояла порада вішати деплой на `on.workflow_run` із перевіркою
+# `github.event.workflow_run.conclusion`. Вона СКАСОВАНА — зв'язка робиться через
+# `uses:` + `needs:`. Чому не `workflow_run`:
+#   • він запускається з версії файла на дефолтній гілці, а не з тієї, що в коміті;
+#   • не асоціюється з комітом як нормальний check — у PR його не видно;
+#   • змушує вручну вибирати `head_sha`/`head_branch` і чекіт `conclusion`;
+#   • нічого не блокує — між «CI зелений» і «деплой почався» лишається вікно
+#     на гонку з наступним пушем.
+# У `needs:` жодної з цих проблем немає: червоний CI просто не пускає далі.
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_call:
 
 # Мінімальні права: цей workflow тільки читає код і нічого нікуди не пише.
@@ -152,3 +152,72 @@ jobs:
 
       - name: tsc --noEmit
         run: pnpm typecheck
+
+  # ──────────────────────────── compose-config ────────────────────────────
+  # Прод-оверлей знімає `build:` і публікацію портів ПОСЕРВІСНО — автоматично
+  # це не працює. Додав хтось у docker-compose.yml новий сервіс із `ports:` —
+  # і той порт мовчки виїде на публічний IP повз Caddy, бо в
+  # docker-compose.prod.yml для нього немає рядка `ports: !reset []`.
+  #
+  # Ця джоба рендерить фінальний прод-конфіг і падає, якщо назовні дивиться
+  # хтось окрім caddy або якщо десь лишився `build:`. Вона в ci.yml (а не в
+  # deploy.yml) навмисно: діру треба ловити на PR, а не після мерджу в main.
+  compose-config:
+    name: compose-config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Прод-конфіг: назовні лише caddy, ніде немає build:"
+        env:
+          # DOMAIN і ACME_EMAIL оголошені в docker-compose.prod.yml як `${VAR:?}`
+          # — порожні валять сам `config` ще до наших перевірок. Значення
+          # фіктивні: `config` тільки рендерить YAML і нікуди не ходить.
+          DOMAIN: example.invalid
+          ACME_EMAIL: ci@example.invalid
+        run: |
+          set -euo pipefail
+
+          config="$RUNNER_TEMP/prod-config.json"
+          # `--profile migrate` — інакше сервіс migrate випав би з рендеру й
+          # лишився без перевірки (він теж на прод-образі).
+          docker compose --profile migrate \
+            -f docker-compose.yml -f docker-compose.prod.yml \
+            config --format json > "$config"
+
+          fail=0
+
+          published=$(jq -r '
+            .services | to_entries[]
+            | select(.key != "caddy")
+            | select((.value.ports // []) | length > 0)
+            | "\(.key) → " + ((.value.ports
+                | map("\(.published // "?"):\(.target)/\(.protocol // "tcp")"))
+                | join(", "))
+          ' "$config")
+          if [ -n "$published" ]; then
+            echo "::error::Прод-контур публікує порти повз Caddy. Додай цим сервісам 'ports: !reset []' у docker-compose.prod.yml:"
+            printf '%s\n' "$published" | sed 's/^/    /'
+            fail=1
+          fi
+
+          builds=$(jq -r '.services | to_entries[] | select(.value.build != null) | .key' "$config")
+          if [ -n "$builds" ]; then
+            echo "::error::У прод-конфігу лишився build: — на VPS немає вихідників, збирати там нема з чого. Додай цим сервісам 'build: !reset null' у docker-compose.prod.yml:"
+            printf '%s\n' "$builds" | sed 's/^/    /'
+            fail=1
+          fi
+
+          # Санітарна перевірка самої перевірки: якщо caddy раптом перестане
+          # публікувати порти, обидві перевірки вище стануть зеленими на
+          # повністю глухому стеку.
+          caddy_ports=$(jq -r '(.services.caddy.ports // []) | length' "$config")
+          if [ "$caddy_ports" -eq 0 ]; then
+            echo "::error::caddy не публікує жодного порту — стек був би недосяжним ззовні"
+            fail=1
+          fi
+
+          if [ "$fail" -eq 0 ]; then
+            echo "OK: назовні дивиться лише caddy (портів: $caddy_ports), build: ніде не лишився"
+          fi
+          exit "$fail"
