@@ -585,14 +585,18 @@ make format      # автоформат обох
 | Змінна | Навіщо |
 | ------ | ------ |
 | `COMPOSE_PROJECT_NAME` | Префікс імен контейнерів і томів — дозволяє тримати кілька стеків на одному VPS |
-| `ENVIRONMENT` | `local`/`dev`/`staging`/`prod`; світиться в логах і `/health` |
+| `ENVIRONMENT` | `local`/`dev`/`staging`/`prod`; світиться в логах і `/health`. На проді саме `prod` робить порожній `JWT_SECRET_KEY` фатальним |
 | `LOG_LEVEL` | Рівень логування для api, worker і beat |
+| `DOMAIN` | Домен сайту без схеми. Його ж бачить Caddy — і з нього вирішує, випускати сертифікат Let's Encrypt чи (для `localhost`) підписати власним CA |
+| `ACME_EMAIL` | Пошта ACME-акаунта: на неї Let's Encrypt пише про строк дії сертифіката |
+| `IMAGE_REGISTRY` | Префікс імені образів у реєстрі, до суфікса `-api`/`-web`. Тільки нижній регістр — GHCR інших імен не приймає |
+| `IMAGE_TAG` | Тег образів; на деплої — SHA коміту, щоб було видно, що саме крутиться |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Ідуть і в контейнер postgres, і в API — з них збирається DSN |
-| `POSTGRES_HOST_PORT` | Порт postgres на хості (тільки dev, для psql/GUI) |
+| `POSTGRES_HOST_PORT` | Порт postgres на хості (тільки dev, для psql/GUI): проброс живе в override, а він на проді не підхоплюється |
 | `REDIS_DB` | Номер бази Redis для брокера й кешу |
 | `REDIS_HOST_PORT` | Порт redis на хості (тільки dev, для redis-cli) |
-| `API_PORT` | Порт API на хості |
-| `CORS_ORIGINS` | Origin-и, яким дозволено CORS; кілька — через кому |
+| `API_PORT` | Порт API на хості. Тільки dev: прод-оверлей знімає публікацію порту зовсім |
+| `CORS_ORIGINS` | Origin-и, яким дозволено CORS; кілька — через кому. На проді ні на що не впливає: браузер в API не ходить, а на server-to-server запити CORS не поширюється |
 | `FILTER_SCHEDULER_INTERVAL_SECONDS` | Крок сітки планувальника: як часто beat питає «кому пора» (не плутати з періодичністю самого фільтра) |
 | `OLX_MAX_PAGES_PER_POLL` | Скільки сторінок максимум дочитувати за прохід, поки найстаріше оголошення сторінки невідоме |
 | `OLX_MAX_CONCURRENT_REQUESTS` | Глобальна межа одночасних запитів до OLX на весь воркер |
@@ -621,9 +625,9 @@ make format      # автоформат обох
 | `OLX_MAX_RETRIES` | Скільки разів повторити запит після 5xx/429/мережевого збою |
 | `DICTIONARY_CACHE_TTL_SECONDS` | Скільки довідник вважається свіжим (7 днів) |
 | `DICTIONARY_CACHE_RETENTION_SECONDS` | Скільки він лежить у Redis як резерв (90 днів) |
-| `WEB_PORT` | Порт фронтенду на хості |
-| `NEXT_PUBLIC_API_URL` | URL API так, як його бачить **браузер**. Вшивається в бандл на збірці → після зміни треба `docker compose build web` |
-| `API_INTERNAL_URL` | URL API так, як його бачить **контейнер web** (server-side fetch у docker-мережі) |
+| `WEB_PORT` | Порт фронтенду на хості. Теж тільки dev: на проді назовні дивиться лише Caddy |
+| `NEXT_PUBLIC_API_URL` | Рудимент тих часів, коли браузер ходив в API напряму. Лишився як запасний варіант для `API_INTERNAL_URL` і як build-arg образу web; прод-логіку на ньому будувати не треба |
+| `API_INTERNAL_URL` | URL API так, як його бачить **контейнер web** (server-side fetch у docker-мережі). Це і є справжній шлях до бекенду — і локально, і на проді |
 
 Хости й порти самих `postgres`/`redis` усередині мережі задані в `docker-compose.yml`
 константами — у `.env` їх немає навмисно, щоб не було двох джерел правди.
@@ -635,14 +639,59 @@ Compose автоматично підхоплює `docker-compose.override.yml`,
 `--reload`, Celery перезапускається через `watchfiles`, Next.js у dev-режимі,
 порти postgres і redis прокинуті на хост.
 
-На сервері override треба вимкнути явно:
+На сервері override вимикається сам: варто задати хоч один `-f`, і Compose
+перестає його підхоплювати. Прод-контур — це базовий файл плюс оверлей
+[`docker-compose.prod.yml`](docker-compose.prod.yml):
 
 ```bash
-docker compose -f docker-compose.yml up -d --build   # або: make prod-up
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
-Тоді збираються `prod`-стадії образів: API під non-root користувачем, Next.js —
-standalone-збірка на `node server.js`.
+Руками цього писати не треба — усі цілі `prod-*` уже містять обидва `-f`:
+
+```bash
+make prod-pull      # завантажити образи з GHCR (IMAGE_TAG з .env)
+make prod-migrate   # alembic upgrade head тим самим образом; треба лише postgres
+make prod-up        # підняти стек із уже завантажених образів
+make prod-health    # /health в API і сторінка web — зсередини мережі
+make prod-ps        # статус
+make prod-logs      # логи (make prod-logs s=caddy — окремий сервіс)
+make prod-down      # зупинити (дані в томах лишаються)
+```
+
+Чим прод відрізняється від dev, окрім `prod`-стадій образів (API під non-root
+користувачем, Next.js — standalone-збірка на `node server.js`):
+
+- **Нічого не збирається на місці.** Образи готує CI й кладе в GHCR, VPS робить
+  лише `pull`: збірка Next.js їсть 1–2 ГБ RAM, і на VPS їй не місце. Оверлей
+  прибирає секції `build:` зовсім — на сервері немає ні `apps/`, ні `docker/`.
+- **Назовні дивиться тільки Caddy** ([`docker/Caddyfile`](docker/Caddyfile)):
+  порти 80/443, TLS від Let's Encrypt автоматично, HTTP→HTTPS редірект,
+  стиснення й security-заголовки. Домен і пошта для ACME — з `DOMAIN` і
+  `ACME_EMAIL`.
+- **Портів api й web на хості немає.** Браузер в API не ходить ніколи:
+  клієнтський код б'є у Route Handlers самого Next.js (`/api/auth/*`,
+  `/api/dictionaries/*`), а ті вже роблять server-side запит на
+  `API_INTERNAL_URL` усередині мережі `backend`. Публікувати 8000 назовні
+  просто нема кому.
+- **Міграції — окремим кроком до `up`**, інакше свіжий api стартує на старій
+  схемі. `make prod-migrate` піднімає лише postgres і ганяє `alembic upgrade
+  head` тим самим образом, що поїде в рантайм; контейнер після себе не лишає,
+  а ненульовий код виходу валить деплой.
+
+Порядок на деплої, відповідно, такий:
+
+```bash
+make prod-pull && make prod-migrate && make prod-up && make prod-health
+```
+
+На сервер при цьому кладуться лише `docker-compose.yml`,
+`docker-compose.prod.yml`, `docker/Caddyfile`, `Makefile` і `.env` — вихідників
+там немає.
+
+> Оверлей використовує теги `!reset`, тому потрібен Docker Compose ≥ 2.24.
+> На старішій версії він не прочитається зовсім — і це навмисно краще, ніж
+> мовчки піднятий стек із відкритим портом 8000.
 
 ## Що далі
 
