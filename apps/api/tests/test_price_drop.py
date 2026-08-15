@@ -48,10 +48,11 @@ from app.services.polling import FilterPoller
 from app.services.price_drop import PriceDrop
 from app.services.tracking import ListingTracker
 from tests.channel_fakes import FakeChannelSender
+from tests.delivery_helpers import make_channel
+from tests.delivery_helpers import make_listing as make_bare_listing
 from tests.telegram_fakes import FakeTransport
 from tests.test_dedup import HASH_A, HASH_B, listing_payload, set_hashes, twin
-from tests.test_delivery import dispatcher, make_channel, make_email_channel
-from tests.test_delivery import make_listing as make_bare_listing
+from tests.test_delivery import dispatcher, make_email_channel
 from tests.test_polling import FakeOlx, count, make_filter, make_user, offer_payload, search_payload
 from tests.test_tracking import FakeOfferApi, notify, seed_listing
 
