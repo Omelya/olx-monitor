@@ -1,0 +1,23 @@
+{
+  "name": "@olx-monitor/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.5",
+  "scripts": {
+    "test": "playwright test",
+    "test:ui": "playwright test --ui",
+    "report": "playwright show-report",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0",
+    "@types/node": "^20",
+    "@types/pg": "^8.11.10",
+    "pg": "^8.13.1",
+    "prettier": "^3.9.6",
+    "typescript": "^5"
+  }
+}

@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Path, Response, status
+from fastapi import APIRouter, Depends, Path, Response, status
 
 from app.api.deps import (
     ChannelServiceDep,
@@ -27,6 +27,7 @@ from app.api.deps import (
     SessionDep,
     TelegramDep,
     WebPushDep,
+    limit_telegram_link,
 )
 from app.core.config import settings
 from app.core.errors import error_responses
@@ -135,9 +136,13 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
         "перестає діяти: живий код у користувача завжди один.\n\n"
         "`deep_link` буває `null` — якщо сервер не знає @username бота "
         "(немає `TELEGRAM_BOT_USERNAME` і Telegram недосяжний). Тоді покажіть "
-        "користувачу код і попросіть надіслати боту `/start <token>`."
+        "користувачу код і попросіть надіслати боту `/start <token>`.\n\n"
+        "**Обмеження частоти** — за користувачем і за адресою запиту; на "
+        "вичерпаному ліміті `429` із `Retry-After`."
     ),
-    responses=error_responses(status.HTTP_401_UNAUTHORIZED),
+    responses=error_responses(status.HTTP_401_UNAUTHORIZED, status.HTTP_429_TOO_MANY_REQUESTS),
+    # Ліміт як залежність: обидва виміри відомі до тіла запиту (див. `deps.py`).
+    dependencies=[Depends(limit_telegram_link)],
 )
 async def create_telegram_link_token(
     user: CurrentUser, channels: ChannelServiceDep

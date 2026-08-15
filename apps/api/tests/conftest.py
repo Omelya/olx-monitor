@@ -13,8 +13,10 @@
 `join_transaction_mode="create_savepoint"`: їхній `commit()` фіксує SAVEPOINT,
 а зовнішня транзакція лишається відкритою й відкочується цілком.
 
-**Redis фальшивий.** Denylist токенів — єдине, що ходить у Redis; `fakeredis`
-дає ту саму семантику (включно з TTL) без зовнішнього сервісу.
+**Redis фальшивий.** У Redis із HTTP-шару ходять denylist токенів і лічильники
+обмеження частоти; `fakeredis` дає ту саму семантику (включно з TTL і sorted
+sets) без зовнішнього сервісу. Інстанс свій на кожен тест — інакше вичерпаний
+у одному тесті ліміт входу ламав би наступні.
 
 **Пошта й push вимкнені за замовчуванням.** У dev-стеку `SMTP_HOST=mailpit`, і
 той самий env бачить `pytest` усередині контейнера — тобто без цього
@@ -44,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from app.api.deps import get_mail_transport, get_webpush_transport
 from app.core.config import settings
 from app.core.db import get_session
+from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.main import app
 from app.webpush import generate_keys, public_key
@@ -51,6 +54,11 @@ from tests.mail_fakes import FakeMailTransport
 from tests.webpush_fakes import FakeWebPushTransport
 
 API_ROOT = Path(__file__).resolve().parent.parent
+
+#: Адреса, з якої «приходять» запити тестового клієнта. Задана явно, бо від неї
+#: залежить вимір обмеження частоти за IP: тест про різні адреси піднімає свій
+#: клієнт з іншим значенням.
+DEFAULT_CLIENT_IP = "203.0.113.10"
 
 #: Окрема база під тести. Перевизначається через TEST_DATABASE_URL — саме так
 #: її задає `make test` і CI. Дефолт — `<основна база>_test` на тому ж сервері.
@@ -176,20 +184,34 @@ def push(vapid: str) -> Iterator[FakeWebPushTransport]:
 
 
 @pytest.fixture
-async def denylist() -> AsyncIterator[TokenDenylist]:
-    """Denylist на fakeredis — свій на кожен тест, тож logout не «протікає»."""
-    redis = FakeRedis(decode_responses=True)
-    yield TokenDenylist(redis)
-    await redis.aclose()
+async def redis() -> AsyncIterator[FakeRedis]:
+    """Свій Redis на кожен тест: ні denylist, ні лічильники спроб не «протікають»."""
+    client = FakeRedis(decode_responses=True)
+    yield client
+    await client.aclose()
 
 
 @pytest.fixture
-async def client(db_session: AsyncSession, denylist: TokenDenylist) -> AsyncIterator[AsyncClient]:
+def denylist(redis: FakeRedis) -> TokenDenylist:
+    return TokenDenylist(redis)
+
+
+@pytest.fixture
+def rate_limiter(redis: FakeRedis) -> RateLimiter:
+    return RateLimiter(redis)
+
+
+@pytest.fixture
+async def client(
+    db_session: AsyncSession, denylist: TokenDenylist, rate_limiter: RateLimiter
+) -> AsyncIterator[AsyncClient]:
     """HTTP-клієнт до справжнього застосунку, без мережі (ASGI напряму)."""
     app.dependency_overrides[get_session] = lambda: db_session
     app.dependency_overrides[get_token_denylist] = lambda: denylist
+    app.dependency_overrides[get_rate_limiter] = lambda: rate_limiter
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
+        transport=ASGITransport(app=app, client=(DEFAULT_CLIENT_IP, 12345)),
+        base_url="http://testserver",
     ) as http_client:
         yield http_client
     app.dependency_overrides.clear()
