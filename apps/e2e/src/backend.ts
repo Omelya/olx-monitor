@@ -38,6 +38,15 @@ export interface FilterParams {
   price_from?: number;
   price_to?: number;
   currency?: string;
+  state?: string[];
+  owner_type?: string;
+  sort_by?: string;
+  /**
+   * Категорійні фільтри OLX (`filter_float_total_area:from`,
+   * `filter_enum_heating`, …). Перелічити їх неможливо: набір залежить від
+   * категорії, а імена містять `:` — саме так їх розуміє OLX.
+   */
+  [key: string]: unknown;
 }
 
 export interface FilterRecord {
@@ -116,4 +125,41 @@ export async function createFilter(
 
 export async function listFilters(account: Account): Promise<FilterRecord[]> {
   return call<FilterRecord[]>("/filters", { token: account.tokens.access_token });
+}
+
+/**
+ * Чи приймає бекенд ключі `filter_bool_*`.
+ *
+ * Питання не риторичне: `FilterParams._EXTRA_KEY_RE` знає два префікси з трьох,
+ * і `filter_bool_commission` зараз відхиляється з 422. Розширення регулярки —
+ * окрема задача (#463, «Розширити FilterParams»), і поки її гілка не влита,
+ * тест про чекбокси перевіряти нічого: форма надішле правильний ключ, а
+ * бекенд його не візьме.
+ *
+ * Проба, а не константа, — щоб той самий тест став робочим одразу після
+ * інтеграції, без правок тут.
+ */
+export async function supportsBoolFilters(account: Account): Promise<boolean> {
+  const response = await fetch(`${API_URL}/filters`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${account.tokens.access_token}`,
+    },
+    body: JSON.stringify({
+      name: "проба filter_bool_*",
+      params: { category_id: 1602, filter_bool_commission: 1 },
+      check_interval_seconds: 300,
+      is_active: false,
+    }),
+  });
+  if (!response.ok) {
+    return false;
+  }
+  const created = (await response.json()) as FilterRecord;
+  await fetch(`${API_URL}/filters/${created.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${account.tokens.access_token}` },
+  });
+  return true;
 }
