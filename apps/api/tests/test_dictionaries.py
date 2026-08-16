@@ -313,9 +313,82 @@ async def test_category_filters_are_ready_for_the_form(
 
     heating = items["filter_enum_heating"]
     assert heating["kind"] == "select"
+    # `label` — як прийшло від OLX, `label_uk` — наш переклад. Форма показує
+    # `label_uk ?? label`; сире значення лишається, щоб було з чим звірятися.
+    assert heating["label"] == "Отопление"
+    assert heating["label_uk"] == "Опалення"
     assert heating["values"] == [
-        {"value": "centralized", "label": "Централизованное", "label_uk": None}
+        {"value": "centralized", "label": "Централизованное", "label_uk": "Централізоване"}
     ]
+
+
+async def test_labels_degrade_to_the_olx_original_when_untranslated(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """`label_uk ?? label`: є переклад — українською, немає — оригінал, і ніщо не падає.
+
+    Українських лейблів від OLX не існує — 13 способів перевірено, сторінки
+    `/uk/` і `/ru/` віддають байт у байт однакове (§4.3.5). Словник наш і
+    свідомо неповний, тож «перекладу немає» — штатний стан, а не збій: фільтр
+    російською кращий за відсутній.
+    """
+    use_olx(working_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{HOUSES}/filters", headers=auth_headers(token)
+    )
+    items = {item["name"]: item for item in response.json()["items"]}
+
+    assert response.status_code == 200
+
+    # Є в словнику — приходить українською, і `label` при цьому не підмінений.
+    area = items["filter_float_total_area"]
+    assert (area["label"], area["label_uk"]) == ("Общая площадь", "Загальна площа")
+
+    # Лейбл, який OLX уже віддав українською, теж має свій рядок у словнику:
+    # мова змішана й непередбачувана, тож покладатися на неї не можна.
+    assert items["filter_float_price"]["label_uk"] == "Ціна"
+
+
+async def test_untranslated_label_is_null_not_missing(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """Фільтр, якого в словнику немає взагалі, приходить із `label_uk: null`.
+
+    Саме `null`, а не відсутнє поле: згенерований TypeScript-клієнт очікує
+    ключ, і `label_uk ?? label` на його боці має спрацювати без перевірок.
+    """
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [],
+                "metadata": {
+                    "filters": [
+                        {
+                            "name": "filter_enum_totally_new_thing",
+                            "type": "select",
+                            "label": "Совершенно новый фильтр",
+                            "values": [{"value": "whatever", "label": "Что-то"}],
+                        }
+                    ]
+                },
+                "links": {},
+            },
+        )
+
+    use_olx(httpx.MockTransport(handle))
+
+    response = await client.get(
+        f"/dictionaries/categories/{HOUSES}/filters", headers=auth_headers(token)
+    )
+    (item,) = response.json()["items"]
+
+    assert response.status_code == 200
+    assert item["label"] == "Совершенно новый фильтр"
+    assert item["label_uk"] is None
+    assert item["values"] == [{"value": "whatever", "label": "Что-то", "label_uk": None}]
 
 
 async def test_sibling_categories_are_cached_separately(
@@ -500,6 +573,8 @@ async def test_category_filters_serve_stale_cache_when_olx_is_down(
 
     assert response.status_code == 200
     assert response.json()["source"] == "stale_cache"
+    # `label_uk: null` — штатний стан: моделі авто в словнику немає й не буде,
+    # перекладати «X5» нема чого. Форма покаже `label`.
     assert response.json()["items"][0]["values"] == [
         {"value": "x5", "label": "X5", "label_uk": None}
     ]
