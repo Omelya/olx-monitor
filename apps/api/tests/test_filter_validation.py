@@ -268,6 +268,114 @@ async def test_nested_object_in_extra_param_is_rejected(
     assert response.status_code == 422
 
 
+# ─────────────────── категорійні фільтри: форма ключа (#463) ───────────────
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "filter_enum_fuel_type",
+        "filter_float_total_area",
+        "filter_bool_commission",
+        "filter_enum_fuel_type[0]",
+        "filter_enum_fuel_type[12]",
+        "filter_float_total_area:from",
+        "filter_float_total_area:to",
+    ],
+    ids=[
+        "enum без індексу",
+        "float без суфіксу",
+        "bool",
+        "enum з індексом [0]",
+        "enum з індексом [12]",
+        "float :from",
+        "float :to",
+    ],
+)
+async def test_all_three_prefixes_and_forms_are_accepted(
+    client: AsyncClient, headers: dict[str, str], key: str
+) -> None:
+    """`filter_bool_*` і індексована форма — те, що раніше відхиляла регулярка (§463)."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"category_id": 1602, key: "1"}),
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["params"][key] == "1"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "filter_enum_x[]",
+        "filter_enum_x[a]",
+        "filter_float_x:middle",
+        "filter_bogus_x",
+        "filter_enum_x[0]extra",
+    ],
+    ids=[
+        "порожній індекс",
+        "нечисловий індекс",
+        "невідомий суфікс",
+        "невідомий префікс",
+        "хвіст після індексу",
+    ],
+)
+async def test_malformed_extra_keys_are_still_rejected(
+    client: AsyncClient, headers: dict[str, str], key: str
+) -> None:
+    """Розширена регулярка не повинна стати діркою — форма все ще перевіряється."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"query": "iphone", key: "1"}),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+
+
+async def test_filter_enum_price_is_rejected(client: AsyncClient, headers: dict[str, str]) -> None:
+    """OLX оголошує `filter_enum_price`, але не фільтрує ним — завжди 0 результатів (§4.3.2)."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"category_id": 1602, "filter_enum_price:from": 500000}),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+    assert error_code(response) == "validation_error"
+
+
+async def test_filter_float_price_is_still_accepted(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Лише `filter_enum_price` мертвий — `filter_float_price` (наш `price_from`) робочий."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"category_id": 1602, "price_from": 500000}),
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+
+
+@pytest.mark.parametrize("value", ["1", "0"], ids=["true", "false"])
+async def test_filter_bool_accepts_both_states(
+    client: AsyncClient, headers: dict[str, str], value: str
+) -> None:
+    """`filter_bool_*=0` — явне «ні», а не «без фільтра» (кат. 6: =1 → 6839, =0 → 25300, §4.3.3)."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"category_id": 6, "filter_bool_eoselia": value}),
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["params"]["filter_bool_eoselia"] == value
+
+
 @pytest.mark.parametrize(
     "params",
     [

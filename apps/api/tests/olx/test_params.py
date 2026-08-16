@@ -115,6 +115,62 @@ def test_explicit_field_wins_over_duplicate_extra_key(
     assert "filter_enum_state[0]" in caplog.text
 
 
+def test_bool_filter_formats_as_one_zero_not_true_false() -> None:
+    """OLX чекає `filter_bool_x=1`/`=0`, а не `true`/`false` (§4.3.2, §4.3.3)."""
+    params = FilterParams.model_validate({"category_id": 6, "filter_bool_eoselia": True})
+
+    assert build_search_params(params) == {
+        "category_id": "6",
+        "filter_bool_eoselia": "1",
+    }
+
+
+def test_bool_filter_false_is_explicit_no_not_absence() -> None:
+    """`=0` — явне «ні»: кат. 6 `=1` → 6839, `=0` → 25300 з бази 61913 (§4.3.3)."""
+    params = FilterParams.model_validate({"category_id": 6, "filter_bool_eoselia": False})
+
+    assert build_search_params(params) == {
+        "category_id": "6",
+        "filter_bool_eoselia": "0",
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"filter_enum_fuel_type": ["543"]},
+        {"filter_enum_fuel_type[0]": "543"},
+        {"filter_float_total_area:from": 200},
+        {"filter_float_total_area:to": 60},
+        {"filter_bool_eoselia": True},
+        {"filter_bool_eoselia": False},
+    ],
+    ids=[
+        "enum список",
+        "enum вже індексований",
+        "float :from",
+        "float :to",
+        "bool true",
+        "bool false",
+    ],
+)
+def test_round_trip_build_then_validate(extra: dict[str, object]) -> None:
+    """Те, що згенерував `build_search_params`, `FilterParams` мусить приймати без помилок.
+
+    Це закриває конкретний баг розвідки #462/#463: `_indexed` у цьому модулі
+    генерував ключі на кшталт `filter_enum_fuel_type[0]`, а стара регулярка
+    в `FilterParams` таку форму відхиляла.
+    """
+    source = FilterParams.model_validate({"category_id": 108, **extra})
+    built = build_search_params(source)
+
+    # Ключі вже в "сирій" OLX-формі (з `:` і `[]`) — саме такий словник
+    # і мав би прийняти FilterParams як `model_extra`.
+    round_tripped = FilterParams.model_validate(built)
+
+    assert round_tripped.category_id == 108
+
+
 def test_paging_and_return_filters_are_optional() -> None:
     """Мапінг фільтра можна перевірити окремо від пагінації — і навпаки."""
     params = FilterParams(query="iphone")
