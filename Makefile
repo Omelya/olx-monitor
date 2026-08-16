@@ -154,6 +154,9 @@ prod-pull: ## Завантажити прод-образи з реєстру (IM
 prod-migrate: ## Застосувати міграції прод-образом (потрібен лише postgres)
 	$(COMPOSE_PROD) run --rm migrate
 
+# `--remove-orphans` обов'язковий: контейнери сервісів, які зникли з
+# compose-файлів (як свого часу caddy), звичайний `up -d` не чіпає — вони
+# лишаються жити й тримати свої порти.
 prod-up: ## Підняти прод-стек з уже завантажених образів (без збірки)
 	$(COMPOSE_PROD) up -d --remove-orphans
 
@@ -163,17 +166,23 @@ prod-down: ## Зупинити прод-стек (дані в томах лиш�
 prod-ps: ## Статус прод-сервісів
 	$(COMPOSE_PROD) ps
 
-prod-logs: ## Логи прод-стека (make prod-logs s=caddy — окремий сервіс)
+prod-logs: ## Логи прод-стека (make prod-logs s=web — окремий сервіс)
 	$(COMPOSE_PROD) logs -f $(s)
 
-# Зсередини мережі, бо назовні порти api й web не опубліковані. Публічну
-# сторону перевіряють ззовні: curl -I https://$DOMAIN (має бути 200 і валідний TLS).
-prod-health: ## Перевірити живий стек: /health в API і сторінка web
-	@$(COMPOSE_PROD) exec -T api python -c \
-		"import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=10).status == 200 else 1)" \
-		&& echo "api  /health        → 200"
-	@$(COMPOSE_PROD) exec -T caddy wget -q -O /dev/null http://web:3000/ \
-		&& echo "web  / (через мережу) → 200"
+# Через loopback, а не зсередини мережі: прод-оверлей публікує api і web рівно
+# на 127.0.0.1 (див. docker-compose.prod.yml), і перевіряти треба саме ті
+# адреси — у web ходить Traefik з хоста через ту саму. Значення мають збігатися
+# з `ports:` в оверлеї; тримаємо їх тут змінними, щоб розбіжність було видно.
+PROD_API_ADDR := 127.0.0.1:8010
+PROD_WEB_ADDR := 127.0.0.1:3030
+
+# Публічну сторону перевіряють ззовні, повз цю ціль: curl -I https://$DOMAIN
+# (200 або 307 на /login і валідний TLS від Traefik).
+prod-health: ## Перевірити живий стек: /health в API і сторінка web (через loopback)
+	@curl -fsS -o /dev/null -w "api  http://$(PROD_API_ADDR)/health → %{http_code}\n" \
+		--max-time 10 http://$(PROD_API_ADDR)/health
+	@curl -fsS -o /dev/null -w "web  http://$(PROD_WEB_ADDR)/       → %{http_code}\n" \
+		--max-time 10 http://$(PROD_WEB_ADDR)/
 
 # ─────────────────────────────── Прибирання ───────────────────────────
 clean: ## Знести контейнери РАЗОМ із томами (дані буде втрачено!)

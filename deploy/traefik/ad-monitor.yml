@@ -1,0 +1,76 @@
+# Роут ad-monitor у спільному Traefik v3 на VPS.
+#
+# Куди копіювати:
+#
+#   scp deploy/traefik/ad-monitor.yml root@<vps>:/root/traefik/dynamic/ad-monitor.yml
+#
+# Traefik читає /root/traefik/dynamic/*.yml file-провайдером із watch: зміну
+# він підхоплює сам, за секунду-дві, БЕЗ рестарту контейнера. Помилку в цьому
+# файлі теж переживає без падіння — просто лишає попередню версію роуту й
+# пише про це в лог (`docker logs traefik`), тому після правки варто туди
+# зазирнути.
+#
+# Traefik крутиться з network_mode: host і сам тримає 80/443. Стек olx-monitor
+# назовні не публікується взагалі: docker-compose.prod.yml віддає web на
+# 127.0.0.1:3030 (і api на 127.0.0.1:8010 — лише для health), а сюди ходить
+# Traefik з хоста. Роут рівно один, на web: шлях /api/* на домені належить
+# Route Handlers самого Next.js, і окремий роутер на FastAPI зламав би їх.
+#
+# Редіректу http→https тут немає навмисно: він налаштований глобально, на
+# рівні entryPoint у static-конфігу Traefik. Дублювати його в кожному файлі
+# dynamic/ не треба.
+#
+# Middleware'и нижче відтворюють те, що на цьому домені раніше робив Caddy
+# (docker/Caddyfile, видалений разом із сервісом caddy): стиснення відповідей
+# і security-заголовки. Значення перенесені один в один, не «приблизно».
+# Префікс `ad-monitor-` — щоб не зіткнутися з глобальними іменами із сусідніх
+# dynamic/*.yml.
+
+http:
+  services:
+    ad-monitor:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:3030"
+
+  middlewares:
+    # Було: `encode zstd gzip`. Traefik домовляється про кодування сам, за
+    # Accept-Encoding; дефолтний набір (zstd, br, gzip) покриває обидва
+    # Caddy-шні. Явний `encodings:` навмисно не задаємо — цей ключ з'явився
+    # лише у v3.2, і на старішому Traefik він завалив би розбір усього файла.
+    ad-monitor-compress:
+      compress: {}
+
+    ad-monitor-security-headers:
+      headers:
+        # Strict-Transport-Security "max-age=31536000; includeSubDomains".
+        # Без preload — це заявка в список браузерів, з якого швидко не
+        # виписатися; рік звичайного HSTS дає майже те саме.
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: false
+        # X-Content-Type-Options: nosniff
+        contentTypeNosniff: true
+        # X-Frame-Options: DENY (саме frameDeny, а не customFrameOptionsValue:
+        # він віддає рівно `DENY`).
+        frameDeny: true
+        # Referrer-Policy: strict-origin-when-cross-origin
+        referrerPolicy: "strict-origin-when-cross-origin"
+        customResponseHeaders:
+          # Було `-Server`: не рекламуємо вебсервер. Порожнє значення в
+          # Traefik означає «прибрати заголовок». Next.js своє вже прибрав
+          # сам (poweredByHeader: false).
+          Server: ""
+
+  routers:
+    ad-monitor:
+      rule: 'Host(`ad-monitor.spread-monitor.xyz`)'
+      entryPoints: [websecure]
+      service: ad-monitor
+      # Прості імена, без суфікса @file: роутер і middleware'и лежать в одному
+      # file-провайдері.
+      middlewares:
+        - ad-monitor-compress
+        - ad-monitor-security-headers
+      tls:
+        certResolver: le
