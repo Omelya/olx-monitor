@@ -1,0 +1,235 @@
+"""Формат листа.
+
+Головне, що тут доводиться, — три речі, кожна з яких у продакшні означає не
+«трохи негарно», а «лист не побачать»:
+
+* **обидві частини на місці й непорожні.** Лист без `text/plain` фільтри
+  вважають ознакою масової розсилки й кладуть у спам;
+* **розмітка не ламається на реальних даних OLX.** Заголовки з `<`, `&` і
+  лапками, оголошення без ціни, без фото, без дати;
+* **посилання «відписатися» є в кожному листі** — і в HTML, і в тексті, і в
+  заголовку `List-Unsubscribe`. Без нього люди тиснуть «спам», а це найдорожчий
+  сигнал із можливих.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from app.mail import (
+    PHOTO_SIZE,
+    build_confirmation_email,
+    build_listing_email,
+    build_mime,
+    build_test_email,
+)
+from app.models import Listing
+from app.notifications import NBSP, build_listing_view
+
+PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
+UNSUBSCRIBE = "https://olx-monitor.example/email/unsubscribe?token=abc123"
+ADDRESS = "vlad@example.com"
+
+#: Ціна з нерозривними пробілами — рівно так її складає
+#: `app/notifications/content.py`, і саме такою вона має доїхати в лист.
+PRICE = f"25{NBSP}000{NBSP}грн"
+
+
+def make_listing(**overrides: Any) -> Listing:
+    """Оголошення в пам'яті — без БД: форматування про неї нічого не знає."""
+    values: dict[str, Any] = {
+        "id": 1,
+        "olx_id": 930202706,
+        "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-ID123.html",
+        "title": "iPhone 15 Pro 256GB",
+        "description": "Продам терміново\nстан 5 з 5",
+        "price": Decimal("25000.00"),
+        "currency": "UAH",
+        "published_at": datetime(2026, 8, 13, 18, 35, tzinfo=UTC),
+        "city_name": "Київ",
+        "district_name": "Солом'янський",
+        "region_name": "Київська область",
+        "seller_is_business": False,
+        "raw": {},
+    }
+    values.update(overrides)
+    return Listing(**values)
+
+
+def listing_email(photo: str | None = PHOTO_TEMPLATE, **overrides: Any) -> Any:
+    """Лист рівно так, як його складає канал (`app/channels/email.py`)."""
+    view = build_listing_view(
+        make_listing(**overrides),
+        filter_name="iPhone у Києві",
+        photo_url=photo,
+        description_limit=400,
+        photo_size=PHOTO_SIZE,
+    )
+    return build_listing_email(ADDRESS, view, unsubscribe_url=UNSUBSCRIBE)
+
+
+# ──────────────────────────── дві частини листа ────────────────────────────
+
+
+def test_letter_has_both_parts_filled() -> None:
+    """Без текстової частини лист падає в спам — вона не «якщо буде час»."""
+    message = listing_email()
+
+    assert message.html.strip()
+    assert message.text.strip()
+    assert "<html" in message.html
+    assert "<" not in message.text
+
+
+def test_mime_is_multipart_alternative_with_text_first() -> None:
+    """У `multipart/alternative` останньою йде та частина, яку покаже клієнт."""
+    payload = build_mime(listing_email(), sender="OLX Monitor <bot@example.com>")
+
+    assert payload.get_content_type() == "multipart/alternative"
+    subtypes = [part.get_content_subtype() for part in payload.iter_parts()]
+    assert subtypes == ["plain", "html"]
+    assert payload["To"] == ADDRESS
+    assert payload["From"] == "OLX Monitor <bot@example.com>"
+    assert payload["Message-ID"]
+
+
+def test_sender_without_display_name_is_accepted() -> None:
+    """`EMAIL_FROM` буває і голою адресою — це валідний заголовок."""
+    payload = build_mime(listing_email(), sender="bot@example.com")
+
+    assert payload["From"] == "bot@example.com"
+
+
+# ──────────────────────────────── вміст ────────────────────────────────
+
+
+def test_letter_shows_everything_the_notification_promises() -> None:
+    message = listing_email()
+
+    for part in (message.html, message.text):
+        assert "iPhone 15 Pro 256GB" in part
+        assert PRICE in part
+        assert "Київ, Солом'янський" in part
+        assert "Приватна особа" in part
+        assert "iPhone у Києві" in part
+        assert "https://www.olx.ua/d/uk/obyavlenie/iphone-15-ID123.html" in part
+    # Фото — тільки в HTML: у текстовій частині картинці взятися нізвідки.
+    assert "s=600x600" in message.html
+    assert "olxcdn" not in message.text
+
+
+def test_subject_carries_title_and_price() -> None:
+    """У списку листів видно саме тему — вона має відповідати на «що і почім»."""
+    assert listing_email().subject == f"iPhone 15 Pro 256GB — {PRICE}"
+
+
+def test_negotiable_price_is_marked() -> None:
+    """Позначка лежить лише в `listings.raw` — окремої колонки під неї немає."""
+    raw = {"params": [{"key": "price", "value": {"negotiable": True}}]}
+
+    message = listing_email(raw=raw)
+
+    assert f"{PRICE} · договірна" in message.text
+
+
+def test_listing_without_price_says_so() -> None:
+    """«Віддам даром» і вакансії приходять без ціни — це не збій."""
+    message = listing_email(price=None, currency=None)
+
+    assert "Ціна не вказана" in message.text
+    assert "Ціна не вказана" in message.html
+    assert message.subject.endswith("Ціна не вказана")
+
+
+def test_listing_without_photo_has_no_empty_frame() -> None:
+    message = listing_email(photo=None)
+
+    assert "<img" not in message.html
+    assert message.text.strip()
+
+
+def test_listing_without_optional_fields_skips_those_lines() -> None:
+    """Немає району, продавця й дати — рядків просто немає, а не «—»."""
+    message = listing_email(
+        district_name=None,
+        city_name=None,
+        region_name=None,
+        seller_is_business=None,
+        published_at=None,
+    )
+
+    assert "Місце:" not in message.text
+    assert "Продавець:" not in message.text
+    assert "Опубліковано:" not in message.text
+    assert "Ціна:" in message.text
+
+
+def test_dangerous_characters_are_escaped_in_html() -> None:
+    """Заголовки OLX повні `<`, `>` і `&` — без екранування лист стає битим."""
+    message = listing_email(title="Xiaomi <Note 12> & чохол")
+
+    assert "&lt;Note 12&gt; &amp; чохол" in message.html
+    assert "<Note 12>" not in message.html
+    # У текстовій частині екранування зайве й тільки заважало б читати.
+    assert "Xiaomi <Note 12> & чохол" in message.text
+
+
+def test_quotes_in_url_cannot_break_out_of_the_attribute() -> None:
+    message = listing_email(url='https://olx.ua/x?a="><script>alert(1)</script>')
+
+    assert "<script>" not in message.html
+    assert "&quot;&gt;&lt;script&gt;" in message.html
+
+
+def test_long_description_is_shortened() -> None:
+    message = listing_email(description="дуже довгий опис " * 100)
+
+    assert "…" in message.text
+
+
+# ───────────────────────────── відписка ─────────────────────────────
+
+
+def test_every_letter_carries_an_unsubscribe_link() -> None:
+    """Вимога і законодавства, і доставлюваності — тому в усіх трьох місцях."""
+    for message in (listing_email(), build_test_email(ADDRESS, unsubscribe_url=UNSUBSCRIBE)):
+        assert UNSUBSCRIBE in message.html
+        assert UNSUBSCRIBE in message.text
+        assert message.headers["List-Unsubscribe"] == f"<{UNSUBSCRIBE}>"
+
+
+def test_unsubscribe_header_survives_mime_assembly() -> None:
+    payload = build_mime(listing_email(), sender="bot@example.com")
+
+    assert payload["List-Unsubscribe"] == f"<{UNSUBSCRIBE}>"
+    # RFC 8058 не обіцяємо: за посиланням відкривається сторінка з кнопкою.
+    assert payload["List-Unsubscribe-Post"] is None
+
+
+# ─────────────────────────── лист підтвердження ───────────────────────────
+
+
+def test_confirmation_letter_has_the_link_and_no_unsubscribe() -> None:
+    """Єдиний лист на непідтверджену адресу: тільки підтвердження, і нічого більше."""
+    url = "https://olx-monitor.example/email/confirm?token=xyz"
+
+    message = build_confirmation_email(ADDRESS, confirm_url=url, ttl_hours=24)
+
+    assert message.to == ADDRESS
+    assert url in message.html
+    assert url in message.text
+    assert "24 години" in message.text
+    assert ADDRESS in message.html
+    assert message.headers == {}
+    assert "відписатися" not in message.text.lower()
+
+
+def test_confirmation_letter_escapes_the_address() -> None:
+    message = build_confirmation_email(
+        "a<b>@example.com", confirm_url="https://x/confirm?token=1", ttl_hours=1
+    )
+
+    assert "a&lt;b&gt;@example.com" in message.html
+    assert "1 годину" in message.text

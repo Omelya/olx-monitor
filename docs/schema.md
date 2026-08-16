@@ -29,6 +29,7 @@ PostgreSQL 16. Моделі — `apps/api/app/models/`, міграції —
 ```mermaid
 erDiagram
     users ||--o{ telegram_accounts : "прив'язані чати"
+    users ||--o{ email_addresses : "підтверджені адреси"
     users ||--o{ notification_channels : "канали доставки"
     users ||--o{ filters : "створює"
     users ||--o{ notifications : "отримує"
@@ -42,7 +43,8 @@ erDiagram
     listings ||--o{ notifications : "про що"
     listings ||--o{ listings : "duplicate_of"
 
-    notification_channels ||--o{ notifications : "чим доставлено"
+    notifications ||--o{ notification_deliveries : "розведено по каналах"
+    notification_channels ||--o{ notification_deliveries : "чим доставлено"
 ```
 
 Головна ідея, з якої випливає решта: **`listings` зберігаються глобально й
@@ -94,6 +96,35 @@ Telegram-чат, прив'язаний до облікового запису.
 
 Рядок з `linked_at IS NULL` — це «запрошення», а не прив'язка.
 
+### `email_addresses`
+
+Поштова адреса, **підтверджена власником акаунта**.
+
+| Колонка | Тип | Примітки |
+| --- | --- | --- |
+| `id` | bigint PK | |
+| `user_id` | bigint → `users.id` **CASCADE** | |
+| `email` | varchar(320) | нижній регістр; 320 = 64 (локальна частина) + `@` + 255 (домен), RFC 5321 |
+| `confirm_token` | varchar(64) **UNIQUE**, nullable | одноразовий код підтвердження, гаситься після використання |
+| `confirm_token_expires_at` | timestamptz | |
+| `confirmed_at` | timestamptz, nullable | `NULL` — адресу ще не підтверджено, **слати на неї не можна** |
+| `unsubscribe_token` | varchar(64) **UNIQUE**, NOT NULL | їде в кожному листі; строку життя не має |
+| `created_at` | timestamptz = `now()` | |
+
+Унікальність — `(user_id, email)`, а **не** глобальна на `email`. Це навмисна
+відмінність від `telegram_accounts.telegram_chat_id`: одна скринька може
+належати двом акаунтам (спільна пошта відділу), кожен із них довів доступ до неї
+окремо, і відписка одного не має вимикати сповіщення іншому. Telegram-чат так не
+може: там «від'єднати» перестало б означати «перестати отримувати».
+
+**Сценарій підтвердження** дослівно повторює прив'язку Telegram: рядок з
+`confirmed_at IS NULL` — це «запрошення», а не адреса. Без цього розділення
+сервіс став би інструментом розсилання спаму на чужі адреси від нашого імені.
+
+`unsubscribe_token` окремий від `confirm_token` і без строку: відписка має
+працювати завжди, а не поки живий код підтвердження. Помирає він разом із
+рядком — від'єднання каналу видаляє й адресу.
+
 ### `notification_channels`
 
 Куди доставляти. Специфіка транспорту — у `config`, а не в колонках: інакше
@@ -114,13 +145,17 @@ Telegram-чат, прив'язаний до облікового запису.
 // telegram
 {"telegram_account_id": 12}          // або {"chat_id": 123456789}
 // email
-{"email": "user@example.com"}
+{"email_address_id": 7, "email": "user@example.com", "unsubscribe_token": "…"}
 // webpush
 {"endpoint": "...", "keys": {"p256dh": "...", "auth": "..."}}
 ```
 
-У MVP реально працює лише `telegram`; `email` і `webpush` уже є в enum, тож їх
-увімкнення не потребуватиме DDL.
+Адреса й код відписки дублюються в `config` навмисно — тим самим прийомом, що й
+`chat_id` для Telegram: доставці не потрібен ще один запит у `email_addresses`,
+щоб дізнатися, куди слати й яке посилання «відписатися» покласти в лист.
+
+Працюють `telegram` і `email`; `webpush` уже є в enum, тож його увімкнення не
+потребуватиме DDL.
 
 ### `filters`
 
@@ -252,7 +287,8 @@ NOTHING`, і кількість вставлених рядків = кількі
 
 ### `notifications`
 
-Факт доставки.
+**Подія**: що сталося, про що варто написати. Куди саме це поїхало — окрема
+таблиця `notification_deliveries`.
 
 | Колонка | Тип | Примітки |
 | --- | --- | --- |
@@ -260,21 +296,71 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `user_id` | bigint → `users.id` **CASCADE** | |
 | `filter_id` | bigint → `filters.id` **CASCADE** | |
 | `listing_id` | bigint → `listings.id` **CASCADE** | |
-| `channel_id` | bigint → `notification_channels.id` **SET NULL**, nullable | |
-| `delivery_status` | enum `notification_delivery_status` = `pending` | `pending` \| `sent` \| `failed` |
-| `sent_at` | timestamptz, nullable | проставляється в момент успіху |
+| `type` | enum `notification_type` = `new_listing` | `new_listing` \| `price_drop` |
+| `event_key` | text = `''` | ключ ідемпотентності **в межах типу** |
+| `delivery_status` | enum `notification_delivery_status` = `pending` | **підсумок** по всіх доставках |
+| `sent_at` | timestamptz, nullable | коли доїхало вперше |
 | `error` | text, nullable | текст останньої помилки доставки |
 | `created_at` | timestamptz = `now()` | |
-| | | **UNIQUE** `(filter_id, listing_id)` |
+| | | **UNIQUE** `(filter_id, listing_id, type, event_key)` |
 
-Унікальність `(filter_id, listing_id)` — не гігієна, а сам механізм захисту від
-дублів: рядок створюється зі статусом `pending` **до** відправки, і конфлікт на
-цьому індексі означає «вже надсилали, другий раз не треба». Звідси два наслідки:
+Унікальність — не гігієна, а сам механізм захисту від дублів: рядок
+створюється зі статусом `pending` **до** відправки, і конфлікт на цьому індексі
+означає «про це вже сповіщали, другий раз не треба». Тому рядок **не
+видаляється** навіть після провалу доставки — інакше ретрай перетворився б на
+спам.
 
-* рядок **не видаляється** навіть після провалу доставки — інакше ретрай
-  перетворився б на спам;
-* `channel_id` — `SET NULL`, а не `CASCADE`: користувач може відключити канал,
-  і разом з історією доставок зник би й захист від повторної відправки.
+Ключ на **подію**, а не на пару «фільтр+оголошення», — щоб про одне оголошення
+можна було сповістити двічі з різних приводів. Для `new_listing` `event_key`
+порожній, тож ключ згортається рівно до `(filter_id, listing_id)`: рубіж
+новизни той самий, що й був. Типам, де подія повторювана (`price_drop`),
+`event_key` розрізняє випадки — наприклад, нову ціну.
+
+`delivery_status`, `sent_at` і `error` — **підсумок** по доставках, а не факт
+однієї з них. Правило згортання (`app/services/delivery.py`): `pending`, поки
+хоч одна доставка в черзі; інакше `sent`, якщо хоч одна доїхала; інакше
+`failed`. `pending` сильніший за `sent` навмисно — це ще й черга: подія з
+однією надісланою і однією відкладеною доставкою має повернутися в неї
+наступним циклом. Підсумок денормалізований, бо історія за ним фільтрує й
+сортує, а агрегат на кожен рядок сторінки коштував би індексу
+`ix_notifications_user_id_created_at`.
+
+### `notification_deliveries`
+
+**Доставка**: рядок на пару «подія × канал».
+
+| Колонка | Тип | Примітки |
+| --- | --- | --- |
+| `id` | bigint PK | |
+| `notification_id` | bigint → `notifications.id` **CASCADE** | |
+| `channel_id` | bigint → `notification_channels.id` **SET NULL**, nullable | `NULL` — канал від'єднали або його не було |
+| `channel_type` | enum `notification_channel_type`, nullable | чим доставляли; переживає від'єднання каналу |
+| `status` | enum `notification_delivery_status` = `pending` | `pending` \| `sent` \| `failed` |
+| `sent_at` | timestamptz, nullable | проставляється в момент успіху |
+| `error` | text, nullable | текст останньої помилки |
+| `failure` | enum `notification_delivery_failure`, nullable | `no_channel` \| `send_failed` — машиночитна причина |
+| `created_at` | timestamptz = `now()` | |
+| | | **UNIQUE** `(notification_id, channel_id)` *(частковий: `WHERE channel_id IS NOT NULL`)* |
+
+Таблиця існує тому, що доставок у однієї події стільки, скільки в користувача
+активних каналів. Поки `channel_id` лежав у самій події, людина з Telegram і
+поштою фізично не могла отримати обидва повідомлення.
+
+Деталі, які легко проґавити:
+
+* `channel_id` — `SET NULL`, а не `CASCADE`: від'єднання каналу не має стирати
+  історію. Саме тому поруч є `channel_type` — «поїхало в Telegram» це
+  історичний факт, і після `SET NULL` він мав би зникнути разом із каналом.
+  Захист від повторної відправки при цьому не страждає взагалі: він живе в
+  події;
+* унікальність **часткова**. Накрити нею й `NULL`-рядки (`NULLS NOT DISTINCT`)
+  не можна: від'єднання **другого** каналу звело б дві доставки однієї події до
+  двох однакових `NULL` і впало б на UNIQUE прямо в `DELETE`. Від дубля рядка
+  «немає каналу» захищає не індекс, а стан події: після такої доставки вона
+  стає `failed` і в чергу більше не потрапляє;
+* `failure` зберігається, а не вгадується з тексту помилки. `no_channel` — це
+  не збій сервісу, а «ще нічого не підключено», і UI має розрізняти ці випадки
+  без порівняння рядків.
 
 ---
 
@@ -282,10 +368,11 @@ NOTHING`, і кількість вставлених рядків = кількі
 
 | Видаляємо | Зникає | Виживає |
 | --- | --- | --- |
-| `users` | `filters`, `notification_channels`, `telegram_accounts`, `notifications`, а слідом (через `filters`) і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
-| `filters` | його `filter_matches` і `notifications` | усе інше |
-| `notification_channels` | нічого | `notifications` лишаються з `channel_id = NULL` |
-| `listings` | його `photos`, `snapshots`, `filter_matches`, `notifications`; у клонів `duplicate_of_id → NULL` | користувачі й фільтри |
+| `users` | `filters`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
+| `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | усе інше |
+| `notifications` | свої `notification_deliveries` | канали й оголошення |
+| `notification_channels` | нічого | `notification_deliveries` лишаються з `channel_id = NULL` і збереженим `channel_type` |
+| `listings` | його `photos`, `snapshots`, `filter_matches`, `notifications` (а з ними — доставки); у клонів `duplicate_of_id → NULL` | користувачі й фільтри |
 
 Оголошення видаляти не передбачено — вони спільні й накопичуються. `CASCADE` з
 `listings` існує не для щоденної роботи, а щоб майбутня чистка архіву не
@@ -307,18 +394,23 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `uq_filter_matches_filter_listing` | filter_matches | `ON CONFLICT DO NOTHING` при вставці збігів |
 | `ix_filter_matches_filter_id_matched_at` | filter_matches | стрічка фільтра, найсвіжіші згори |
 | `ix_filter_matches_listing_id` | filter_matches | зворотний бік: які фільтри зачепило оголошення |
-| `uq_notifications_filter_listing` | notifications | захист від повторної відправки |
+| `uq_notifications_event` | notifications | захист від повторної відправки: `(filter_id, listing_id, type, event_key)` |
 | `ix_notifications_user_id_created_at` | notifications | історія сповіщень користувача за датою — головний запит UI |
-| `ix_notifications_undelivered` *(частковий)* | notifications | черга відправки/ретраю; `WHERE delivery_status <> 'sent'`, бо `sent` — це 99% таблиці |
+| `ix_notifications_undelivered` *(частковий)* | notifications | черга розведення по каналах; `WHERE delivery_status <> 'sent'`, бо `sent` — це 99% таблиці |
+| `uq_notification_deliveries_channel` *(частковий)* | notification_deliveries | одна доставка на пару «подія × канал»; `WHERE channel_id IS NOT NULL` |
+| `ix_notification_deliveries_notification_id` | notification_deliveries | подробиці доставки для сторінки історії — один пошук на рядок |
+| `ix_notification_deliveries_undelivered` *(частковий)* | notification_deliveries | черга відправки; `WHERE status = 'pending'` |
 | `ix_listing_snapshots_listing_id_captured_at` | listing_snapshots | історія одного оголошення, найсвіжіші зліпки згори |
 | `uq_listing_photos_listing_position` | listing_photos | і унікальність порядку, і вибірка «усі фото оголошення» |
 | `ix_listing_photos_phash` *(частковий)* | listing_photos | найдешевший перший прохід дедуплікації — точний збіг хешів |
 | `ix_listing_photos_unhashed` *(частковий)* | listing_photos | черга хешування: `WHERE phash IS NULL`. З часом майже порожній — у ньому лишаються тільки свіжі фото й ті, що не похешуються ніколи |
 | `ix_telegram_accounts_link_token_expires_at` *(частковий)* | telegram_accounts | чистка прострочених запрошень (`WHERE linked_at IS NULL`) |
+| `ix_email_addresses_confirm_token_expires_at` *(частковий)* | email_addresses | те саме для пошти (`WHERE confirmed_at IS NULL`) |
 
 Плюс звичайні індекси за FK там, де вони не покриті складеними:
-`ix_telegram_accounts_user_id`, `ix_notification_channels_user_id`,
-`ix_notifications_listing_id`, `ix_notifications_channel_id`.
+`ix_telegram_accounts_user_id`, `ix_email_addresses_user_id`,
+`ix_notification_channels_user_id`,
+`ix_notifications_listing_id`, `ix_notification_deliveries_channel_id`.
 
 ---
 
@@ -327,7 +419,8 @@ NOTHING`, і кількість вставлених рядків = кількі
 ### Нативні enum, а не varchar + CHECK
 
 Обрано **нативні PostgreSQL enum** (`listing_status`,
-`notification_channel_type`, `notification_delivery_status`).
+`notification_channel_type`, `notification_delivery_status`,
+`notification_type`, `notification_delivery_failure`).
 
 * Значення валідує сама БД — жоден скрипт чи ручний `INSERT` не покладе в
   колонку `"Sent"` або `"telegramm"`. З `varchar + CHECK` це теж досяжно, але
@@ -335,13 +428,14 @@ NOTHING`, і кількість вставлених рядків = кількі
 * Enum — 4 байти й порівняння як int, а не рядок.
 * Головний мінус нативних enum — розширення набору. Тут він знятий наперед:
   `notification_channel_type` уже містить `email` і `webpush`, хоч MVP шле лише
-  в Telegram. Якщо колись знадобиться ще один — `ALTER TYPE ... ADD VALUE`
+  в Telegram, а `notification_type` — `price_drop`, хоч створюється поки лише
+  `new_listing`. Якщо колись знадобиться ще один — `ALTER TYPE ... ADD VALUE`
   з PostgreSQL 12 виконується миттєво й у транзакції.
 * Що справді незручно — `DROP VALUE` не існує: прибрати значення можна лише
   перестворенням типу. Для наших наборів прийнятно: значення додаються, а не
   зникають.
 
-У Python усі три — `StrEnum`; у БД пишеться `value` (нижній регістр), а не
+У Python усі — `StrEnum`; у БД пишеться `value` (нижній регістр), а не
 `name`, за це відповідає `values_callable` у `pg_enum()`
 (`app/models/enums.py`).
 
@@ -377,7 +471,8 @@ NOTHING`, і кількість вставлених рядків = кількі
 | --- | --- |
 | `listings.address_normalized` | нечіткого пошуку за адресою поки немає, і GIN-індексу під неї теж: `map.lat/lon` в OLX розмиті до району, а сам рядок — це «область, місто, район», під який у Києві підпадають десятки тисяч оголошень. Для порівняння вже знайдених кандидатів індекс не потрібен |
 | `listing_snapshots` (уся таблиця) | сповіщення «змінилася ціна / опис» |
-| `notification_channels.type` = `email`, `webpush` | інші канали доставки |
+| `notifications.type` = `price_drop` | той самий тип події: схема вже вміє другу подію про одне оголошення, лишилося навчити поллер її створювати |
+| `notification_channels.type` = `webpush` | третій канал доставки: модуль каналу (`app/channels/`) + рядок у реєстрі. `email` уже реалізований |
 | `listings.refreshed_at` | відрізняти реально нові оголошення від піднятих |
 
 ---

@@ -1,0 +1,146 @@
+"""Складання push-повідомлення.
+
+**Що показуємо** — не тут: факти про оголошення збирає спільний
+`app/notifications/content.py`, той самий, з якого складається повідомлення в
+Telegram і лист. Тут — форма, і рішень у ній три.
+
+**Це JSON, а не текст.** Розмітки в push немає взагалі: браузер сам малює
+системне сповіщення, а вміст — це кілька рядків, які розбирає наш service
+worker (`apps/web/public/sw.js`). Той самий об'єкт лягає в
+`registration.showNotification()`, тож ключі названі так, як їх очікує
+`NotificationOptions` (`title`, `body`, `icon`, `image`, `tag`, `data.url`).
+
+**⚠️ Стеля — 4 КБ на зашифроване тіло** (RFC 8291, §4): це те, що push-сервіс
+зобов'язаний прийняти, а не «приблизно». Тому сюди їдуть заголовок, ціна,
+місто й **посилання**, а не опис: у системному сповіщенні опис однаково
+обрізається на другому рядку, а посилання — це і є те, заради чого
+сповіщення відкривають. Бюджет перевіряється не «на око»: `build_push_message`
+складає JSON і, якщо він не влазить, послідовно віддає найдешевше — спершу
+картинку, потім хвіст тексту.
+
+**`tag` — це `listing:<id>`.** Два сповіщення про одне оголошення (наприклад,
+після повторної доставки) склеюються в одне, а не засипають шторку. Разом із
+`renotify: false` це означає «нове оголошення дзвонить один раз».
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Final
+
+from app.notifications import ListingView, shorten
+from app.webpush.crypto import MAX_PLAINTEXT_BYTES
+
+#: Розмір фото з CDN OLX. Менший за поштовий (600): у шторці картинка
+#: показується смугою, а кожен зайвий байт URL — це байт із бюджету.
+PHOTO_SIZE: Final = 400
+
+#: Скільки символів опису лишати. Нуль: опис у push не показуємо взагалі —
+#: див. докстрінг модуля. Константа існує, щоб виклик `build_listing_view`
+#: залишався однаковим у всіх каналів.
+DESCRIPTION_LIMIT: Final = 0
+
+#: Скільки символів заголовка лишати в сповіщенні. Android показує один рядок,
+#: десктоп — два; далі однаково «…».
+TITLE_LIMIT: Final = 90
+
+#: Іконки з `apps/web/public/icons`. Шляхи відносні: service worker
+#: розгортає їх від свого origin, і домен у бюджет не потрапляє.
+ICON_PATH: Final = "/icons/icon-192.png"
+BADGE_PATH: Final = "/icons/badge-96.png"
+
+#: Коротше за це різати текст немає сенсу — лишиться саме «…».
+_MIN_TEXT_CHARS: Final = 16
+
+
+@dataclass(frozen=True, slots=True)
+class PushMessage:
+    """Готове навантаження: те, що ляже в зашифроване тіло запиту."""
+
+    payload: bytes
+
+    def as_dict(self) -> dict[str, Any]:
+        """Розібраний назад JSON — потрібен тестам і логам."""
+        parsed: dict[str, Any] = json.loads(self.payload)
+        return parsed
+
+    def __len__(self) -> int:
+        return len(self.payload)
+
+
+def build_listing_push(view: ListingView) -> PushMessage:
+    """Сповіщення про одне знайдене оголошення."""
+    facts = [value for value in (view.price, view.location) if value]
+    body = " · ".join([*facts, f"«{view.filter_name}»"])
+    return _fit(
+        {
+            "title": shorten(view.title, TITLE_LIMIT),
+            "body": body,
+            "url": view.url,
+            "tag": f"listing:{_listing_key(view.url)}",
+            "icon": ICON_PATH,
+            "badge": BADGE_PATH,
+            **({"image": view.photo_url} if view.photo_url else {}),
+        }
+    )
+
+
+def build_test_push() -> PushMessage:
+    """Те, що надсилає `POST /channels/{id}/test`."""
+    return _fit(
+        {
+            "title": "OLX Monitor: перевірка зв'язку",
+            "body": "Бачите це сповіщення — отже, нові оголошення приходитимуть сюди.",
+            "url": "/channels",
+            "tag": "test",
+            "icon": ICON_PATH,
+            "badge": BADGE_PATH,
+        }
+    )
+
+
+def _fit(fields: dict[str, Any]) -> PushMessage:
+    """JSON у межах бюджету: спершу картинка, потім хвіст тексту.
+
+    Порядок жертв не випадковий. Картинка — прикраса, без неї сповіщення
+    лишається повним. Опис ми й так не шлемо. А от посилання й заголовок —
+    це сам сенс сповіщення, і різати їх можна лише в останню чергу.
+    """
+    payload = _dump(fields)
+    if len(payload) <= MAX_PLAINTEXT_BYTES:
+        return PushMessage(payload)
+
+    without_image = {key: value for key, value in fields.items() if key != "image"}
+    payload = _dump(without_image)
+    if len(payload) <= MAX_PLAINTEXT_BYTES:
+        return PushMessage(payload)
+
+    # Лишилися рядки, які самі по собі не влазять, — таке буває хіба що на
+    # оголошенні з екстремально довгим заголовком. Ріжемо текст, а не
+    # посилання: обрізаний URL веде в нікуди. Довжину зменшуємо вдвічі за крок,
+    # бо міряти доводиться в байтах, а різати — по символах: кирилиця в UTF-8
+    # важить два байти, і «відняти overflow символів» промахнулося б.
+    trimmed = dict(without_image)
+    for key in ("body", "title"):
+        while len(_dump(trimmed)) > MAX_PLAINTEXT_BYTES:
+            value = str(trimmed.get(key, ""))
+            if len(value) <= _MIN_TEXT_CHARS:
+                break
+            trimmed[key] = shorten(value, max(len(value) // 2, _MIN_TEXT_CHARS))
+    return PushMessage(_dump(trimmed))
+
+
+def _dump(fields: dict[str, Any]) -> bytes:
+    """JSON без зайвих пробілів і без `\\uXXXX`: кирилиця в UTF-8 дешевша."""
+    return json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _listing_key(url: str) -> str:
+    """Ключ склеювання сповіщень — стабільна частина URL оголошення.
+
+    Береться саме хвіст (`…-ID123abc.html`), а не весь URL: у `tag` важлива
+    лише однаковість, а довгий рядок з'їдає бюджет.
+    """
+    tail = url.rstrip("/").rsplit("/", 1)[-1]
+    return tail.removesuffix(".html")[-32:] or url[-32:]

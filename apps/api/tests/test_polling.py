@@ -32,6 +32,7 @@ from app.models import (
     ListingPhoto,
     ListingSnapshot,
     Notification,
+    NotificationType,
     User,
 )
 from app.olx import DEFAULT_MAX_PAGES, MAX_LIMIT, OlxBlockedError, OlxError, SearchPage
@@ -340,6 +341,55 @@ async def test_one_listing_two_filters_two_users(db_session: AsyncSession) -> No
     assert {item.user_id for item in notifications} == {first.id, second.id}
     assert {item.listing_id for item in notifications} == {listing.id}
     assert await count(db_session, FilterMatch) == 4
+
+
+async def test_event_key_keeps_the_fourth_barrier_but_allows_other_event_types(
+    db_session: AsyncSession,
+) -> None:
+    """Четвертий рубіж на місці, а другий тип події про те саме — можливий.
+
+    Стара схема мала `UNIQUE (filter_id, listing_id)` і тому фізично не давала
+    записати, що в уже знайденому оголошенні впала ціна. Тепер ключ
+    ідемпотентності — на подію: для «знайдено нове» він той самий (порожній
+    `event_key`), а «ціна знизилася» лягає окремим рядком.
+    """
+    user = await make_user(db_session, "two-types@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)  # засіяння
+    olx.set_pages(search_payload([offer_payload(2002), offer_payload(1001)]))
+    await poller.poll(instance.id)
+
+    found = (await db_session.scalars(select(Notification))).one()
+    assert found.type is NotificationType.NEW_LISTING
+    assert found.event_key == ""
+
+    # Повторний прохід другої події «знайдено нове» не створює.
+    repeat = await poller.poll(instance.id)
+    assert repeat.notifications == 0
+    assert await count(db_session, Notification) == 1
+
+    # А подія іншого типу про те саме оголошення — створюється.
+    db_session.add(
+        Notification(
+            user_id=user.id,
+            filter_id=instance.id,
+            listing_id=found.listing_id,
+            type=NotificationType.PRICE_DROP,
+            event_key="19999.00 UAH",
+        )
+    )
+    await db_session.commit()
+
+    types = list(
+        await db_session.scalars(
+            select(Notification.type)
+            .where(Notification.listing_id == found.listing_id)
+            .order_by(Notification.id)
+        )
+    )
+    assert types == [NotificationType.NEW_LISTING, NotificationType.PRICE_DROP]
 
 
 async def test_inactive_filter_is_not_polled_at_all(db_session: AsyncSession) -> None:

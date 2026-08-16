@@ -12,7 +12,7 @@ from app.models.enums import CHANNEL_TYPE_ENUM, ChannelType, pg_enum
 from app.models.mixins import IdMixin, TimestampMixin
 
 if TYPE_CHECKING:
-    from app.models.notification import Notification
+    from app.models.notification_delivery import NotificationDelivery
     from app.models.user import User
 
 
@@ -43,7 +43,7 @@ class NotificationChannel(IdMixin, TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
 
     user: Mapped[User] = relationship(back_populates="channels")
-    notifications: Mapped[list[Notification]] = relationship(back_populates="channel")
+    deliveries: Mapped[list[NotificationDelivery]] = relationship(back_populates="channel")
 
     def __repr__(self) -> str:
         return f"<NotificationChannel id={self.id} user_id={self.user_id} type={self.type}>"

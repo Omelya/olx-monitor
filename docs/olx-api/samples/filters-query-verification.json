@@ -1,0 +1,311 @@
+{
+ "_опис": "Перевірка категорійних фільтрів живими запитами (задача #462, 16.08.2026)",
+ "_метод": "Критерій той самий, що в §3.1 розвідки #424: фільтр вважається робочим, лише якщо змінюється visible_total_count відносно того самого запиту без нього. Кожен рядок — окремий живий запит через OlxClient з паузою 2 с.",
+ "базові_значення": {
+  "category_id=1602 (Продаж будинків)": 69863,
+  "category_id=108 (Легкові авто)": 79334,
+  "category_id=1758 (Продаж квартир)": 133723,
+  "category_id=6 (Робота)": 61913,
+  "category_id=85 (Смартфони)": 74119
+ },
+ "житлова_площа_filter_float_total_area": [
+  {
+   "опис": "площа від 200 м²",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_area:from": 200
+   },
+   "visible_total_count": 14021,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "площа до 60 м²",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_area:to": 60
+   },
+   "visible_total_count": 12919,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "діапазон 100..150 м²",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_area:from": 100,
+    "filter_float_total_area:to": 150
+   },
+   "visible_total_count": 19190,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "без суфікса :from/:to — точна рівність",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_area": 100
+   },
+   "visible_total_count": 2657,
+   "вердикт": "✅ працює, але це РІВНІСТЬ, а не діапазон",
+   "примітка": "Значно вужче за :from=100 — параметр без суфікса означає «рівно 100», а не «від 100»."
+  },
+  {
+   "опис": "from > to (300..50)",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_area:from": 300,
+    "filter_float_total_area:to": 50
+   },
+   "visible_total_count": 0,
+   "вердикт": "⚠️ 200 і порожня видача",
+   "примітка": "OLX не скаржиться на суперечливий діапазон — просто нічого не знаходить. Валідувати треба в нас."
+  },
+  {
+   "опис": "від'ємне значення",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_area:from": -5
+   },
+   "visible_total_count": 69863,
+   "вердикт": "⚠️ мовчки проігноровано",
+   "примітка": "Єдиний знайдений випадок тихого ігнорування ЗНАЧЕННЯ (не імені)."
+  },
+  {
+   "опис": "не число",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_area:from": "abc"
+   },
+   "visible_total_count": null,
+   "вердикт": "❌ 400 Data validation error occurred"
+  }
+ ],
+ "рік_будівництва_і_авто_filter_float": [
+  {
+   "опис": "рік випуску від 2020",
+   "параметри": {
+    "category_id": 108,
+    "filter_float_motor_year:from": 2020
+   },
+   "visible_total_count": 5606,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "рік випуску до 2000",
+   "параметри": {
+    "category_id": 108,
+    "filter_float_motor_year:to": 2000
+   },
+   "visible_total_count": 16592,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "пробіг до 50 тис. км",
+   "параметри": {
+    "category_id": 108,
+    "filter_float_motor_mileage_thou:to": 50
+   },
+   "visible_total_count": 6855,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "об'єм двигуна від 3 л",
+   "параметри": {
+    "category_id": 108,
+    "filter_float_motor_engine_size_litre:from": 3
+   },
+   "visible_total_count": 6779,
+   "вердикт": "✅ працює"
+  }
+ ],
+ "_примітка_рік_будівництва": "Окремого «року будівництва» для будинків OLX НЕ віддає: у 1602 немає filter_float_build_year. Найближче за змістом — filter_float_total_floors (поверховість). Рік випуску як filter_float_* існує в авто (filter_float_motor_year) — перевірено вище.",
+ "enum_і_bool": [
+  {
+   "опис": "вид палива = Дизель, з індексом",
+   "параметри": {
+    "category_id": 108,
+    "filter_enum_fuel_type[0]": "543"
+   },
+   "visible_total_count": 22800,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "те саме БЕЗ індексу",
+   "параметри": {
+    "category_id": 108,
+    "filter_enum_fuel_type": "543"
+   },
+   "visible_total_count": 22800,
+   "вердикт": "✅ працює так само",
+   "примітка": "⚠️ Суперечить §3.1 розвідки #424: індекс НЕ обов'язковий для категорійних enum. Для filter_enum_state це може бути інакше."
+  },
+  {
+   "опис": "індекс не з нуля",
+   "параметри": {
+    "category_id": 108,
+    "filter_enum_fuel_type[1]": "543"
+   },
+   "visible_total_count": 22800,
+   "вердикт": "✅ працює",
+   "примітка": "Індекс — просто мітка, значення індексу байдуже."
+  },
+  {
+   "опис": "два значення = АБО",
+   "параметри": {
+    "category_id": 108,
+    "filter_enum_fuel_type[0]": "543",
+    "filter_enum_fuel_type[1]": "542"
+   },
+   "visible_total_count": 55945,
+   "вердикт": "✅ працює як OR",
+   "примітка": "22800 (дизель) + 33145 (бензин) ≈ 55945 — значення об'єднуються, а не перетинаються."
+  },
+  {
+   "опис": "невідоме значення enum",
+   "параметри": {
+    "category_id": 108,
+    "filter_enum_fuel_type[0]": "999999"
+   },
+   "visible_total_count": 0,
+   "вердикт": "⚠️ 200 і ПОРОЖНЯ видача",
+   "примітка": "Ключова пастка: невідоме ЗНАЧЕННЯ не дає 400 — фільтр просто нічого не знаходить."
+  },
+  {
+   "опис": "checkboxes (множинний вибір)",
+   "параметри": {
+    "category_id": 108,
+    "filter_enum_car_option[0]": "air_con"
+   },
+   "visible_total_count": 34032,
+   "вердикт": "✅ працює, синтаксис як у select"
+  },
+  {
+   "опис": "checkbox → filter_bool_*",
+   "параметри": {
+    "category_id": 1602,
+    "filter_bool_eoselia": 1
+   },
+   "visible_total_count": 4247,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "те саме через true",
+   "параметри": {
+    "category_id": 1602,
+    "filter_bool_eoselia": "true"
+   },
+   "visible_total_count": 4247,
+   "вердикт": "✅ еквівалентно 1"
+  },
+  {
+   "опис": "filter_bool_* з індексом",
+   "параметри": {
+    "category_id": 1602,
+    "filter_bool_eoselia[0]": 1
+   },
+   "visible_total_count": null,
+   "вердикт": "❌ 400 Data validation error",
+   "примітка": "На відміну від enum, bool індексу НЕ приймає."
+  },
+  {
+   "опис": "filter_bool_*=0",
+   "параметри": {
+    "category_id": 6,
+    "filter_bool_accommodation": 0
+   },
+   "visible_total_count": 25300,
+   "вердикт": "⚠️ це ЗНАЧЕННЯ, а не «без фільтра»",
+   "примітка": "base=61913, =1 дає 6839, =0 дає 25300. Тобто 0 — це явне «ні», і сума ≠ base."
+  },
+  {
+   "опис": "input зі string-констрейнтом",
+   "параметри": {
+    "category_id": 108,
+    "filter_enum_modification": "sport"
+   },
+   "visible_total_count": 22,
+   "вердикт": "✅ працює як підрядок"
+  }
+ ],
+ "строгість_валідації_ІМЕНІ": [
+  {
+   "опис": "одруківка в імені filter_float_",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_total_are:from": 200
+   },
+   "visible_total_count": null,
+   "вердикт": "❌ 400 [Dynamic filters not applicable for category 1602: filter_float_total_are:from]",
+   "примітка": "🔴 ГОЛОВНЕ ВІДКРИТТЯ: категорійні фільтри валідуються СТРОГО, на відміну від решти параметрів (§3.2)."
+  },
+  {
+   "опис": "неіснуючий filter_bool_",
+   "параметри": {
+    "category_id": 1602,
+    "filter_bool_zzz_bogus": 1
+   },
+   "visible_total_count": null,
+   "вердикт": "❌ 400 [Dynamic filters not applicable for category 1602: filter_bool_zzz_bogus]"
+  },
+  {
+   "опис": "валідний фільтр, але з ЧУЖОЇ категорії",
+   "параметри": {
+    "category_id": 85,
+    "filter_float_total_area:from": 100
+   },
+   "visible_total_count": null,
+   "вердикт": "❌ 400 [Dynamic filters not applicable for category 85: filter_float_total_area:from]",
+   "примітка": "Тобто OLX перевіряє не «чи існує такий фільтр узагалі», а «чи належить він ЦІЙ категорії»."
+  },
+  {
+   "опис": "той самий фільтр БЕЗ category_id",
+   "параметри": {
+    "query": "будинок",
+    "filter_float_total_area:from": 100
+   },
+   "visible_total_count": 56539,
+   "вердикт": "✅ 200",
+   "примітка": "Без category_id перевіряти нічого — і фільтр приймається. Тобто строгість з'являється лише разом із категорією."
+  }
+ ],
+ "пастка_filter_enum_price": [
+  {
+   "опис": "filter_float_price:from — робочий",
+   "параметри": {
+    "category_id": 1602,
+    "filter_float_price:from": 500000
+   },
+   "visible_total_count": 61979,
+   "вердикт": "✅ працює"
+  },
+  {
+   "опис": "filter_enum_price:from — ПУСТИШКА",
+   "параметри": {
+    "category_id": 1602,
+    "filter_enum_price:from": 500000
+   },
+   "visible_total_count": 0,
+   "вердикт": "⚠️ 200 і порожня видача",
+   "примітка": "OLX оголошує обидва імені в metadata.filters з однаковим label, але фільтрує лише filter_float_price. filter_enum_price треба відкидати при побудові форми."
+  }
+ ],
+ "зарплата": [
+  {
+   "опис": "зарплата від 30000",
+   "параметри": {
+    "category_id": 6,
+    "filter_float_salary:from": 30000
+   },
+   "visible_total_count": 38427,
+   "вердикт": "✅ працює як filter_float_*"
+  },
+  {
+   "опис": "значення зі списку values (monthly)",
+   "параметри": {
+    "category_id": 6,
+    "filter_float_salary": "monthly"
+   },
+   "visible_total_count": null,
+   "вердикт": "❌ 400 Data validation error",
+   "примітка": "У type=salary поле values описує ПЕРІОД (за місяць / за годину), а не допустимі значення фільтра."
+  }
+ ]
+}

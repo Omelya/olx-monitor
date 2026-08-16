@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1.7
+# Playwright для e2e-тестів. Контекст збірки — корінь репозиторію.
+#
+# Базовий образ — офіційний від Playwright: у ньому вже лежать браузери й усі
+# системні бібліотеки, яких вони потребують. Ставити їх поверх голого `node`
+# теж можна, але тоді кожен `make test-e2e` на чистій машині починався б із
+# `apt-get install` на кілька сотень мегабайтів.
+#
+# ⚠️ Версія тега **має збігатися** з `@playwright/test` у apps/e2e/package.json:
+# бібліотека відмовляється працювати з чужою збіркою браузера. Оновлюєте одне —
+# оновіть друге.
+
+ARG PLAYWRIGHT_VERSION=1.62.1
+ARG PNPM_VERSION=10.34.5
+
+FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble AS base
+ARG PNPM_VERSION
+
+RUN npm install --global "pnpm@${PNPM_VERSION}"
+
+ENV PNPM_HOME=/pnpm \
+    PATH=/pnpm:$PATH \
+    CI=1
+
+WORKDIR /app
+
+COPY apps/e2e/package.json apps/e2e/pnpm-lock.yaml ./
+RUN --mount=type=cache,id=pnpm-store-e2e,target=/pnpm/store \
+    pnpm install --frozen-lockfile
+
+COPY apps/e2e/ ./
+
+# Ані `--watch`, ані інтерактивного репортера: контейнер запускають разово.
+CMD ["pnpm", "exec", "playwright", "test"]

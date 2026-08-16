@@ -31,9 +31,11 @@ NOTHING ... RETURNING` робить прохід ідемпотентним: с�
 збіг теж засіє мовчки. Це свідомий вибір на користь безпечнішої відмови —
 пропустити одне сповіщення краще, ніж надіслати п'ятдесят.
 
-**4. Повторна відправка неможлива структурно.** `UNIQUE (filter_id, listing_id)`
-на `notifications`: конфлікт на цьому індексі означає «вже сповіщали», а не
-помилку.
+**4. Повторна відправка неможлива структурно.** `UNIQUE (filter_id, listing_id,
+type, event_key)` на `notifications`: конфлікт на цьому індексі означає «вже
+сповіщали», а не помилку. Для події «знайдено нове оголошення» `event_key`
+порожній, тож ключ згортається рівно до пари «фільтр + оголошення» — рубіж той
+самий, що й був до розділення подій і доставок.
 
 **5. Дублікат не сповіщає вдруге.** Те саме оголошення висить на OLX по кілька
 разів — перевиставлене, перепощене в іншу категорію, виставлене перекупником.
@@ -44,6 +46,21 @@ NOTHING ... RETURNING` робить прохід ідемпотентним: с�
 Це п'ятий рубіж **поверх** чотирьох попередніх, а не заміна жодному з них. І він
 навмисно пофільтровий: інший користувач цього оголошення ще не бачив, і те, що
 хтось інший уже отримав повідомлення про його близнюка, до нього стосунку не має.
+
+🔴 **Виняток — перепост, дешевший за надіслане.** Перевиставляють товар
+найчастіше саме заради нової ціни, і мовчки з'їдене оголошення за 27 800
+замість надісланого за 29 500 — найпомітніша втрата, яку взагалі може дати
+глушіння. Тому дублікат, дешевший за все, про що цьому фільтру вже сповіщали в
+цій групі, дає подію «ціна впала» замість мовчання
+(`app/services/price_drop.py`). Рубіж від цього не слабшає: рівноцінний і
+дорожчий перепост мовчать так само, `filter_matches` пишеться як завжди,
+`duplicate_of_id` проставляється як завжди — це ставлення до сповіщення, а не
+до факту дублювання.
+
+Окремо — **подія «ціна впала» не про новизну взагалі**. Її отримують ті, кому
+це оголошення вже надсилали, тож п'ять рубежів вище її не стосуються: прохід
+лише повідомляє `app/services/price_drop.py`, що саме змінилося в записаних
+оголошеннях, а кому й за яким порогом писати — вирішує той модуль.
 
 Окремо — **`last_checked_at` оновлюється завжди**, навіть коли запит упав.
 Інакше фільтр із помилкою одразу знову потрапляв би у вибірку «кому пора» і
@@ -58,7 +75,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from pydantic import ValidationError
 from sqlalchemy import ColumnClause, func, literal_column, or_, select
@@ -68,16 +85,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.dedup import DuplicateDetector
-from app.models import Filter, FilterMatch, Listing, Notification, User
+from app.models import Filter, FilterMatch, Listing, Notification, NotificationType, User
 from app.olx import MAX_LIMIT, Offer, OlxBlockedError, OlxError, SearchPage, ShouldContinue
 from app.schemas.filter import FilterParams, SortBy
 from app.services.listings import ListingStore, StoredListing
+from app.services.price_drop import PriceDropNotifier
 
 logger = logging.getLogger(__name__)
 
 #: `interval '1 second'` як літерал: множимо його на колонку з інтервалом
 #: фільтра. Через bind-параметр Postgres не зміг би вивести тип.
 _ONE_SECOND: ColumnClause[Any] = literal_column("interval '1 second'")
+
+#: Ключ ідемпотентності події «знайдено нове оголошення». Порожній навмисно:
+#: про одне оголошення такий факт може статися рівно раз, тож ключ події
+#: згортається до пари «фільтр + оголошення» — того самого четвертого рубежу
+#: новизни. Типам, де подія повторювана (зниження ціни), знадобиться ключ, який
+#: розрізняє випадки.
+NEW_LISTING_EVENT_KEY: Final = ""
 
 
 class PollStatus(StrEnum):
@@ -116,6 +141,11 @@ class PollResult:
     #: Про скільки з них цьому фільтру вже сповіщали — збіг записано,
     #: повідомлення не створено.
     suppressed: int = 0
+    #: Скільки створено подій «ціна впала»: і про дешевші перепости, і про
+    #: оголошення, які подешевшали між проходами. ⚠️ Вони можуть належати іншим
+    #: фільтрам: ціна впала для всіх, кому це оголошення надсилали, а не лише
+    #: для того, чиїм проходом ми її побачили.
+    price_drops: int = 0
     #: Інтервал фільтра — база для бекофу при невдачі.
     interval_seconds: int = 0
     error: str | None = None
@@ -182,6 +212,7 @@ class FilterPoller:
         self._olx = olx
         self._listings = ListingStore(session)
         self._duplicates = DuplicateDetector(session)
+        self._prices = PriceDropNotifier(session)
 
     async def poll(self, filter_id: int) -> PollResult:
         instance = await self._load(filter_id)
@@ -317,12 +348,24 @@ class FilterPoller:
 
         notifications = 0
         suppressed = 0
+        price_drops = 0
         if new_for_filter and not seeding:
             fresh = [
                 item for item in stored if item.listing_id in new_for_filter and _is_fresh(item)
             ]
-            worth_sending, suppressed = await self._drop_seen_duplicates(instance, fresh)
+            worth_sending, seen = await self._drop_seen_duplicates(instance, fresh)
             notifications = await self._notify(instance, worth_sending)
+            suppressed = len(seen)
+            # Заглушений перепост, дешевший за надіслане, — не мовчання, а
+            # подія «ціна впала»: єдиний виняток із п'ятого рубежу.
+            price_drops = len(
+                await self._prices.announce_cheaper_reposts(
+                    filter_id=instance.id, user_id=instance.user_id, listing_ids=sorted(seen)
+                )
+            )
+        # Подешевшало щось із записаного? Це подія для всіх, кому це оголошення
+        # надсилали, — і на засіянні теж: чужі фільтри його вже отримали.
+        price_drops += await self._prices.announce(stored)
 
         _touch(instance, stored)
         await self._session.commit()
@@ -339,11 +382,13 @@ class FilterPoller:
             notifications=notifications,
             duplicates=duplicates,
             suppressed=suppressed,
+            price_drops=price_drops,
             interval_seconds=instance.check_interval_seconds,
         )
         logger.info(
             "Фільтр %s «%s»: сторінок=%s, оголошень=%s, нових у базі=%s, зі змінами=%s, "
-            "нових для фільтра=%s, перепостів=%s, сповіщень=%s (заглушено дублів=%s)%s",
+            "нових для фільтра=%s, перепостів=%s, сповіщень=%s (заглушено дублів=%s, "
+            "подешевшало=%s)%s",
             result.filter_id,
             instance.name,
             result.pages,
@@ -354,6 +399,7 @@ class FilterPoller:
             result.duplicates,
             result.notifications,
             result.suppressed,
+            result.price_drops,
             " (перший прохід — тихе засіяння)" if seeding else "",
         )
         return result
@@ -387,14 +433,18 @@ class FilterPoller:
 
     async def _drop_seen_duplicates(
         self, instance: Filter, items: Sequence[StoredListing]
-    ) -> tuple[list[StoredListing], int]:
-        """Прибрати те, про чию групу дублікатів цьому фільтру вже сповіщали.
+    ) -> tuple[list[StoredListing], set[int]]:
+        """Відділити те, про чию групу дублікатів цьому фільтру вже сповіщали.
+
+        Повертає пару «варте сповіщення» і «заглушене». Друге — не сміття:
+        серед заглушених шукаються дешевші перепости, і саме вони отримають
+        подію «ціна впала» замість мовчання (див. `_store`).
 
         `filter_matches` при цьому лишається записаним — його пише `_match`
         раніше й безумовно: збіг справді був, просто він не вартий повідомлення.
         """
         if not items:
-            return [], 0
+            return [], set()
         try:
             seen = await self._duplicates.already_notified(
                 instance.id, [item.listing_id for item in items]
@@ -403,15 +453,15 @@ class FilterPoller:
             # Помилилися в бік сповіщення: зайве повідомлення дратує, мовчання
             # через збій — втрачає те, заради чого користувач прийшов.
             logger.exception("Перевірка дублікатів для фільтра %s не вдалася", instance.id)
-            return list(items), 0
+            return list(items), set()
         if not seen:
-            return list(items), 0
+            return list(items), set()
         logger.info(
             "Фільтр %s: %s оголошень — перепости вже надісланих, сповіщення не створюю",
             instance.id,
             len(seen),
         )
-        return [item for item in items if item.listing_id not in seen], len(seen)
+        return [item for item in items if item.listing_id not in seen], seen
 
     async def _match(self, filter_id: int, stored: Sequence[StoredListing]) -> set[int]:
         """Записати збіги; повертає id оголошень, нових **для цього фільтра**."""
@@ -426,13 +476,19 @@ class FilterPoller:
         return set(await self._session.scalars(statement))
 
     async def _notify(self, instance: Filter, items: Sequence[StoredListing]) -> int:
-        """Поставити сповіщення в чергу (`pending`) — по одному на оголошення.
+        """Поставити подію в чергу (`pending`) — по одній на оголошення.
 
-        Доставка — наступна задача; тут ми лише створюємо рядки. `channel_id`
-        свідомо `NULL`: канал вибирає той, хто відправляє, і на момент
-        постановки в чергу він ще може змінитися.
+        Створюється саме **подія** («фільтр знайшов оголошення»), а не факт
+        доставки: куди її розвести, вирішує той, хто відправляє
+        (`app/services/delivery.py`), і на момент постановки в чергу набір
+        каналів користувача ще може змінитися.
 
         `ON CONFLICT DO NOTHING` — штатний захист від повторної відправки.
+        Ключ конфлікту включає тип події та її `event_key`, але для
+        `new_listing` ключ порожній, тож умова згортається рівно до
+        «`(filter_id, listing_id)` вже є» — четвертий рубіж новизни
+        недоторканий.
+
         `IntegrityError` навколо — другий рубіж: якщо унікальність спрацює
         інакше (наприклад, лок на фільтр устиг протухнути й два проходи
         зійшлися), це «вже сповіщали», а не збій. Вставка йде в savepoint, тож
@@ -448,12 +504,19 @@ class FilterPoller:
                         "user_id": instance.user_id,
                         "filter_id": instance.id,
                         "listing_id": item.listing_id,
+                        "type": NotificationType.NEW_LISTING,
+                        "event_key": NEW_LISTING_EVENT_KEY,
                     }
                     for item in items
                 ]
             )
             .on_conflict_do_nothing(
-                index_elements=[Notification.filter_id, Notification.listing_id]
+                index_elements=[
+                    Notification.filter_id,
+                    Notification.listing_id,
+                    Notification.type,
+                    Notification.event_key,
+                ]
             )
             .returning(Notification.listing_id)
         )
