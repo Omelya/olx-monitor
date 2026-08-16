@@ -11,16 +11,25 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends, Security
+from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.errors import AuthenticationError
+from app.core.rate_limit import (
+    TELEGRAM_LINK_PER_IP,
+    TELEGRAM_LINK_PER_USER,
+    RateLimiter,
+    client_ip,
+    get_rate_limiter,
+)
 from app.core.redis import get_redis
 from app.core.security import InvalidTokenError, TokenPayload, TokenType, decode_token
 from app.core.token_store import TokenDenylist, get_token_denylist
+from app.mail import MailNotConfiguredError, MailTransport
+from app.mail import build_transport as build_mail_transport
 from app.models import User
 from app.services import (
     AuthService,
@@ -29,8 +38,10 @@ from app.services import (
     FilterService,
     NotificationService,
 )
-from app.services.channels import TelegramUnavailableError
+from app.services.channels import WebPushUnavailableError
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
+from app.webpush import WebPushConfigError, WebPushNotConfiguredError, WebPushTransport
+from app.webpush import build_transport as build_webpush_transport
 
 #: `auto_error=False` — щоб на відсутній заголовок відповідав наш конверт
 #: помилки, а не голий `{"detail": "Not authenticated"}` від Starlette.
@@ -43,6 +54,7 @@ bearer_scheme = HTTPBearer(
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 DenylistDep = Annotated[TokenDenylist, Depends(get_token_denylist)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
+RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 CredentialsDep = Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)]
 
 
@@ -67,17 +79,43 @@ def get_dictionary_service(redis: RedisDep) -> DictionaryService:
     return DictionaryService(redis)
 
 
-async def get_telegram_transport() -> AsyncIterator[TelegramTransport]:
+async def get_telegram_transport() -> AsyncIterator[TelegramTransport | None]:
     """Клієнт Telegram на один запит; сесія закривається після відповіді.
 
-    Без токена — 503 з машиночитним кодом, а не 500: «бот не налаштований» це
-    стан розгортання, який фронтенд має вміти показати словами.
+    Без токена — `None`, а не виняток. Залежності FastAPI обчислюються **до**
+    входу в тіло маршруту, тобто до того, як стало відомо, про який канал
+    ідеться, і падати 503-ю на перевірці поштового каналу лише тому, що на
+    сервері немає бота, було б абсурдом. 503 з машиночитним кодом віддає той,
+    кому транспорт справді знадобився (`ChannelService.send_test`).
     """
     try:
         async with open_transport() as transport:
             yield transport
-    except TelegramNotConfiguredError as exc:
-        raise TelegramUnavailableError(str(exc)) from exc
+    except TelegramNotConfiguredError:
+        yield None
+
+
+def get_mail_transport() -> MailTransport | None:
+    """SMTP-транспорт на один запит. Без `SMTP_HOST` — `None`, як і в Telegram."""
+    try:
+        return build_mail_transport()
+    except MailNotConfiguredError:
+        return None
+
+
+def get_webpush_transport() -> WebPushTransport | None:
+    """Транспорт web-push на один запит. Без VAPID-ключів — `None`.
+
+    Зіпсовані ключі (половина пари від іншого ключа, не той розмір) — це вже
+    не «функції немає», а помилка розгортання, і мовчати про неї не можна:
+    503 з текстом кращий за канал, який тихо не працює.
+    """
+    try:
+        return build_webpush_transport()
+    except WebPushNotConfiguredError:
+        return None
+    except WebPushConfigError as exc:
+        raise WebPushUnavailableError(str(exc)) from exc
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
@@ -85,7 +123,9 @@ FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
-TelegramDep = Annotated[TelegramTransport, Depends(get_telegram_transport)]
+TelegramDep = Annotated[TelegramTransport | None, Depends(get_telegram_transport)]
+MailDep = Annotated[MailTransport | None, Depends(get_mail_transport)]
+WebPushDep = Annotated[WebPushTransport | None, Depends(get_webpush_transport)]
 
 
 def _extract_token(credentials: HTTPAuthorizationCredentials | None) -> str:
@@ -109,3 +149,17 @@ def get_access_token_payload(credentials: CredentialsDep) -> TokenPayload:
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AccessTokenPayload = Annotated[TokenPayload, Depends(get_access_token_payload)]
+
+
+async def limit_telegram_link(request: Request, user: CurrentUser, limiter: RateLimiterDep) -> None:
+    """Обмеження на видачу кодів прив'язки — залежність, а не код у маршруті.
+
+    Тут, на відміну від `/auth/*`, обидва виміри відомі ще до тіла запиту
+    (користувач із токена й адреса з'єднання), тож перевірка лягає в залежність
+    і не засмічує сам маршрут. `CurrentUser` вирішується один раз: FastAPI
+    кешує залежності в межах запиту.
+    """
+    await limiter.guard(
+        (TELEGRAM_LINK_PER_USER, str(user.id)),
+        (TELEGRAM_LINK_PER_IP, client_ip(request)),
+    )

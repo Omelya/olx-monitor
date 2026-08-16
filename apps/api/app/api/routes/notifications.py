@@ -13,7 +13,7 @@ from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentUser, NotificationServiceDep
 from app.core.errors import error_responses
-from app.models import DeliveryStatus, ListingStatus
+from app.models import DeliveryStatus, ListingStatus, NotificationType
 from app.schemas.notification import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -28,6 +28,16 @@ FilterIdQuery = Query(
     description=("Показати лише сповіщення цього фільтра. Чужий або неіснуючий id — **404**."),
     ge=1,
     examples=[7],
+)
+TypeQuery = Query(
+    default=None,
+    alias="type",
+    description=(
+        "Тип події: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже "
+        "надісланому впала ціна. ⚠️ Не плутати з `changed=price`: той відбирає рядки, де "
+        "ціна змінилася **після** сповіщення, а цей — ті, де сповіщення й було про падіння."
+    ),
+    examples=[NotificationType.PRICE_DROP],
 )
 ListingStatusQuery = Query(
     default=None,
@@ -66,6 +76,11 @@ OffsetQuery = Query(default=0, description="Скільки рядків проп
         "(активне чи знято, за скільки продається), а `price_at_notification` — яким було "
         "**на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, "
         "чи розійшлися ці зрізи.\n\n"
+        "Подій два типи, і `type` їх розрізняє: `new_listing` — фільтр знайшов оголошення, "
+        "`price_drop` — у вже надісланому впала ціна, і тоді в рядку є `price_drop` з обома "
+        "цінами. ⚠️ `price_drop` (тип події) — це те, **про що ми сповістили**, а "
+        "`price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не "
+        "надсилалося.\n\n"
         "Ціна «на момент сповіщення» береться з найсвіжішого зліпка "
         "(`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту "
         "немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.\n\n"
@@ -84,6 +99,7 @@ async def list_notifications(
     user: CurrentUser,
     notifications: NotificationServiceDep,
     filter_id: int | None = FilterIdQuery,
+    event_type: NotificationType | None = TypeQuery,
     listing_status: ListingStatus | None = ListingStatusQuery,
     changed: ListingChange | None = ChangedQuery,
     delivery_status: DeliveryStatus | None = DeliveryStatusQuery,
@@ -93,6 +109,7 @@ async def list_notifications(
     return await notifications.history(
         user.id,
         filter_id=filter_id,
+        event_type=event_type,
         listing_status=listing_status,
         changed=changed,
         delivery_status=delivery_status,

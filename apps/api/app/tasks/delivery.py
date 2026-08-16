@@ -1,41 +1,60 @@
 """Celery-задача доставки сповіщень.
 
-Логіка живе в `app/services/delivery.py`; тут — координація, якої в сервісі
-бути не повинно:
+Логіка живе в `app/services/delivery.py`; тут — композиційний корінь (які саме
+канали цей процес уміє доставляти) і координація, якої в сервісі бути не
+повинно:
 
 * **лок на всю доставку** (Redis, TTL). Черга спільна, і два одночасні проходи
   боролися б за ті самі рядки. Рядки й так беруться `FOR UPDATE SKIP LOCKED`,
   але лок дешевший за гонку двох воркерів у чужому API;
-* **відсутність токена** — не помилка й не привід падати в циклі: задача пише
-  попередження й тихо виходить, а решта стека працює як завжди.
+* **ненастроєний канал** — не помилка й не привід падати в циклі: без токена
+  бота реєстр збирається без Telegram, без `SMTP_HOST` — без пошти, без
+  VAPID-ключів — без push, а якщо немає жодного каналу, задача пише
+  попередження й тихо виходить.
+
+Саме **реєстр**, а не `if` у циклі доставки: канал, модуля до якого в цьому
+процесі немає, не вважається активним (`ChannelRegistry.types`), тож подія не
+висітиме в черзі, чекаючи на транспорт, якого не існує.
 
 Задача свідомо **одна на всю чергу**, а не по задачі на сповіщення (як у
-опитуванні фільтрів): темп відправки тримається на рівні чату, і рознести його
-між незалежними задачами неможливо — вони не знають одна про одну.
+опитуванні фільтрів): темп відправки тримається на рівні адресата, і рознести
+його між незалежними задачами неможливо — вони не знають одна про одну.
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import AsyncExitStack
 from typing import Any, Final
 
 from celery import shared_task
 
+from app.channels import (
+    ChannelRegistry,
+    ChannelSender,
+    EmailChannelSender,
+    TelegramChannelSender,
+    WebPushChannelSender,
+)
 from app.core.config import settings
 from app.core.db import session_factory
 from app.core.locks import RedisLock
 from app.core.loop import run_async
 from app.core.redis import redis_client
-from app.services.delivery import DeliveryReport, NotificationDelivery
+from app.mail import MailSender
+from app.mail import build_transport as build_mail_transport
+from app.services.delivery import DeliveryReport, NotificationDispatcher
 from app.telegram import TelegramSender, open_transport
+from app.webpush import WebPushSender
+from app.webpush import build_transport as build_webpush_transport
 
 logger = logging.getLogger(__name__)
 
 #: Один ключ на всю чергу — доставка не ділиться на незалежні шматки.
 DELIVERY_LOCK_KEY: Final = "olx:lock:delivery"
 
-#: Щоб попередження про відсутній токен не летіло в лог кожні 15 секунд.
-_token_warning_shown = False
+#: Щоб попередження про ненастроєні канали не летіло в лог кожні 15 секунд.
+_no_channels_warning_shown = False
 
 
 @shared_task(name="app.tasks.delivery.deliver_pending_notifications", ignore_result=True)
@@ -45,8 +64,12 @@ def deliver_pending_notifications() -> dict[str, Any]:
 
 
 async def _deliver() -> DeliveryReport:
-    if settings.telegram_token is None:
-        _warn_about_missing_token()
+    if (
+        settings.telegram_token is None
+        and not settings.smtp_configured
+        and not settings.webpush_configured
+    ):
+        _warn_about_missing_channels()
         return DeliveryReport()
 
     lock = RedisLock(
@@ -59,21 +82,37 @@ async def _deliver() -> DeliveryReport:
         return DeliveryReport()
 
     try:
-        async with open_transport() as transport, session_factory() as session:
-            delivery = NotificationDelivery(session, TelegramSender(transport))
-            return await delivery.run(limit=settings.notification_delivery_batch_size)
+        async with AsyncExitStack() as stack:
+            # Реєстр каналів збирається саме тут: сервіс доставки не має знати,
+            # які транспорти існують, а увімкнути новий — це додати рядок у цей
+            # список (`app/channels/`).
+            senders: list[ChannelSender] = []
+            if settings.telegram_token is not None:
+                transport = await stack.enter_async_context(open_transport())
+                senders.append(TelegramChannelSender(TelegramSender(transport)))
+            if settings.smtp_configured:
+                senders.append(EmailChannelSender(MailSender(build_mail_transport())))
+            if settings.webpush_configured:
+                push = await stack.enter_async_context(build_webpush_transport())
+                senders.append(WebPushChannelSender(WebPushSender(push)))
+
+            session = await stack.enter_async_context(session_factory())
+            dispatcher = NotificationDispatcher(session, ChannelRegistry(senders))
+            return await dispatcher.run(limit=settings.notification_delivery_batch_size)
     finally:
         await lock.release()
 
 
-def _warn_about_missing_token() -> None:
+def _warn_about_missing_channels() -> None:
     """Перший раз — гучно, далі — у debug: інакше лог перетворився б на стрічку."""
-    global _token_warning_shown
-    if _token_warning_shown:
-        logger.debug("TELEGRAM_BOT_TOKEN не заданий — доставка пропущена")
+    global _no_channels_warning_shown
+    if _no_channels_warning_shown:
+        logger.debug("Жодного каналу доставки не налаштовано — доставка пропущена")
         return
-    _token_warning_shown = True
+    _no_channels_warning_shown = True
     logger.warning(
-        "TELEGRAM_BOT_TOKEN не заданий: сповіщення накопичуються зі статусом "
-        "pending і не надсилаються. Отримай токен у @BotFather і додай його в .env."
+        "Не налаштовано жодного каналу доставки: сповіщення накопичуються зі "
+        "статусом pending і не надсилаються. Додай у .env TELEGRAM_BOT_TOKEN "
+        "(токен від @BotFather), SMTP_HOST (локально — mailpit) або "
+        "VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY (make vapid-keys)."
     )

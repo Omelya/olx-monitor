@@ -136,6 +136,22 @@ export async function apiMutate<T>(call: ApiCall<T>): Promise<ApiResult<T>> {
   }
 }
 
+/**
+ * Запит без автентифікації — для маршрутів, де доказом є не сесія, а код у
+ * посиланні (підтвердження пошти, відписка).
+ *
+ * Токен сюди не додається навмисно: лист відкривають у поштовому клієнті, де
+ * сесії немає, а спроба оновити її на цій сторінці спалила б refresh-токен
+ * людини, яка просто перейшла за посиланням.
+ */
+export async function apiPublic<T>(call: ApiCall<T>): Promise<ApiResult<T>> {
+  try {
+    return toResult(await call(createApiClient()));
+  } catch (error) {
+    return { ok: false, failure: networkFailure(error) };
+  }
+}
+
 /** Next.js сигналізує про редірект винятком — розпізнаємо його за `digest`. */
 function isRedirectError(error: unknown): boolean {
   return (

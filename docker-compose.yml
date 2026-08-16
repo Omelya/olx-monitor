@@ -43,12 +43,45 @@ x-api-environment: &api-environment
   TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
   NOTIFICATION_DELIVERY_INTERVAL_SECONDS: ${NOTIFICATION_DELIVERY_INTERVAL_SECONDS:-15}
   TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN: ${TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN:-10}
+  # Пошта. Дефолти — прод-значення Resend (587 + STARTTLS, логін «resend»,
+  # пароль — API-ключ). Порожній SMTP_HOST — штатний стан: канал email тоді
+  # просто недоступний. У dev ці змінні перекриває docker-compose.override.yml
+  # (Mailpit: 1025, без TLS), тож різниця між оточеннями — тільки тут.
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  # ⚠️ Поки домен у Resend не підтверджений, дозволений лише onboarding@resend.dev
+  # і лише на адресу власника акаунта — див. README, розділ «Пошта».
+  EMAIL_FROM: ${EMAIL_FROM:-OLX Monitor <onboarding@resend.dev>}
+  # Куди ведуть посилання з листів (підтвердження адреси, відписка). Це домен
+  # фронтенду: лист відкривають на телефоні, де сесії немає.
+  PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
+  EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN: ${EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN:-3}
+  # Web Push. ⚠️ Пара VAPID одна на застосунок: замінити її після запуску =
+  # зламати всі наявні підписки (браузер прив'язує публічний ключ назавжди).
+  # Порожні — штатний стан: канал webpush недоступний, решта стека працює.
+  # Згенерувати: make vapid-keys
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@olx-monitor.local}
+  WEBPUSH_TTL_SECONDS: ${WEBPUSH_TTL_SECONDS:-14400}
+  WEBPUSH_MAX_MESSAGES_PER_SUBSCRIPTION_PER_RUN: ${WEBPUSH_MAX_MESSAGES_PER_SUBSCRIPTION_PER_RUN:-10}
   # Дефолту навмисно немає: секрет приходить лише з .env (`make env` його
   # генерує). Порожній припустимий тільки локально — тоді API згенерує
   # тимчасовий і напише про це в лог.
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
   ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
   REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-2592000}
+  # Обмеження частоти автентифікації. Винесене сюди, бо залежить від того, як
+  # стоїть сервіс: за одним IP може сидіти цілий офіс через NAT, і тоді стелю
+  # «за адресою» доводиться піднімати. Вікна й ліміти видачі кодів прив'язки
+  # мають розумні дефолти в app/core/config.py.
+  LOGIN_RATE_LIMIT_PER_IP: ${LOGIN_RATE_LIMIT_PER_IP:-20}
+  LOGIN_RATE_LIMIT_PER_ACCOUNT: ${LOGIN_RATE_LIMIT_PER_ACCOUNT:-8}
+  REGISTER_RATE_LIMIT_PER_IP: ${REGISTER_RATE_LIMIT_PER_IP:-5}
+  REGISTER_RATE_LIMIT_PER_ACCOUNT: ${REGISTER_RATE_LIMIT_PER_ACCOUNT:-3}
   MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
   MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
   # Клієнт до OLX. User-Agent сюди свідомо не винесений: порожнє значення

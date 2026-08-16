@@ -292,6 +292,19 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
             ],
         },
     ),
+    # Той самий випадок, що й 503 нижче: два коди на один статус. Приклад у
+    # схемі один — загальний ліміт частоти; другий названий в описі.
+    status.HTTP_429_TOO_MANY_REQUESTS: (
+        "Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, "
+        "через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх "
+        "вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист "
+        "підтвердження пошти щойно надсилали (`email_confirmation_throttled`)",
+        {
+            "code": "too_many_requests",
+            "message": "Забагато спроб. Спробуйте пізніше.",
+            "details": None,
+        },
+    ),
     status.HTTP_502_BAD_GATEWAY: (
         "Зовнішній сервіс не виконав запит",
         {
@@ -300,12 +313,13 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
             "details": None,
         },
     ),
-    # Один статус — два різні коди: `service_unavailable` (зовнішня залежність
-    # мовчить) і `telegram_not_configured` (функції немає в цій конфігурації).
-    # Приклад у схемі один, тому обидва коди названі в описі.
+    # Один статус — кілька різних кодів: `service_unavailable` (зовнішня
+    # залежність мовчить), `telegram_not_configured` і `email_not_configured`
+    # (функції немає в цій конфігурації). Приклад у схемі один, тому решта
+    # кодів названа в описі.
     status.HTTP_503_SERVICE_UNAVAILABLE: (
         "Зовнішня залежність недоступна (`service_unavailable`) або функція "
-        "не налаштована на сервері (`telegram_not_configured`)",
+        "не налаштована на сервері (`telegram_not_configured`, `email_not_configured`)",
         {
             "code": "service_unavailable",
             "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть "

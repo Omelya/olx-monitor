@@ -1,0 +1,74 @@
+"""Канал доставки «Telegram» — зразок модуля каналу.
+
+Уся Telegram-специфіка сервісу закінчується тут: складання повідомлення,
+темп на чат, ретраї й переклад помилок aiogram у чотири наслідки з
+`app/channels/errors.py`. Далі — у чергу доставки — їде вже нейтральний
+`ChannelSender`.
+
+Переклад дослівно повторює рішення, ухвалені в `app/telegram/errors.py`, і
+навмисно нічого до них не додає: 429 — чекати, 403 — вимкнути канал, недійсний
+токен — зупинити прохід, решта — `failed`.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from app.channels.base import NotificationPayload
+from app.channels.errors import (
+    ChannelRejectedError,
+    ChannelSendError,
+    ChannelThrottledError,
+    ChannelUnavailableError,
+)
+from app.core.config import settings
+from app.models import ChannelType, NotificationChannel
+from app.services.channels import telegram_chat_id
+from app.telegram import (
+    TelegramAuthError,
+    TelegramBlockedError,
+    TelegramError,
+    TelegramRateLimitError,
+    TelegramSender,
+    build_listing_message,
+)
+
+
+class TelegramChannelSender:
+    """`ChannelSender` поверх `TelegramSender`."""
+
+    type: Final = ChannelType.TELEGRAM
+
+    def __init__(self, sender: TelegramSender) -> None:
+        self._sender = sender
+
+    @property
+    def max_messages_per_run(self) -> int:
+        """Стеля на чат за прохід: решта поїде наступним циклом, а не пачкою."""
+        return settings.telegram_max_messages_per_chat_per_run
+
+    def destination(self, channel: NotificationChannel) -> str | None:
+        chat_id = telegram_chat_id(channel)
+        return None if chat_id is None else str(chat_id)
+
+    async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:
+        chat_id = telegram_chat_id(channel)
+        if chat_id is None:  # pragma: no cover — доставка звіряє destination() до send()
+            raise ChannelSendError("Канал не прив'язаний до чату Telegram")
+
+        message = build_listing_message(
+            payload.listing,
+            filter_name=payload.filter_name,
+            photo_url=payload.photo_url,
+            price_drop=payload.price_drop,
+        )
+        try:
+            await self._sender.send(chat_id, message)
+        except TelegramRateLimitError as exc:
+            raise ChannelThrottledError(exc.retry_after, str(exc)) from exc
+        except TelegramBlockedError as exc:
+            raise ChannelRejectedError(f"Бота заблоковано: {exc}") from exc
+        except TelegramAuthError as exc:
+            raise ChannelUnavailableError(str(exc)) from exc
+        except TelegramError as exc:
+            raise ChannelSendError(str(exc)) from exc

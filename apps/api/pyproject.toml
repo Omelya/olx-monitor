@@ -31,6 +31,11 @@ dependencies = [
     # Свідомо БЕЗ numpy/scipy та `imagehash`: dHash — це тридцять рядків на
     # чистому Python, а scipy тягне за собою ~100 МБ у образ заради одного DCT.
     "pillow>=11.0.0",
+    # Web Push (app/webpush): ECDH на P-256, HKDF і AES-128-GCM для RFC 8291 та
+    # підпис ES256 для VAPID (RFC 8292). Свідомо БЕЗ `pywebpush`: він тягне
+    # `requests` (другий HTTP-клієнт в образі поруч із httpx) і `http-ece`, а
+    # сама операція — сорок рядків поверх примітивів, які тут уже потрібні.
+    "cryptography>=44.0.0",
 ]
 
 [dependency-groups]
