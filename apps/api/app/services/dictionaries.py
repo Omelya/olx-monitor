@@ -59,10 +59,12 @@ from app.olx import (
 from app.olx import snapshots as snapshot_files
 from app.olx.dictionaries import OlxDictionaryModel
 from app.olx.errors import OlxBadRequestError
+from app.olx.labels import LabelDictionary, load_labels
 from app.olx.snapshots import Snapshot
 from app.schemas.dictionary import (
     CategoryFilterList,
     CategoryFilterRead,
+    CategoryFilterValueRead,
     CategoryList,
     CategoryRead,
     CityList,
@@ -205,7 +207,8 @@ class DictionaryService:
         # Порядок — як віддав OLX: він же й порядок полів у формі самого OLX
         # (`option.order`). Абетка тут була б гіршою за будь-який осмислений
         # порядок: «Ціна» має стояти першою, а не між «Опаленням» і «Поверхом».
-        items = [CategoryFilterRead.model_validate(item) for item in resolved.items]
+        labels = load_labels()
+        items = [_translated(item, labels) for item in resolved.items]
         return CategoryFilterList(
             category_id=category_id,
             items=items,
@@ -348,6 +351,34 @@ async def _fetch_category_filters(
         return await client.fetch_category_filters(category_id)
     except OlxBadRequestError as exc:
         raise NotFoundError(f"Категорії {category_id} немає в OLX") from exc
+
+
+def _translated(item: OlxCategoryFilter, labels: LabelDictionary) -> CategoryFilterRead:
+    """Опис фільтра плюс `label_uk` зі словника.
+
+    ⚠️ Переклад **додається, а не замінює**: `label` лишається таким, як його
+    віддав OLX. Форма показує `label_uk ?? label`, тобто дірка в словнику
+    коштує рівно одного російського рядка, а не порожнього поля. Українських
+    лейблів від самого OLX не існує — доведено 13 способами (§4.3.5,
+    `app/olx/labels.py`).
+    """
+    return CategoryFilterRead(
+        name=item.name,
+        label=item.label,
+        label_uk=labels.filter_label(item.name),
+        kind=item.kind,
+        value_type=item.value_type,
+        unit=item.unit,
+        values=[
+            CategoryFilterValueRead(
+                value=value.value,
+                label=value.label,
+                label_uk=labels.value_label(item.name, value.value),
+            )
+            for value in item.values
+        ],
+        suggested_ranges=list(item.suggested_ranges),
+    )
 
 
 def _fallback[T: OlxDictionaryModel](

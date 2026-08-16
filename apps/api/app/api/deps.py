@@ -39,6 +39,7 @@ from app.services import (
     NotificationService,
 )
 from app.services.channels import WebPushUnavailableError
+from app.services.filter_values import FilterValueValidator
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
 from app.webpush import WebPushConfigError, WebPushNotConfiguredError, WebPushTransport
 from app.webpush import build_transport as build_webpush_transport
@@ -123,6 +124,20 @@ FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
+
+
+def get_filter_value_validator(dictionaries: DictionaryServiceDep) -> FilterValueValidator:
+    """Звірка значень `filter_enum_*` з довідником категорії.
+
+    Через `DictionaryService`, а не через власний похід в OLX: опис категорії
+    майже завжди вже лежить у Redis (форма щойно його показала), тож збереження
+    фільтра в чужий сервіс не ходить. А коли довідника немає зовсім — валідатор
+    мовчки пропускає перевірку (fail-open, див. `app/services/filter_values.py`).
+    """
+    return FilterValueValidator(dictionaries)
+
+
+FilterValueValidatorDep = Annotated[FilterValueValidator, Depends(get_filter_value_validator)]
 TelegramDep = Annotated[TelegramTransport | None, Depends(get_telegram_transport)]
 MailDep = Annotated[MailTransport | None, Depends(get_mail_transport)]
 WebPushDep = Annotated[WebPushTransport | None, Depends(get_webpush_transport)]

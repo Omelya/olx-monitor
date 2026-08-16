@@ -1,0 +1,682 @@
+{
+  "note": "Український словник лейблів фільтрів OLX. Дані, а не код: щоб додати переклад, допишіть рядок — логіки чіпати не треба. Ключі `values` — це сирі `value` від OLX, а не лейбли: саме вони їдуть у query-параметр і саме вони стабільні. Що не покрито — показується мовою OLX (`label_uk ?? label`). Обсяг обмежений категоріями зі снімка (SNAPSHOT_CATEGORY_IDS): нерухомість, авто, електроніка, робота. Марки, моделі й абревіатури (Samsung, ABS, Bluetooth, Trade-in) не перекладаються навмисно. Розбирає app/olx/labels.py.",
+  "filters": {
+    "filter_bool_accommodation": {
+      "label": "З проживанням"
+    },
+    "filter_bool_commission": {
+      "label": "Без комісії"
+    },
+    "filter_bool_cooperate": {
+      "label": "Готовий співпрацювати з ріелторами"
+    },
+    "filter_bool_eoselia": {
+      "label": "Підходить під вимоги єОселі"
+    },
+    "filter_bool_for_blackout": {
+      "label": "Цей товар допоможе при блекауті"
+    },
+    "filter_bool_from_developer": {
+      "label": "Продаж від забудовника"
+    },
+    "filter_bool_is_exchange": {
+      "label": "Можливість обміну"
+    },
+    "filter_bool_management_position": {
+      "label": "Керівна посада"
+    },
+    "filter_enum_apartments_dev_type": {
+      "label": "Клас житла",
+      "values": {
+        "business": "Бізнес",
+        "comfort": "Комфорт",
+        "economy": "Економ",
+        "elite": "Еліт"
+      }
+    },
+    "filter_enum_apartments_object_type": {
+      "label": "Вид об'єкта",
+      "values": {
+        "primary_market": "Новобудова",
+        "secondary_market": "Вторинний ринок"
+      }
+    },
+    "filter_enum_appliances": {
+      "label": "Побутова техніка",
+      "values": {
+        "dishwasher": "Посудомийна машина",
+        "drying_machine": "Сушильна машина",
+        "fridge": "Холодильник",
+        "hob": "Варильна панель",
+        "microwave": "Мікрохвильова піч",
+        "no_appliances": "Без побутової техніки",
+        "oven": "Духова шафа",
+        "stove": "Плита",
+        "washer": "Пральна машина"
+      }
+    },
+    "filter_enum_appliances_2": {
+      "label": "Побутова техніка",
+      "values": {
+        "coffeemachine": "Кавомашина",
+        "dishwasher": "Посудомийна машина",
+        "drying_machine": "Сушильна машина",
+        "electric_kettle": "Електрочайник",
+        "fridge": "Холодильник",
+        "hair_dryer": "Фен",
+        "hob": "Варильна панель",
+        "iron": "Праска",
+        "microwave": "Мікрохвильова піч",
+        "multi-cooking": "Мультиварка",
+        "no_appliances": "Без побутової техніки",
+        "oven": "Духова шафа",
+        "stove": "Плита",
+        "vacuum_cleaner": "Пилосос",
+        "washer": "Пральна машина"
+      }
+    },
+    "filter_enum_blackout_autonomy": {
+      "label": "Автономність при блекауті",
+      "values": {
+        "backup_power_supply": "Підключено резервне живлення",
+        "elevator": "Працює ліфт",
+        "heating": "Працює опалення",
+        "internet": "Працює інтернет",
+        "water_supply": "Працює водопостачання"
+      }
+    },
+    "filter_enum_car_body": {
+      "label": "Тип кузова",
+      "values": {
+        "cabriolet": "Кабріолет",
+        "caravan": "Легковий фургон (до 1,5 т)",
+        "coupe": "Купе",
+        "estate-car": "Універсал",
+        "hatchback": "Хетчбек",
+        "liftback": "Ліфтбек",
+        "limo": "Лімузин",
+        "minibus": "Мінівен",
+        "off-road-vehicle": "Позашляховик / Кросовер",
+        "other": "Інший",
+        "pickup": "Пікап",
+        "sedan": "Седан"
+      }
+    },
+    "filter_enum_car_from": {
+      "label": "Авто пригнано з",
+      "values": {
+        "france": "Франція",
+        "georgia": "Грузія",
+        "germany": "Німеччина",
+        "italy": "Італія",
+        "korea": "Корея",
+        "lithuania": "Литва",
+        "moldova": "Молдова",
+        "norway": "Норвегія",
+        "other_country": "Інша країна",
+        "poland": "Польща",
+        "russia": "росія",
+        "spain": "Іспанія",
+        "switzerland": "Швейцарія",
+        "usa": "США"
+      }
+    },
+    "filter_enum_car_option": {
+      "label": "Комфорт",
+      "values": {
+        "air_con": "Кондиціонер",
+        "alcantara": "Алькантара",
+        "climate-control": "Клімат-контроль",
+        "cruise-control": "Круїз-контроль",
+        "electric_mirrors": "Електропакет",
+        "electric_windows": "Ел. склопідйомники",
+        "electronic_seats_adjustment": "Ел. регулювання сидінь",
+        "front_camera": "Передня камера",
+        "glass_tinting": "Тонування скла",
+        "headlight-washer": "Омивач фар",
+        "heated-mirrors": "Підігрів дзеркал",
+        "heated-seats": "Підігрів сидінь",
+        "heated-steering-wheel": "Підігрів керма",
+        "leather-interior": "Шкіряний салон",
+        "light-sensor": "Датчик світла",
+        "luke": "Люк",
+        "multi-wheel": "Мультикермо",
+        "on-board-computer": "Бортовий комп'ютер",
+        "panoramic_roof": "Панорамний дах",
+        "park_assist": "Парктронік",
+        "power-steering": "Підсилювач керма",
+        "rain-sensor": "Датчик дощу",
+        "rear_view_camera": "Камера заднього виду",
+        "seats_memory": "Пам'ять сидінь",
+        "start-button": "Запуск кнопкою"
+      }
+    },
+    "filter_enum_car_state_type": {
+      "label": "Тип автомобіля",
+      "values": {
+        "new": "Новий",
+        "to_order": "Під пригон (авто не в Україні)",
+        "with_mileage": "З пробігом"
+      }
+    },
+    "filter_enum_city_distance": {
+      "label": "Відстань до найближчого міста",
+      "values": {
+        "1": "У місті",
+        "10": "до 150 км",
+        "2": "до 5 км",
+        "3": "до 10 км",
+        "4": "до 15 км",
+        "5": "до 20 км",
+        "6": "до 30 км",
+        "7": "до 40 км",
+        "8": "до 50 км",
+        "9": "до 100 км"
+      }
+    },
+    "filter_enum_cleared_customs": {
+      "label": "Розмитнена",
+      "values": {
+        "in_future": "Розмитнення «під ключ»",
+        "no": "Ні",
+        "yes": "Так"
+      }
+    },
+    "filter_enum_color": {
+      "label": "Колір",
+      "values": {
+        "1": "Білий",
+        "10": "Бежевий",
+        "11": "Бірюзовий",
+        "12": "Бронзовий",
+        "13": "Вишневий",
+        "14": "Блакитний",
+        "15": "Жовтий",
+        "17": "Золотий",
+        "18": "Коричневий",
+        "19": "Магнолія",
+        "2": "Чорний",
+        "20": "Матовий",
+        "21": "Оливковий",
+        "22": "Рожевий",
+        "23": "Сафарі",
+        "24": "Фіолетовий",
+        "25": "Хамелеон",
+        "3": "Синій",
+        "4": "Сірий",
+        "5": "Сріблястий",
+        "6": "Червоний",
+        "7": "Зелений",
+        "8": "Помаранчевий",
+        "9": "Асфальт"
+      }
+    },
+    "filter_enum_comfort": {
+      "label": "Комфорт",
+      "values": {
+        "CCTV": "Відеоспостереження",
+        "air_conditioning": "Кондиціонер",
+        "balcony_loggia": "Балкон, лоджія",
+        "bath": "Ванна",
+        "concierge": "Консьєрж",
+        "elevator": "Ліфт",
+        "fire_alarm": "Пожежна сигналізація",
+        "garage": "Гараж",
+        "ground_parking": "Підземний паркінг",
+        "guest_parking": "Гостьовий паркінг",
+        "heated_floors": "Підігрів підлоги",
+        "kitchen_furniture": "Меблі на кухні",
+        "panoramic_windows": "Панорамні вікна",
+        "parking_place": "Паркувальне місце",
+        "protected_area": "Охорона території",
+        "service_lift": "Вантажний ліфт",
+        "shower": "Душова кабіна",
+        "signaling": "Сигналізація",
+        "stand-alone_power": "Автономний електрогенератор",
+        "storage": "Госп. приміщення, комора",
+        "tech_smart_house": "Технологія «розумний будинок»",
+        "terrace": "Тераса",
+        "wardrobe": "Гардероб",
+        "windows_lattices": "Ґрати на вікнах"
+      }
+    },
+    "filter_enum_comfort_4": {
+      "label": "Комфорт",
+      "values": {
+        "BBQ": "Альтанка, мангал",
+        "CCTV": "Відеоспостереження",
+        "a_room": "Підсобні приміщення",
+        "air_conditioning": "Кондиціонер",
+        "auto-weight": "Автонавіс",
+        "automatic_gates": "Автоматичні ворота",
+        "balcony": "Балкон",
+        "basement": "Цоколь, підвал",
+        "bath": "Ванна",
+        "fence": "Паркан, огорожа",
+        "fireplace": "Камін",
+        "garage": "Гараж",
+        "garden": "Сад, город",
+        "gym": "Спортзал",
+        "heated_floors": "Підігрів підлоги",
+        "huest_house": "Гостьовий, літній будинок",
+        "lattices_on_windows": "Ґрати на вікнах",
+        "protected_area": "Охорона території",
+        "sauna": "Сауна, лазня",
+        "shower_cabin": "Душова кабіна",
+        "signaling": "Сигналізація",
+        "solar_panels": "Сонячні електропанелі",
+        "stand-alone_power": "Автономний електрогенератор",
+        "swimming_pool": "Басейн",
+        "tech_smart_house": "Технологія «розумний будинок»",
+        "terrace": "Тераса",
+        "wind_power_plant": "Вітрова електростанція"
+      }
+    },
+    "filter_enum_communications": {
+      "label": "Комунікації",
+      "values": {
+        "asphalt_road": "Асфальтована дорога",
+        "central_sewerage_system": "Центральна каналізація",
+        "electricity": "Електрика",
+        "garbage_removal": "Вивіз відходів",
+        "gas": "Газ",
+        "no_comm": "Без комунікацій",
+        "sewerage_septic_tank": "Каналізація септик",
+        "water_central": "Центральний водопровід",
+        "well": "Свердловина"
+      }
+    },
+    "filter_enum_condition": {
+      "label": "Технічний стан",
+      "values": {
+        "after-an-accident": "Після ДТП",
+        "fine_condition": "На ходу, технічно справна",
+        "first-owner": "Перший власник",
+        "garage-storage": "Гаражне зберігання",
+        "needs_body_repair": "Потребує кузовного ремонту",
+        "needs_engine_repair": "Потребує ремонту двигуна",
+        "needs_undercarriage_repair": "Потребує ремонту ходової",
+        "not-bit": "Не бита",
+        "not-colored": "Не фарбована",
+        "not-on-the-move": "Не на ходу",
+        "service-book": "Сервісна книжка"
+      }
+    },
+    "filter_enum_drive_type": {
+      "label": "Тип приводу",
+      "values": {
+        "back": "Задній",
+        "front": "Передній",
+        "full": "Повний"
+      }
+    },
+    "filter_enum_ecosystem_1_km": {
+      "label": "Ландшафт (до 1 км)",
+      "values": {
+        "forest": "Ліс",
+        "hills": "Пагорби",
+        "islands": "Острови",
+        "lake": "Озеро",
+        "mountains": "Гори",
+        "park": "Парк",
+        "reservoir": "Водосховище",
+        "river": "Річка",
+        "sea": "Море"
+      }
+    },
+    "filter_enum_experience": {
+      "label": "Досвід роботи",
+      "values": {
+        "no": "Ні",
+        "yes": "Так"
+      }
+    },
+    "filter_enum_exterior_condition": {
+      "label": "Лакофарбове покриття",
+      "values": {
+        "like_new": "Як нове, без видимих слідів експлуатації",
+        "major_fixes_needed": "Потрібне відновлення (рихтування, фарбування, заміна деталей, зварювання)",
+        "minor_fixes_needed": "Невідремонтовані сліди експлуатації (подряпини, вм'ятини тощо)",
+        "minor_scratches": "Незначні сліди експлуатації (дрібні подряпини, сколи)",
+        "professionally_fixed": "Професійно відремонтовані сліди експлуатації"
+      }
+    },
+    "filter_enum_fuel_type": {
+      "label": "Вид палива",
+      "values": {
+        "542": "Бензин",
+        "543": "Дизель",
+        "544": "Інший",
+        "electro": "Електро",
+        "gas": "Газ / бензин",
+        "hybrid": "Гібрид"
+      }
+    },
+    "filter_enum_furnish": {
+      "label": "Умеблювання",
+      "values": {
+        "no": "Без меблів",
+        "yes": "З меблями"
+      }
+    },
+    "filter_enum_heating": {
+      "label": "Опалення",
+      "values": {
+        "centralized": "Централізоване",
+        "combined": "Комбіноване",
+        "heat_pump": "Тепловий насос",
+        "individual_electro": "Індивідуальне електро",
+        "individual_gas": "Індивідуальне газове",
+        "other": "Інше",
+        "own_boiler-house": "Власна котельня",
+        "solid_fuel": "Твердопаливне"
+      }
+    },
+    "filter_enum_inclusiveness": {
+      "label": "Інклюзивність",
+      "values": {
+        "elevator_door_width_0_9m": "Двері ліфта шириною від 0,9 м",
+        "elevator_size_1_1x1_4m": "Ліфт розміром не менше 1,1×1,4 м",
+        "elevator_voice_announcements": "Голосові сповіщення в ліфті",
+        "high_contrast_markings": "Наявність контрастних маркувань",
+        "ramp_handrails": "Поручні на пандусі",
+        "ramp_length_over_2_4m": "Пандус довжиною понад 2,4 м",
+        "ramp_length_up_to_2_4m": "Пандус довжиною до 2,4 м",
+        "ramp_rest_platform": "У пандуса є майданчик для відпочинку",
+        "stairs_handrails": "Поручні на сходах",
+        "street_level_entry": "Вхід на рівні з вулицею",
+        "tactile_floor_strips": "Тактильні смуги на підлозі",
+        "wide_entrance_doors_0_9m": "Широкі двері в під'їзді (від 0,9 м)"
+      }
+    },
+    "filter_enum_infrastructure_500_m": {
+      "label": "Інфраструктура (до 500 метрів)",
+      "values": {
+        "bank_ATM": "Відділення банку, банкомат",
+        "bus_station": "Автовокзал",
+        "cinema_theater": "Кінотеатр, театр",
+        "city_center": "Центр міста",
+        "farmacy": "Аптека",
+        "hospital": "Лікарня, поліклініка",
+        "kindergarten": "Дитячий садок",
+        "market": "Ринок",
+        "metro": "Метро",
+        "park": "Парк, зелена зона",
+        "playground": "Дитячий майданчик",
+        "post_office": "Відділення пошти",
+        "pump": "Бювет",
+        "railway_station": "Залізнична станція",
+        "restaurant_cafe": "Ресторан, кафе",
+        "school": "Школа",
+        "shop_kiosk": "Магазин, кіоск",
+        "supermarket_mall": "Супермаркет, ТРЦ",
+        "transport_stop": "Зупинка транспорту"
+      }
+    },
+    "filter_enum_is_deferment": {
+      "label": "Бронювання",
+      "values": {
+        "no": "Ні",
+        "yes": "Так"
+      }
+    },
+    "filter_enum_job_timing": {
+      "label": "Графік роботи",
+      "values": {
+        "flexible": "Гнучкий графік",
+        "full": "Повний робочий день",
+        "part": "Неповний робочий день",
+        "shift": "Позмінний графік",
+        "vahta": "Вахтовий метод"
+      }
+    },
+    "filter_enum_job_type": {
+      "label": "Тип зайнятості",
+      "values": {
+        "internship": "Стажування",
+        "part_time": "Часткова зайнятість",
+        "part_time_2": "Підробіток",
+        "perm": "Повна зайнятість",
+        "remote": "Віддалена робота",
+        "temp": "Сезонна / тимчасова робота"
+      }
+    },
+    "filter_enum_layout": {
+      "label": "Планування",
+      "values": {
+        "adjacent_through": "Суміжна, прохідна",
+        "free_layout": "Вільне планування",
+        "multilevel": "Багаторівнева",
+        "penthouse": "Пентхаус",
+        "separate": "Роздільна",
+        "small_family": "Малосімейка, гостинка",
+        "smart": "Смарт-квартира",
+        "studio": "Студія",
+        "two_sided": "Двостороння"
+      }
+    },
+    "filter_enum_mobile_phone_diagonal": {
+      "label": "Діагональ екрана",
+      "values": {
+        "1": "До 4\"",
+        "2": "4.1\"–4.5\"",
+        "3": "4.5\"–5\"",
+        "4": "5.1\"–5.5\"",
+        "5": "5.55\"–6\"",
+        "6": "Понад 6\""
+      }
+    },
+    "filter_enum_mobile_phone_manufacturer": {
+      "label": "Марка телефона",
+      "values": {
+        "2110": "Інша марка"
+      }
+    },
+    "filter_enum_modification": {
+      "label": "Модифікація"
+    },
+    "filter_enum_multimedia": {
+      "label": "Мультимедіа",
+      "values": {
+        "acoustics": "Акустика",
+        "amplifier": "Підсилювач",
+        "gps-navigation-system": "Система навігації GPS",
+        "player": "Магнітола",
+        "subwoofer": "Сабвуфер"
+      }
+    },
+    "filter_enum_number_of_rooms_string": {
+      "label": "Кількість кімнат",
+      "values": {
+        "chetyrehkomnatnye": "4 кімнати",
+        "dvuhkomnatnye": "2 кімнати",
+        "odnokomnatnye": "1 кімната",
+        "pyatikomnatnye": "5+ кімнат",
+        "trehkomnatnye": "3 кімнати"
+      }
+    },
+    "filter_enum_operating_system": {
+      "label": "Операційна система",
+      "values": {
+        "4": "Інша"
+      }
+    },
+    "filter_enum_other": {
+      "label": "Інше",
+      "values": {
+        "car_on_credit": "Взято в кредит",
+        "gbo": "Газова установка (ГБО)",
+        "individual_equipment": "Індивідуальна комплектація",
+        "long_base": "Довга база",
+        "maxi_body": "Кузов MAXI",
+        "right-hand-drive": "Праве кермо",
+        "swap": "Заміна двигуна (swap)",
+        "tow-hook": "Фаркоп",
+        "tree": "Дерево",
+        "tuning": "Тюнінг",
+        "webasto": "Вебасто"
+      }
+    },
+    "filter_enum_pets": {
+      "label": "Домашні улюбленці",
+      "values": {
+        "no": "Ні 🥺",
+        "yes_big_dog": "Так, великий собака 🐶",
+        "yes_cat": "Так, котик 😸",
+        "yes_medium_dog": "Так, середній собака (до 25 кг) 🐩",
+        "yes_other": "Так, інша тварина 🦕",
+        "yes_small_dog": "Так, маленька собачка (до 10 кг) 🐕"
+      }
+    },
+    "filter_enum_property_type_appartments_sale": {
+      "label": "Тип будинку",
+      "values": {
+        "1": "Будинок до 1917 року",
+        "10": "Житловий фонд 2001–2010-і",
+        "11": "Житловий фонд 2011–2020-і",
+        "12": "Житловий фонд від 2021 р.",
+        "13": "Австрійський будинок",
+        "14": "Польський будинок (до 1937 р.)",
+        "15": "Польський люкс (1937–1939 рр.)",
+        "2": "Сталінка",
+        "3": "Хрущовка",
+        "4": "Чешка",
+        "5": "Гостинка",
+        "6": "Совмін",
+        "7": "Гуртожиток",
+        "8": "Житловий фонд 80–90-і",
+        "9": "Житловий фонд 91–2000-і"
+      }
+    },
+    "filter_enum_property_type_houses": {
+      "label": "Тип будинку",
+      "values": {
+        "club_house": "Клубний будинок",
+        "cottage": "Котедж",
+        "country_house": "Дача",
+        "duplex": "Дуплекс",
+        "house": "Будинок",
+        "house_part": "Частина будинку",
+        "modular_homes": "Модульні будинки",
+        "townhouse": "Таунхаус"
+      }
+    },
+    "filter_enum_repair": {
+      "label": "Ремонт",
+      "values": {
+        "1": "Авторський проєкт",
+        "2": "Євроремонт",
+        "3": "Косметичний ремонт",
+        "4": "Житловий стан",
+        "5": "Після будівельників",
+        "6": "Під чистову обробку",
+        "7": "Аварійний стан"
+      }
+    },
+    "filter_enum_safety": {
+      "label": "Безпека",
+      "values": {
+        "airbag": "Подушка безпеки (Airbag)",
+        "armored-car": "Броньований автомобіль",
+        "central-locking": "Центральний замок",
+        "daytime_running_lights": "Денні ходові вогні",
+        "gps_tracker": "GPS-трекер",
+        "halogen-headlights": "Галогенні фари",
+        "immobilizer": "Іммобілайзер",
+        "keyless_access": "Безключовий доступ",
+        "laser_headlights": "Лазерні фари",
+        "led_headlights": "LED-фари",
+        "lock-at-the-checkpoint": "Замок на КПП",
+        "pneumatic-suspension": "Пневмопідвіска",
+        "servorul": "Сервокермо",
+        "signaling": "Сигналізація",
+        "xenon": "Ксенон"
+      }
+    },
+    "filter_enum_sale_terms": {
+      "label": "Умови продажу",
+      "values": {
+        "credit": "Кредит",
+        "installments": "Розстрочка",
+        "leasing": "Лізинг",
+        "possible_exchange": "Можливий обмін",
+        "possible_rent": "Оренда",
+        "regular_sale": "Звичайний продаж"
+      }
+    },
+    "filter_enum_seats_num": {
+      "label": "Кількість місць",
+      "values": {
+        "8_and_more": "8 і більше"
+      }
+    },
+    "filter_enum_state": {
+      "label": "Стан",
+      "values": {
+        "new": "Нове",
+        "used": "Б/в"
+      }
+    },
+    "filter_enum_suitable": {
+      "label": "Підходить кандидатам",
+      "values": {
+        "for_45_and_more": "Старше 45 років",
+        "for_disabled": "З інвалідністю",
+        "for_retired": "Пенсійного віку",
+        "for_students": "Студентам",
+        "in_parental_leave": "У декреті",
+        "ukrainian_defenders": "Зі статусом УБД",
+        "under_18": "Молодше 18 років"
+      }
+    },
+    "filter_enum_transmission_type": {
+      "label": "Коробка передач",
+      "values": {
+        "545": "Механічна",
+        "546": "Автоматична",
+        "547": "Варіатор",
+        "adaptive": "Адаптивна",
+        "tip-tronic": "Типтронік"
+      }
+    },
+    "filter_enum_vin_number": {
+      "label": "VIN-номер"
+    },
+    "filter_float_floor": {
+      "label": "Поверх"
+    },
+    "filter_float_kitchen_area": {
+      "label": "Площа кухні"
+    },
+    "filter_float_land_area": {
+      "label": "Площа ділянки"
+    },
+    "filter_float_motor_engine_size_litre": {
+      "label": "Об'єм двигуна"
+    },
+    "filter_float_motor_mileage_thou": {
+      "label": "Пробіг"
+    },
+    "filter_float_motor_year": {
+      "label": "Рік випуску"
+    },
+    "filter_float_number_of_rooms": {
+      "label": "Кількість кімнат"
+    },
+    "filter_float_power": {
+      "label": "Потужність"
+    },
+    "filter_float_price": {
+      "label": "Ціна"
+    },
+    "filter_float_salary": {
+      "label": "Зарплата"
+    },
+    "filter_float_total_area": {
+      "label": "Загальна площа"
+    },
+    "filter_float_total_floors": {
+      "label": "Поверховість"
+    }
+  }
+}
