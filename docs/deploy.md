@@ -33,9 +33,15 @@ push у main
 Чого зелений деплой **не** гарантує: що працює Telegram-бот (без
 `TELEGRAM_BOT_TOKEN` він штатно виходить з кодом 0, і деплой це не червонить —
 див. розділ 4.1), що воркер справді достукався до OLX, і що сертифікат
-випустив саме Let's Encrypt, а не локальний CA (це перевіряється очима, розділ
-4.2). Сертифікат і TLS тепер узагалі поза бандлом деплою — їх видає спільний
-Traefik на хості, який деплой не рестартує й не чіпає.
+випустив саме Let's Encrypt, а не локальний CA (це перевіряється руками,
+розділ 4.2). Сертифікат і TLS тепер узагалі поза бандлом деплою — їх видає
+спільний Traefik на хості, який деплой не рестартує й не чіпає.
+
+> ⚠️ Домен `ad-monitor.spread-monitor.xyz` стоїть **за проксі Cloudflare**, і
+> це змінює три речі нижче: перевірку сертифіката (публічний `curl` показує
+> сертифікат CF, а не Traefik), поведінку ACME (тип челенджу вирішує, чи
+> випуститься сертифікат узагалі) і сенс кодів `502`/`521`/`522` на домені.
+> Усе разом — у розділі 2.9.
 
 Ключова річ, яка не очевидна з коду й пояснює половину решти документа:
 **VPS нічого не збирає і не має вихідників.** Там немає ні `apps/`, ні
@@ -232,18 +238,29 @@ Compose нічого не додає, окрім зайвої поверхні �
 
 ### 2.7. DNS — до першого деплою
 
-A-запис домену повинен вказувати на IP сервера **раніше**, ніж запуститься
+A-запис домену повинен вказувати на сервер **раніше**, ніж запуститься
 перший деплой:
 
 ```bash
 dig +short A your-domain.example.com
 ```
 
-Traefik випускає сертифікат Let's Encrypt через резолвер `le` (HTTP-01
-challenge на порту 80) при першому запиті до роуту `ad-monitor`. Якщо DNS ще
-не резолвиться на цей сервер, ACME-запит провалиться, і крок «Зовнішня
-перевірка https» у `deploy.yml` почервоніє (хоч сам стек olx-monitor буде
-піднятий).
+> ⚠️ **Для `ad-monitor.spread-monitor.xyz` ця команда поверне НЕ IP VPS.**
+> Домен стоїть за проксі Cloudflare, тому `dig` віддає anycast-адреси CF
+> (виміряно: `188.114.97.10`, `188.114.96.10`). Це не помилка DNS — так і має
+> бути за помаранчевої хмари. Справжній IP сервера доведеться взяти в панелі
+> хостера; він знадобиться для перевірок origin у розділах 2.9 і 4.2.
+
+Traefik випускає сертифікат Let's Encrypt через резолвер `le` при першому
+запиті до роуту `ad-monitor`. Якщо DNS ще не резолвиться на цей сервер,
+ACME-запит провалиться, і крок «Зовнішня перевірка https» у `deploy.yml`
+почервоніє (хоч сам стек olx-monitor буде піднятий).
+
+**Тип ACME-челенджу тут навмисно не названий.** Він заданий у static-конфігу
+Traefik, якого немає в цьому репо, і за проксі Cloudflare саме від нього
+залежить, чи випуститься сертифікат узагалі (TLS-ALPN-01 за помаранчевою
+хмарою не спрацює ніколи). Як з'ясувати поточний тип і що робити далі —
+розділ 2.9.
 
 ### 2.8. Реєстрація в Traefik
 
@@ -276,6 +293,172 @@ Traefik читає `/root/traefik/dynamic/*.yml` file-провайдером і�
 > static-конфіг Traefik зміниться (інший entryPoint чи інший
 > certResolver) — цей файл треба оновити разом із ним, інакше роут мовчки
 > зникне після наступного копіювання.
+
+### 2.9. Домен за проксі Cloudflare — що це змінює
+
+Домен `ad-monitor.spread-monitor.xyz` **проксується Cloudflare** (помаранчева
+хмара), а не просто резолвиться в IP VPS. Це не припущення — це видно ззовні
+однією командою, і саме так це варто перевіряти:
+
+```bash
+dig +short A ad-monitor.spread-monitor.xyz
+# 188.114.97.10
+# 188.114.96.10   ← anycast-адреси Cloudflare, а не IP твого VPS
+
+curl -sSI https://ad-monitor.spread-monitor.xyz/ | grep -iE 'server:|cf-ray:'
+# server: cloudflare
+# cf-ray: a2c10a4b9bc625c0-VIE
+```
+
+Конкретні октети в `dig` плавають між замірами (той самий домен віддавав і
+`188.114.96.0/97.0`) — це нормально для anycast, і звіряти їх напам'ять не
+треба. Ознака саме така: адреси з мережі Cloudflare `188.114.96.0/24`
+(або будь-якої іншої CF), а не той IP, який видав хостер VPS.
+
+`server: cloudflare` + наявність `cf-ray` = відповідь віддав край CF. Якщо
+`dig` покаже справжній IP VPS і в заголовках не буде `cf-ray` — проксі
+вимкнено (сіра хмара), і весь цей розділ можна пропустити: тоді браузер
+ходить прямо в Traefik.
+
+Наслідок, який ламає інтуїцію: **між браузером і Traefik тепер два різні
+TLS-з'єднання** (браузер↔CF і CF↔origin), два різні сертифікати, і публічний
+`curl` бачить лише перший із них. Через це три речі в цьому документі
+працюють не так, як здається: перевірка сертифіката (розділ 4.2),
+security-заголовки (нижче) і зовнішня перевірка https на деплої.
+
+#### Режим SSL/TLS у Cloudflare — має бути Full (strict), не Flexible
+
+Перемикається в панелі CF: **SSL/TLS → Overview → Encryption mode**.
+
+🔴 **Flexible — найнебезпечніший варіант, і він тихо ламає весь сайт.** У
+цьому режимі CF ходить в origin по **plain HTTP на :80**. Роутер `ad-monitor`
+живе рівно на entryPoint `websecure` (розділ 2.8), а редірект http→https
+налаштований глобально на рівні entryPoint. Тобто CF прийде по http, Traefik
+відповість редіректом на https, CF піде за ним — і знову прийде в origin по
+http. Це **нескінченна петля** (`ERR_TOO_MANY_REDIRECTS` у браузері).
+
+Потрібен **Full (strict)** (CF ходить в origin по https і перевіряє
+сертифікат — саме те, що видає Traefik) або як мінімум **Full** (по https,
+без перевірки сертифіката).
+
+**Як перевірити ззовні, без доступу до панелі CF** — за симптомами:
+
+```bash
+# 1. Скільки редіректів до кінцевої сторінки. Здорово = 0 або 1.
+curl -sS -o /dev/null -L --max-redirs 5 \
+  -w 'final=%{http_code} url=%{url_effective} redirects=%{num_redirects}\n' \
+  https://ad-monitor.spread-monitor.xyz/
+```
+
+- `final=200 ... redirects=1` (307 на `/login`) — режим Full або Full (strict),
+  усе гаразд. Це поточний виміряний стан.
+- `curl: (47) Maximum (5) redirects followed`, а в ланцюжку повторюється той
+  самий URL — режим **Flexible**, сайт зламаний. Перемикай на Full (strict).
+
+#### ACME через Cloudflare: тип челенджу вирішує все
+
+Резолвер `le` описаний у **static-конфігу Traefik**, якого немає в цьому репо
+(`/root/traefik/`, чужа територія — розділ 2.5). Від типу челенджу залежить,
+чи випуститься сертифікат узагалі:
+
+| Тип челенджу | За проксі CF | Чому |
+| --- | --- | --- |
+| **HTTP-01** | зазвичай працює | CF проксює :80 і пропускає `/.well-known/acme-challenge/*` в origin. **АЛЕ** якщо в CF увімкнено «Always Use HTTPS», челендж перетворюється на редірект, і валідація падає |
+| **TLS-ALPN-01** | 🔴 **не працює взагалі** | CF термінує TLS сам; ALPN-розширення, яким Let's Encrypt перевіряє домен, до origin не доходить у принципі |
+| **DNS-01** | працює завжди | валідація йде через TXT-запис у DNS, проксі на неї не впливає |
+
+🔴 Найгірший сценарій: **TLS-ALPN-01 + помаранчева хмара = сертифікат НІКОЛИ
+не випуститься**, скільки не перезапускай. І кожна спроба їсть ліміт Let's
+Encrypt (5 невдалих валідацій на годину), тобто «спробую ще раз» тут активно
+шкодить.
+
+**Як з'ясувати поточний тип челенджу** — на самому VPS, під root:
+
+```bash
+# 1. Static-конфіг: шукати блок certificatesResolvers.le
+grep -A8 -i 'certificatesresolvers' /root/traefik/traefik.yml
+
+# 2. Якщо traefik.yml немає — резолвер може бути заданий прапорцями в
+#    compose-файлі самого Traefik:
+grep -i 'acme\|certificatesresolvers' /root/traefik/docker-compose.yml
+
+# 3. Що Traefik реально робить — видно в логу:
+docker logs traefik 2>&1 | grep -i acme | tail -20
+
+# 4. Версія (набір прапорців у v2 і v3 різний):
+docker exec traefik traefik version
+```
+
+У виводі кроків 1–2 шукай рівно один із трьох ключів:
+`httpChallenge` / `tlsChallenge` / `dnsChallenge`
+(або прапорці `--certificatesresolvers.le.acme.httpchallenge`,
+`.tlschallenge`, `.dnschallenge`).
+
+**Розвилка за результатом:**
+
+- **`httpChallenge`** — перевір, що `/.well-known/acme-challenge/*` не
+  редіректиться на краю CF:
+
+  ```bash
+  curl -sS -o /dev/null -w 'code=%{http_code} redirect=%{redirect_url}\n' \
+    'http://ad-monitor.spread-monitor.xyz/.well-known/acme-challenge/probe'
+  ```
+
+  `code=404` без `redirect` — добре: запит дійшов до origin, а 404 очікуваний
+  (такого токена справді немає). Це поточний виміряний стан.
+  `code=301`/`308` з `redirect=https://…` — спрацював «Always Use HTTPS» у CF,
+  челендж не пройде. Лікується правилом-винятком у CF (Page Rule / Configuration
+  Rule на шлях `/.well-known/acme-challenge/*` з вимкненим «Always Use HTTPS»)
+  або переходом на DNS-01.
+- **`tlsChallenge`** — за помаранчевою хмарою сертифікат не випуститься
+  ніколи. Варіанти рівно два: перейти на DNS-01 (для CF є вбудований провайдер
+  `cloudflare` — потрібен API-токен), або вимкнути проксі для цього
+  піддомену (сіра хмара). Перше рішення — на власника Traefik, друге — на
+  власника DNS.
+- **`dnsChallenge`** — проксі ні до чого; якщо сертифікат не випустився,
+  причина в токені провайдера або в правах, дивись `docker logs traefik`.
+
+> ⚠️ **Static-конфіг Traefik — чужа територія.** Він належить усьому VPS, а не
+> цьому сервісу, і на ньому можуть висіти сусідні домени. Не міняй його
+> наосліп: спершу з'ясуй поточний тип челенджу командами вище, потім
+> узгоджуй зміну з власником Traefik. Цей документ не стверджує, що там
+> лежить, — він дає перевірку і розвилку.
+
+#### Security-заголовки мають доїхати до браузера, а не лише до CF
+
+HSTS, `X-Frame-Options`, `X-Content-Type-Options` і `Referrer-Policy` ставить
+middleware `ad-monitor-security-headers` у
+[`deploy/traefik/ad-monitor.yml`](../deploy/traefik/ad-monitor.yml)
+(розділ 2.8). CF може додавати свої заголовки або переписувати чужі —
+наприклад, увімкнений у панелі HSTS чи Transform Rule на response headers.
+Тому перевіряти треба **обидва боки** й порівнювати:
+
+```bash
+# 1. Що бачить браузер (через край CF):
+curl -sSI https://ad-monitor.spread-monitor.xyz/ | tr -d '\r' \
+  | grep -iE '^(strict-transport-security|x-frame-options|x-content-type-options|referrer-policy):' \
+  | sort
+
+# 2. Те саме прямо з origin, повз CF (<IP_VPS> — справжній IP сервера,
+#    його dig уже не покаже, бо домен за проксі; візьми в панелі хостера):
+curl -sSI --resolve "ad-monitor.spread-monitor.xyz:443:<IP_VPS>" \
+  https://ad-monitor.spread-monitor.xyz/ | tr -d '\r' \
+  | grep -iE '^(strict-transport-security|x-frame-options|x-content-type-options|referrer-policy):' \
+  | sort
+```
+
+Виводи збіглися — Traefik ставить заголовки, і вони доїжджають до браузера
+незмінними. Розійшлись — причина **в Cloudflare**, а не в Traefik, і правити
+треба в панелі CF; міняти `ad-monitor.yml` у цьому випадку марно.
+
+Поточний виміряний стан першої команди (усі чотири на місці):
+
+```
+referrer-policy: strict-origin-when-cross-origin
+strict-transport-security: max-age=31536000; includeSubDomains
+x-content-type-options: nosniff
+x-frame-options: DENY
+```
 
 ## 3. GitHub Secrets
 
@@ -416,10 +599,15 @@ API_INTERNAL_URL=http://api:8000
 
 ## 4. Перший живий прогін
 
-Увесь `deploy.yml` до цього моменту жодного разу не виконувався — його
-перевіряли `actionlint`, `shellcheck` і локальна симуляція з підміненим
-реєстром, але не GitHub Actions і не справжній VPS. Тому перший push у `main`
-варто відкрити в Actions і дивитися по кроках, а не переглядати підсумок.
+> ✅ **Станом на 2026-08-16 сервіс уже живий на проді.** Виміряно ззовні:
+> `https://ad-monitor.spread-monitor.xyz/` віддає `307` на `/login`, який
+> відповідає `200`; security-заголовки від Traefik на місці. Тобто розділ
+> нижче — це вже не «перший прогін наосліп», а опис того, що спрацювало, і
+> чек-лист для наступних деплоїв.
+
+Сам `deploy.yml` при цьому перевіряли `actionlint`, `shellcheck` і локальна
+симуляція з підміненим реєстром. Перший push у `main` усе одно варто відкрити
+в Actions і дивитися по кроках, а не переглядати підсумок.
 
 ### 4.1. Поки пайплайн іде: крок за кроком
 
@@ -507,10 +695,14 @@ API_INTERNAL_URL=http://api:8000
       **`bot` у стані `Exited (0)` — це норма, якщо `TELEGRAM_BOT_TOKEN`
       порожній**, і саме тому деплой на це не червоніє.
 
-12. **«Зовнішня перевірка https»** — очікується `https://<домен>/ → 200`
-    (або `307` на `/login`). Якщо `DOMAIN` у `PROD_ENV` не заданий або
-    дорівнює `localhost`, крок друкує `::warning::` і чесно пропускається —
-    прогін лишається зеленим.
+12. **«Зовнішня перевірка https»** — очікується
+    `https://<домен>/ → 200 (редіректів: 1)`. Крок іде за редіректами (`-L`)
+    і приймає **рівно 2xx як кінцевий код**: `/` віддає 307 на `/login`, а вже
+    той відповідає 200. Раніше тут приймалося будь-яке `3??` на першій же
+    відповіді — це зеленило деплой на редірект-петлі, яку дає режим
+    Cloudflare SSL = Flexible (розділ 2.9); тепер такий випадок червоний.
+    Якщо `DOMAIN` у `PROD_ENV` не заданий або дорівнює `localhost`, крок
+    друкує `::warning::` і чесно пропускається — прогін лишається зеленим.
     *Найімовірніше падіння першого разу:* A-запис ще не розійшовся, роут
     ще не зареєстрований у Traefik (розділ 2.8), або 80/443 закриті
     файрволом хостера (не тільки `ufw` — у багатьох є ще панель). Рядки
@@ -524,23 +716,76 @@ API_INTERNAL_URL=http://api:8000
 
 ### 4.2. Після зеленого деплою — перевірити очима
 
-- [ ] **Справжній Let's Encrypt, а не локальний CA.** Traefik — процес на
-  хості, поза бандлом деплою і поза правами користувача `deploy`, тому логи
-  дивляться прямо на сервері, під root (або sudo), не через `docker compose`
-  бандла olx-monitor:
+- [ ] **Справжній Let's Encrypt від Traefik, а не локальний CA.**
+
+  > 🔴 **Публічний `curl` на домені тут НЕ доказ — і не буде ним ніколи, поки
+  > стоїть помаранчева хмара.** Домен за проксі Cloudflare (розділ 2.9), тобто
+  > TLS-з'єднання аж два: браузер↔CF і CF↔origin. Публічний `curl` бачить
+  > **сертифікат Cloudflare**, а не той, що випустив Traefik, — навіть коли
+  > Traefik усе випустив ідеально. Перевірка issuer на публічному URL дає
+  > стабільно неправильну відповідь, тому нижче її замінено на дві, що
+  > справді дивляться в origin.
+  >
+  > Як виглядає сертифікат CF (виміряно на цьому домені):
+  >
+  > ```
+  > issuer=C=US, O=Let's Encrypt, CN=YE2
+  > subject=CN=spread-monitor.xyz
+  > X509v3 Subject Alternative Name: DNS:*.spread-monitor.xyz, DNS:spread-monitor.xyz
+  > ```
+  >
+  > Він теж від Let's Encrypt — тому «issuer=Let's Encrypt» саме по собі
+  > нічого не доводить. Відрізняє його **ім'я**: це wildcard на apex-домен
+  > (`*.spread-monitor.xyz`), тобто Universal SSL, який CF бере собі сам.
+  > Traefik із резолвером `le` видав би сертифікат рівно на
+  > `ad-monitor.spread-monitor.xyz`, без wildcard-SAN.
+
+  **Спосіб 1 — постукати в origin повз CF.** Потрібен справжній IP VPS
+  (`dig` його вже не покаже — він віддає anycast-адреси CF; бери в панелі
+  хостера):
 
   ```bash
-  ssh root@your-domain "docker logs traefik" | grep -i "certificate obtained successfully"
+  curl -sSI --resolve "ad-monitor.spread-monitor.xyz:443:<IP_VPS>" \
+    https://ad-monitor.spread-monitor.xyz/
   ```
 
-  У рядку поруч має стояти `acme-v02.api.letsencrypt.org` (продовий сервер
-  Let's Encrypt), а не сторінка staging чи локальний CA — якщо резолвер `le`
-  у static-конфізі Traefik колись переналаштують на staging тимчасово, тут
-  це буде видно.
+  У відповіді **не має бути** ні `server: cloudflare`, ні `cf-ray` — інакше
+  ти все ще говориш з краєм CF, а не з origin. Сам сертифікат origin:
 
   ```bash
-  curl -Iv https://your-domain.example.com 2>&1 | grep -i "issuer\|subject"
+  openssl s_client -connect <IP_VPS>:443 \
+    -servername ad-monitor.spread-monitor.xyz </dev/null 2>/dev/null \
+    | openssl x509 -noout -issuer -subject -dates
   ```
+
+  Очікується `issuer=... O=Let's Encrypt ...` **і**
+  `subject=CN=ad-monitor.spread-monitor.xyz` — саме конкретний хост, не
+  wildcard. `notAfter` — приблизно за 90 днів. Якщо issuer — `TRAEFIK
+  DEFAULT CERT` або самопідписаний, ACME не відпрацював: дивись спосіб 2 і
+  розділ 2.9 (тип челенджу).
+
+  **Спосіб 2 — із самого VPS.** Traefik — процес на хості, поза бандлом
+  деплою і поза правами користувача `deploy`, тому дивитись треба під root
+  (або sudo), не через `docker compose` бандла olx-monitor:
+
+  ```bash
+  ssh root@<IP_VPS> "docker logs traefik 2>&1 | grep -i 'certificate\|acme' | tail -20"
+  ```
+
+  Шукай `certificate obtained successfully` і поруч
+  `acme-v02.api.letsencrypt.org` — продовий сервер Let's Encrypt, а не
+  `acme-staging-v02` (staging видає недовірений сертифікат) і не локальний CA.
+
+  Сховище сертифікатів — `acme.json` у Traefik. Файл має права `600` і
+  читається **лише root**, тому команда саме під root і без `cat` цілком (там
+  лежить приватний ключ акаунта ACME):
+
+  ```bash
+  ssh root@<IP_VPS> "grep -o '\"main\":\"[^\"]*\"' /root/traefik/acme.json | sort -u"
+  ```
+
+  У списку має бути `ad-monitor.spread-monitor.xyz`. Порожній вивід або
+  відсутність домену = Traefik сертифікат для нього так і не отримав.
 
   > ⚠️ **Тижневий ліміт Let's Encrypt** — 5 однакових сертифікатів на
   > `(домен + SAN)` на тиждень, і 5 невдалих валідацій на годину. Це нікуди
@@ -582,8 +827,19 @@ API_INTERNAL_URL=http://api:8000
 
       Порожній лог воркера при живому `beat` означає, що задачі не доходять
       через брокер — дивись `redis`.
-- [ ] `curl -I https://your-domain.example.com/` — `200` або `307` (редірект
-      на `/login`), не `502`.
+- [ ] **Сайт справді відкривається, а не крутиться в редіректах.** Перевіряти
+      треба саме з `-L`, бо один редірект тут штатний, а петля (розділ 2.9)
+      на голому `curl -I` виглядає точно так само, як здоровий 307:
+
+      ```bash
+      curl -sS -o /dev/null -L --max-redirs 5 \
+        -w 'final=%{http_code} url=%{url_effective} redirects=%{num_redirects}\n' \
+        https://ad-monitor.spread-monitor.xyz/
+      ```
+
+      Очікується `final=200 url=https://ad-monitor.spread-monitor.xyz/login?next=%2F
+      redirects=1`. `502`/`521`/`522` — origin не відповідає (розділ 5);
+      `Maximum (5) redirects followed` — режим SSL у CF = Flexible (розділ 2.9).
 
 ## 5. Діагностика
 
@@ -593,7 +849,11 @@ API_INTERNAL_URL=http://api:8000
 | `prod-pull` не може дістати образ (401/403/`manifest unknown`) | `GHCR_PULL_TOKEN` протух/без `read:packages`, або образ не збудувався (перевір джобу `build` в Actions) | Перевипусти PAT з правильним скоупом; перевір, що `build` у GitHub Actions дійсно зелена й запушила тег |
 | **404 від Traefik на домені** | Роутер `ad-monitor` не піднявся: файл не скопійований у `/root/traefik/dynamic/`, або `entryPoints`/`certResolver` в ньому не збігаються зі static-конфігом Traefik — тоді він мовчки ігнорує роутер, без помилки в лог (розділ 2.8) | Перевір, що `/root/traefik/dynamic/ad-monitor.yml` існує і збігається з `deploy/traefik/ad-monitor.yml` у репо; звір `entryPoints`/`certResolver` із `/root/traefik/traefik.yml`; `docker logs traefik` |
 | **502 від Traefik** | Роутер живий, але бекенд (`web`, `127.0.0.1:3030`) не слухає — контейнер не піднявся або впав healthcheck-ланцюжок | `ss -ltnp \| grep -E ':3030\|:8010'` на самому VPS — має бути обидва; якщо немає, `make prod-logs s=web`, `make prod-ps` — шукай контейнер не в `Up` |
-| **Сертифікат від local CA замість Let's Encrypt** | `DOMAIN` у `PROD_ENV` порожній/дорівнює `localhost`, або ACME-запит Traefik провалився (DNS ще не розійшовся, чи вичерпаний тижневий ліміт LE) і лишився старий/самопідписаний сертифікат | `curl -Iv https://домен \| grep -i issuer`; `docker logs traefik` на предмет помилок ACME; `dig +short A домен`; якщо ліміт — почекати тиждень |
+| **Сертифікат від local CA замість Let's Encrypt** | `DOMAIN` у `PROD_ENV` порожній/дорівнює `localhost`, або ACME-запит Traefik провалився (DNS ще не розійшовся, чи вичерпаний тижневий ліміт LE) і лишився старий/самопідписаний сертифікат | Перевіряти **на origin, не публічним curl** (розділ 4.2): `openssl s_client -connect <IP_VPS>:443 -servername домен </dev/null 2>/dev/null \| openssl x509 -noout -issuer -subject`; `docker logs traefik` на предмет помилок ACME; якщо ліміт — почекати тиждень |
+| **`ERR_TOO_MANY_REDIRECTS` у браузері / нескінченний редірект** | Режим SSL/TLS у Cloudflare = **Flexible**: CF ходить в origin по http, Traefik редіректить на https, CF знову йде по http (розділ 2.9) | Підтвердити: `curl -sS -o /dev/null -L --max-redirs 5 -w '%{num_redirects}\n' https://домен/` → `Maximum (5) redirects followed`. Полагодити: CF → SSL/TLS → Overview → **Full (strict)** |
+| **CF віддає `502`/`521`/`522` на домені** (у заголовках є `server: cloudflare` і `cf-ray`) | Це відповідь **краю CF**, а не origin: CF не достукався до VPS. Або Traefik лежить, або роут `ad-monitor` не зареєстрований, або `web` не слухає `127.0.0.1:3030` | На VPS по черзі: `docker ps \| grep traefik` (живий?), `ls -l /root/traefik/dynamic/ad-monitor.yml` (роут на місці?), `ss -ltnp \| grep :3030` (бекенд слухає?), `make prod-ps`. `521`/`522` майже завжди = origin не відповідає взагалі, `502` = відповів, але зламано |
+| **Публічний `curl` показує сертифікат Cloudflare** (`subject=CN=spread-monitor.xyz`, SAN `*.spread-monitor.xyz`) | **Не дефект.** Так і має бути за помаранчевої хмари: браузер бачить Universal SSL краю CF, а не сертифікат Traefik (розділ 2.9) | Нічого не «лагодити». Дивитись сертифікат origin — `--resolve`/`openssl s_client` на IP VPS або `acme.json` на сервері, розділ 4.2 |
+| **Сертифікат Traefik так і не випустився** (в `acme.json` домену немає, в логах ACME-помилки) | Тип ACME-челенджу несумісний із проксі CF. 🔴 `tlsChallenge` за помаранчевою хмарою не спрацює **ніколи**; `httpChallenge` ламає «Always Use HTTPS» у CF | Спершу з'ясувати тип: `grep -A8 -i certificatesresolvers /root/traefik/traefik.yml`, `docker logs traefik \| grep -i acme`. Далі — за матрицею й розвилкою в розділі 2.9. **Не перезапускати наосліп:** 5 невдалих валідацій на годину — і домен у rate limit |
 | Стара версія Compose — оверлей не читається | На сервері оновили ОС, але не плагін Compose | Крок «Перевірити оточення VPS» у `deploy.yml` ловить це заздалегідь і валить деплой з поясненням — онови за розділом 2.1 |
 | Один із сервісів olx-monitor у циклі рестартів | Найчастіше — відсутня/невалідна змінна в `PROD_ENV`, або нестача пам'яті (розділ нижче про celery) | `make prod-logs s=<сервіс>` |
 | Деплой червоний на `▸ celery`: `celery не піднявся за ~2 хв` або `celery у циклі рестартів` | Або новий образ не стартує (помилка імпорту, невалідна змінна), або на сервері закінчилась пам'ять і воркера вбиває OOM | Крок сам друкує `logs --tail=50` обох сервісів — дивись їх першими; далі `docker stats`, `dmesg \| grep -i oom`. Сайт при цьому працює, тому симптом ззовні непомітний: не «фільтри не опитуються», а тиша |
@@ -695,9 +955,48 @@ macOS: `sort -V`, `grep` і `sed` там інші, і саме на сервер
 ~2 хв, а порожній `TELEGRAM_BOT_TOKEN` (тобто `bot` у `Exited (0)`) лишається
 зеленим.
 
-Чесно: реального VPS під рукою не було, тому розділи 2–4 — це перевірена
-логіка (версії, теги, порти, здобуті прямо з конфігів і коду workflow), а
-не прогнаний наживо сценарій. Перший реальний прогін бандла на живому
-сервері — той момент, коли варто звірити цей документ ще раз і поправити,
-де він розійшовся з реальністю (особливо назви пакетів на конкретному
-дистрибутиві в 2.1, якщо це не Ubuntu/Debian).
+Твердження про Cloudflare (розділ 2.9) виміряні ззовні на живому домені
+2026-08-16, а не взяті зі стелі:
+
+```
+$ dig +short A ad-monitor.spread-monitor.xyz
+188.114.97.10          ← anycast Cloudflare, не IP VPS (октети плавають
+188.114.96.10             між замірами — це нормально)
+
+$ curl -sSI https://ad-monitor.spread-monitor.xyz/ | grep -iE 'server:|cf-ray:'
+server: cloudflare
+cf-ray: a2c10a4b9bc625c0-VIE
+
+$ curl -sS -o /dev/null -L --max-redirs 5 -w '%{http_code} %{num_redirects}\n' \
+    https://ad-monitor.spread-monitor.xyz/
+200 1                  ← петлі немає, тобто режим CF = Full або Full (strict)
+
+$ echo | openssl s_client -connect ad-monitor.spread-monitor.xyz:443 \
+    -servername ad-monitor.spread-monitor.xyz 2>/dev/null \
+    | openssl x509 -noout -issuer -subject -ext subjectAltName
+issuer=C=US, O=Let's Encrypt, CN=YE2
+subject=CN=spread-monitor.xyz
+X509v3 Subject Alternative Name: DNS:*.spread-monitor.xyz, DNS:spread-monitor.xyz
+                       ← wildcard на apex = Universal SSL краю CF, не сертифікат Traefik
+
+$ curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' \
+    'http://ad-monitor.spread-monitor.xyz/.well-known/acme-challenge/probe'
+404                    ← без редіректу: HTTP-01 дійшов би до origin
+```
+
+Те, що виміряти ззовні **не можна**, у документі й не стверджується:
+фактичний режим SSL у панелі CF (видно лише за симптомами), тип ACME-челенджу
+в static-конфігу Traefik і вміст `acme.json` — для них дані рівно команди
+перевірки й розвилка, а не готова відповідь.
+
+Нову логіку кроку «Зовнішня перевірка https» прогнано на трьох сценаріях:
+живий прод (`200`, 1 редірект → зелено), локальний сервер-петля
+(`301` при `num_redirects=5`, curl виходить з кодом 47 → червоно) і мертвий
+origin (`000` → червоно). Стара логіка на сценарії-петлі давала **зелено** —
+саме цю діру й закрито.
+
+Чесно: доступу до самого VPS і до панелі Cloudflare під рукою не було, тому
+розділи 2–4 у частині, що стосується сервера (кроки на `ssh root@`, вміст
+`/root/traefik/`, `acme.json`), — це перевірена логіка й синтаксично
+коректні команди, а не прогнаний наживо сценарій. Усе, що можна було
+зміряти ззовні, зміряно й наведено вище.
