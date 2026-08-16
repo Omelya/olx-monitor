@@ -1,0 +1,46 @@
+# Єдина точка входу в прод-контур (див. docker-compose.prod.yml).
+#
+# Назовні відкриті лише 80/443 цього контейнера. api, web, postgres і redis
+# портів на хост не публікують взагалі й спілкуються всередині мережі
+# `backend`, тож проксувати треба рівно одну річ — Next.js.
+#
+# Змінні підставляє сам Caddy при читанні конфігу; у контейнер їх передає
+# docker-compose.prod.yml з .env:
+#   DOMAIN     — домен сайту. Він же вмикає автоматичний Let's Encrypt: для
+#                справжнього імені Caddy випускає сертифікат сам, а для
+#                `localhost` обходиться власним CA — зручно для локальної
+#                перевірки прод-контуру.
+#   ACME_EMAIL — пошта ACME-акаунта; на неї Let's Encrypt пише про строк дії.
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	# HTTP→HTTPS робиться автоматично: адреса сайту — ім'я, а не `http://`,
+	# тому Caddy сам піднімає на :80 редірект (у лозі — «enabling automatic
+	# HTTP->HTTPS redirects»). Окремий блок для цього писати не треба.
+
+	encode zstd gzip
+
+	header {
+		# HSTS без `preload`: preload — це заявка в список браузерів, з якого
+		# швидко не виписатися. Рік звичайного HSTS дає майже те саме.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		# Не рекламуємо вебсервер (Next.js своє вже прибрав через poweredByHeader).
+		-Server
+	}
+
+	# X-Forwarded-For / -Proto / -Host Caddy проставляє сам, а Host лишає
+	# оригінальним. Next.js це важливо: Server Actions у 15-й версії звіряють
+	# заголовок Origin із X-Forwarded-Host і на розбіжності відмовляють.
+	reverse_proxy web:3000
+
+	# У stdout, а не у файл: логи стека читають через `docker compose logs`.
+	log {
+		output stdout
+		format console
+	}
+}
