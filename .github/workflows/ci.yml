@@ -190,6 +190,13 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Номери портів хоста — ОДНЕ місце на всю джобу. Нижче вони
+          # звіряються з трьома незалежними копіями в репо: прод-оверлеєм
+          # (перевірка 3), Makefile (5) і роутом Traefik (7). Тримати їх тут
+          # змінними, а не розсипом літералів, — щоб правка була в одному рядку.
+          API_PORT=8010
+          WEB_PORT=3030
+
           config="$RUNNER_TEMP/prod-config.json"
           # `--profile migrate` — інакше сервіс migrate випав би з рендеру й
           # лишився без перевірки (він теж на прод-образі).
@@ -245,7 +252,7 @@ jobs:
           # хоча Traefik не мав би куди маршрутизувати домен. Номери мають
           # збігатися з `ports:` в оверлеї, з PROD_API_ADDR/PROD_WEB_ADDR у
           # Makefile (`make prod-health`) і з роутом у deploy/traefik/.
-          mismatch=$(jq -r --argjson want '{"api": "8010", "web": "3030"}' '
+          mismatch=$(jq -r --argjson want "{\"api\": \"$API_PORT\", \"web\": \"$WEB_PORT\"}" '
             . as $cfg
             | $want | to_entries[]
             | .key as $svc | .value as $port
@@ -287,7 +294,7 @@ jobs:
           #
           # awk, а не `grep | head`: без пайпа немає й ризику, що SIGPIPE
           # уб'є присвоєння під `set -o pipefail`, лишивши крок без логу.
-          for pair in "PROD_API_ADDR=127.0.0.1:8010" "PROD_WEB_ADDR=127.0.0.1:3030"; do
+          for pair in "PROD_API_ADDR=127.0.0.1:$API_PORT" "PROD_WEB_ADDR=127.0.0.1:$WEB_PORT"; do
             var="${pair%%=*}"
             want="${pair#*=}"
             got=$(awk -v v="$var" 'match($0, "^" v "[ \t]*:=") {
@@ -306,7 +313,29 @@ jobs:
             fail=1
           fi
 
+          # ── 7. Роут Traefik веде в той самий порт web ──────────────────────
+          # Четверте (і найлегше забути) місце, де живе номер порту web:
+          # deploy/traefik/ad-monitor.yml, який на сервері стає
+          # /root/traefik/dynamic/ad-monitor.yml. Перевірки 3 і 5 замикають
+          # трикутник «оверлей ↔ ця джоба ↔ Makefile», а роут лишався поза ним:
+          # зміни порт у тих трьох місцях — і CI зелений, і деплой зелений
+          # (`make prod-health` б'є вже в новий порт), а Traefik стукає в старий,
+          # тобто домен віддає 502. Причому вже ПІСЛЯ того, як `prod-migrate`
+          # застосував міграції, — тобто відкат уже не безкоштовний.
+          #
+          # Роут лежить у репо, тому це перевіряється тут статично, без сервера.
+          route="deploy/traefik/ad-monitor.yml"
+          want_url="http://127.0.0.1:$WEB_PORT"
+          if [ ! -f "$route" ]; then
+            echo "::error::Немає $route — роут Traefik під версійним контролем зник. Без нього домен нічим не обслуговується (docs/deploy.md, розділ 2.8)."
+            fail=1
+          elif ! grep -qF "$want_url" "$route"; then
+            echo "::error::$route не вказує на '$want_url' — Traefik маршрутизує домен не туди, куди публікує прод-оверлей. Наслідок: 502 на домені при зеленому деплої. Онови url у http.services.ad-monitor.loadBalancer.servers:"
+            grep -n 'url:' "$route" | sed 's/^/    /'
+            fail=1
+          fi
+
           if [ "$fail" -eq 0 ]; then
-            echo "OK: назовні лише 127.0.0.1:8010 (api) і 127.0.0.1:3030 (web), решта сервісів портів не публікує, build: ніде не лишився"
+            echo "OK: назовні лише 127.0.0.1:$API_PORT (api) і 127.0.0.1:$WEB_PORT (web), решта сервісів портів не публікує, build: ніде не лишився, роут Traefik веде в $want_url"
           fi
           exit "$fail"

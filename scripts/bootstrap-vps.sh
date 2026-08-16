@@ -4,11 +4,12 @@
 #
 # Що робить:
 #   1. ставить Docker Engine + Compose plugin з офіційного репо Docker
-#      (перевіряє версію Compose — оверлей вимагає >= 2.24 через теги !reset);
+#      (перевіряє версію Compose — оверлей вимагає >= 2.24.4 через тег
+#      !override, див. коментар біля REQUIRED_COMPOSE_VERSION нижче);
 #   2. створює користувача для деплою й додає його в групу docker;
 #   3. створює каталог бандла з правильними правами;
-#   4. вмикає ufw і відкриває РІВНО 22 (SSH) — 80/443 сюди не входять, ними
-#      керує спільний Traefik на рівні всього VPS, не цей скрипт;
+#   4. файрвол: завжди дозволяє 22 (SSH), а 80/443 — рівно тоді, коли ufw
+#      вмикає САМ ЦЕЙ СКРИПТ (інакше він же і відрізав би Traefik від світу);
 #   5. вимикає apache2/nginx, якщо вони встановлені з образу VPS і конфліктують
 #      із Traefik за 80/443. Traefik цей скрипт не чіпає — лише перевіряє й
 #      друкує нагадування, якщо його немає.
@@ -45,7 +46,13 @@ fi
 
 DEPLOY_USER="${DEPLOY_USER:-deploy}"
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/olx-monitor}"
-REQUIRED_COMPOSE_VERSION="2.24.0"
+# 2.24.4, а не 2.24.0: тег `!reset` справді з'явився у 2.24.0, але `!override`
+# (яким docker-compose.prod.yml замінює `ports:` в api і web) — лише у 2.24.4.
+# На 2.24.0–2.24.3 Compose не лається на невідомий тег, а МОВЧКИ зливає
+# списки портів, і поряд із 127.0.0.1:8010/3030 лишається 0.0.0.0:8000/3000 з
+# базового файла — тобто api і web світять у інтернет повз Traefik і повз TLS.
+# Виміряно на бінарниках 2.24.0…2.24.6, див. docs/deploy.md, розділ 2.1.
+REQUIRED_COMPOSE_VERSION="2.24.4"
 
 log() { printf '\n▸ %s\n' "$1"; }
 
@@ -63,7 +70,7 @@ compose_version_ok() {
 if compose_version_ok; then
   echo "Docker $(docker version --format '{{.Server.Version}}'), Compose $(docker compose version --short) — уже стоїть, версія підходить."
 else
-  echo "Ставлю Docker з офіційного репо Docker (репо дистрибутива зазвичай тягне застарілий Compose plugin < 2.24)."
+  echo "Ставлю Docker з офіційного репо Docker (репо дистрибутива зазвичай тягне застарілий Compose plugin < 2.24.4)."
   apt-get update -y
   apt-get install -y ca-certificates curl gnupg
 
@@ -133,7 +140,7 @@ chown "$DEPLOY_USER:$DEPLOY_USER" "$DEPLOY_DIR"
 chmod 700 "$DEPLOY_DIR"
 
 # ───────────────────────────── 4. Файрвол (ufw) ──────────────────────────────
-log "Файрвол: 22, більше нічого від цього скрипта"
+log "Файрвол: 22 завжди; 80/443 — лише якщо ufw вмикає цей скрипт"
 
 if ! command -v ufw >/dev/null 2>&1; then
   apt-get install -y ufw
@@ -141,15 +148,49 @@ fi
 
 ufw allow 22/tcp comment "SSH" >/dev/null
 
-# 80/443 (tcp) і 443/udp сюди навмисно не входять: ними керує спільний Traefik
-# на рівні всього VPS (не цього сервісу), і вони вже мають бути відкриті як
-# інваріант хоста — якщо ще ні, це поза межами bootstrap одного сервісу.
+# Чи є ALLOW-правило на цей порт. `ufw status` друкує «80/tcp ALLOW Anywhere»,
+# для IPv6 — «80/tcp (v6) ALLOW Anywhere (v6)», а правило, заведене без
+# протоколу (`ufw allow 443`), — просто «443». Тому приймаємо обидві форми.
+ufw_allows() {  # $1 — «80/tcp» / «443/tcp» / «443/udp»
+  ufw status | awk -v p="$1" -v bare="${1%%/*}" '
+    ($1 == p || $1 == bare) && ($2 == "ALLOW" || ($2 == "(v6)" && $3 == "ALLOW")) { found = 1 }
+    END { exit !found }'
+}
 
 if ufw status | grep -q "Status: active"; then
-  echo "ufw уже активний."
+  # ufw уже активний — його правила завів власник хоста, і 80/443 тут не наша
+  # територія. Але мовчати не можна: якщо їх немає, Traefik недосяжний ззовні.
+  echo "ufw уже активний — наявні правила не чіпаю."
+  missing=""
+  for p in 80/tcp 443/tcp 443/udp; do
+    ufw_allows "$p" || missing="$missing $p"
+  done
+  if [ -n "$missing" ]; then
+    echo "⚠️ У вже активному ufw НЕ відкриті:$missing" >&2
+    echo "   Traefik (а з ним будь-який сайт на цьому VPS) ззовні недосяжний." >&2
+    echo "   Відкрити:  ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp" >&2
+  fi
 else
+  # ⚠️ НАЙДОРОЖЧЕ МІСЦЕ ЦЬОГО СКРИПТА. `ufw enable` ставить
+  # DEFAULT_INPUT_POLICY=DROP — рівно в цю мить усе, чого немає в списку,
+  # перестає бути доступним ззовні. Traefik піднятий із network_mode: host,
+  # тобто слухає прямо в мережевому просторі хоста, і його трафік іде через
+  # ланцюг INPUT, який ufw і фільтрує. (Звичне «ufw не бачить docker»
+  # стосується лише published-портів bridge-мереж — вони йдуть через ланцюг
+  # DOCKER і ufw справді обходять. Тут не той випадок.)
+  #
+  # Тому вмикати ufw з єдиним 22/tcp = покласти 80/443 і разом із ними ВСІ
+  # сайти на цьому VPS, а не тільки цей сервіс, із максимально неочевидною
+  # причиною. Відтворено на чистій Debian: лістенер на :80 віддавав 200 до
+  # цього кроку і timeout після (docs/deploy.md, розділ 2.6).
+  #
+  # 80/443 належать Traefik і всьому хосту, а не цьому сервісу — але власником
+  # НАСЛІДКУ стає той, хто натиснув `enable`. Тому вмикаємо разом із ними.
+  ufw allow 80/tcp  comment "Traefik: інваріант VPS, не цього сервісу" >/dev/null
+  ufw allow 443/tcp comment "Traefik: інваріант VPS, не цього сервісу" >/dev/null
+  ufw allow 443/udp comment "Traefik HTTP/3: інваріант VPS" >/dev/null
   ufw --force enable
-  echo "ufw увімкнено."
+  echo "ufw увімкнено: 22/tcp (SSH) + 80/443 tcp і 443/udp для Traefik."
 fi
 ufw status verbose
 
@@ -166,10 +207,19 @@ done
 # Це РІВНО ті два юніти вище, ніяких узагальнених "хтось слухає 80/443" —
 # Traefik на цьому VPS ЗАКОННО тримає обидва порти, і скрипт не його власник:
 # перевірка нижче тільки дивиться, чи він живий, і нагадує зареєструвати роут.
-if systemctl is-active --quiet traefik 2>/dev/null || docker ps --format '{{.Names}}' 2>/dev/null | grep -qx traefik; then
+#
+# Ім'я контейнера залежить від того, ЯК Traefik піднятий: `container_name:
+# traefik` дає рівно `traefik`, а звичайний `docker compose up` у /root/traefik
+# — `traefik-traefik-1` (проєкт-сервіс-індекс), Compose v1 — `traefik_traefik_1`.
+# Колишній `grep -qx traefik` бачив лише перший варіант, тому на живому сервері,
+# де Traefik піднятий через compose, друкував хибну тривогу з порадою піднімати
+# його руками. Регулярка нижче приймає всі три форми й не чіпляє сусідів
+# на кшталт `traefik-certs-dumper`.
+if systemctl is-active --quiet traefik 2>/dev/null \
+  || docker ps --format '{{.Names}}' 2>/dev/null | grep -qE '(^|[-_])traefik([-_][0-9]+)?$'; then
   echo "Traefik активний і тримає 80/443 — це очікуваний стан, не конфлікт."
 else
-  echo "⚠️ Traefik не знайдено активним (ні як systemd-юніт, ні як контейнер 'traefik')." >&2
+  echo "⚠️ Traefik не знайдено активним (ні як systemd-юніт, ні як контейнер traefik*)." >&2
   echo "   Цей скрипт ним не керує — підніми/перевір його руками на VPS." >&2
 fi
 

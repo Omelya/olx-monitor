@@ -223,10 +223,18 @@ jobs:
           command -v make >/dev/null 2>&1 || {
             echo "::error::На сервері немає make (apt-get install -y make) — деплой викликає цілі prod-* із Makefile"; exit 1; }
 
-          # ⚠️ Теги `!reset` у docker-compose.prod.yml з'явилися в Compose 2.24.
-          # На старішій версії оверлей не читається ЗОВСІМ, і падіння виглядає
-          # як загадкова помилка парсера — тому перевіряємо тут і словами.
-          required=2.24.0
+          # ⚠️ 2.24.4, а не 2.24.0 — і це не педантизм. `!reset` справді
+          # з'явився у 2.24.0, але `!override` (яким docker-compose.prod.yml
+          # замінює `ports:` в api і web) — лише у 2.24.4. На 2.24.0–2.24.3
+          # Compose не падає й НЕ попереджає: він мовчки зливає списки портів,
+          # і поряд із 127.0.0.1:8010/3030 лишається 0.0.0.0:8000/3000 з
+          # базового файла — api і web у інтернеті повз Traefik і повз TLS.
+          # Перевірено на бінарниках 2.24.0…2.24.6.
+          #
+          # Джоба compose-config цього не ловить у принципі: вона рендерить
+          # конфіг Compose'ом раннера GitHub (він завжди свіжий), а тут —
+          # єдине місце в пайплайні, де перевіряється версія НА СЕРВЕРІ.
+          required=2.24.4
           # `|| version=` обов'язковий: без нього `set -e` вбиває скрипт прямо
           # на цьому присвоєнні (плагіна немає → docker виходить із 1 → pipefail),
           # і крок падає з ПОРОЖНІМ логом — рівно та ситуація, від якої рятує
@@ -237,7 +245,7 @@ jobs:
             exit 1
           fi
           if [ "$(printf '%s\n%s\n' "$required" "$version" | sort -V | head -n1)" != "$required" ]; then
-            echo "::error::Docker Compose $version < $required — теги !reset не читаються, прод-оверлей не завантажиться. Онови docker-compose-plugin."
+            echo "::error::Docker Compose $version < $required — тег !override не підтримується, і прод-оверлей МОВЧКИ опублікує api/web ще й на 0.0.0.0:8000/3000, тобто в інтернет повз Traefik і повз TLS. Онови docker-compose-plugin (docs/deploy.md, розділ 2.1)."
             exit 1
           fi
 
@@ -450,6 +458,67 @@ jobs:
 
           echo "▸ стан стека:"
           $COMPOSE ps
+          REMOTE_SCRIPT
+
+      - name: Роут у Traefik і security-заголовки (некритично)
+        run: |
+          set -euo pipefail
+          # Навіщо окремий крок. deploy/traefik/ad-monitor.yml у бандл НЕ
+          # входить — його кладе людина руками в /root/traefik/dynamic/. Якщо
+          # вона цього не зробила, або на сервері лежить стара «гола» версія
+          # роуту без middleware'ів, сайт працюватиме — але БЕЗ HSTS, nosniff,
+          # X-Frame-Options, Referrer-Policy і стиснення. Мовчазну деградацію
+          # безпеки має ловити машина, бо очима її не видно взагалі.
+          #
+          # ⚠️ Чому НЕ публічним curl-ом на домені: домен за проксі Cloudflare,
+          # а CF уміє і додавати ці заголовки сам, і переписувати чужі (див.
+          # docs/deploy.md, розділ 2.9). Публічна відповідь може містити HSTS,
+          # якого на origin немає, — тобто зелений сигнал ні про що. Тому
+          # стукаємо в origin З САМОГО VPS, повз CF: --resolve на 127.0.0.1,
+          # де Traefik і слухає (він у network_mode: host).
+          #
+          # Крок навмисно НЕ валить деплой: стек уже викочений і здоровий, а
+          # /root/traefik — чужа територія, куди цей пайплайн не має прав. Тут
+          # доречне попередження, а не червоний деплой, який навчить тиснути
+          # Re-run.
+          # shellcheck disable=SC2029
+          ssh "$REMOTE" "DEPLOY_DIR='$DEPLOY_DIR' bash -s" <<'REMOTE_SCRIPT' || true
+          set -u
+          cd "$DEPLOY_DIR" || exit 0
+
+          # DOMAIN лежить у .env бандла — тим самим рядком, що його читає
+          # наступний крок із секрету.
+          domain=$(sed -n 's/^[[:space:]]*DOMAIN[[:space:]]*=//p' .env | head -n1 | tr -d "\"' ")
+          if [ -z "$domain" ] || [ "$domain" = localhost ]; then
+            echo "DOMAIN=${domain:-<порожній>} — перевірку роуту пропущено"
+            exit 0
+          fi
+
+          # -k навмисно: сертифікат тут не перевіряємо (це окрема перевірка,
+          # docs/deploy.md розділ 4.2) — цікавлять рівно код і заголовки.
+          resp=$(curl -sSI -k --max-time 15 --resolve "$domain:443:127.0.0.1" \
+            "https://$domain/" 2>/dev/null) || resp=
+
+          if [ -z "$resp" ]; then
+            echo "::warning::З самого VPS не вдалося постукати в Traefik на 127.0.0.1:443 — перевір, що він живий (docker ps) і слухає 443"
+            exit 0
+          fi
+
+          code=$(printf '%s\n' "$resp" | head -n1 | awk '{print $2}')
+          if [ "$code" = 404 ]; then
+            echo "::warning::Traefik відповів 404 на Host: $domain — роутер ad-monitor не зареєстрований. Скопіюй deploy/traefik/ad-monitor.yml у /root/traefik/dynamic/ad-monitor.yml (docs/deploy.md, розділ 2.8)"
+            exit 0
+          fi
+
+          missing=""
+          for h in strict-transport-security x-content-type-options x-frame-options referrer-policy; do
+            printf '%s\n' "$resp" | tr -d '\r' | grep -qi "^$h:" || missing="$missing $h"
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::origin віддав $code, але без заголовків:$missing — на сервері роут без middleware'ів (або стара його версія). Перезалий deploy/traefik/ad-monitor.yml у /root/traefik/dynamic/ (docs/deploy.md, розділ 2.8)"
+          else
+            echo "роут Traefik на місці: origin → $code, усі чотири security-заголовки присутні (перевірено повз Cloudflare)"
+          fi
           REMOTE_SCRIPT
 
       - name: Зовнішня перевірка https
