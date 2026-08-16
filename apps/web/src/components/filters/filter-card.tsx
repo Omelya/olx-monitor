@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import type { FilterRead } from "@/lib/api/types";
 import { setFilterActiveAction } from "@/lib/filters/actions";
+import type { CategoryFilterLabels } from "@/lib/filters/category-params";
 import { summarizeParams } from "@/lib/filters/params";
 import { formatCheckInterval } from "@/lib/format";
 import { LOGIN_ROUTE, filterRoute } from "@/lib/routes";
@@ -25,11 +26,18 @@ import { cn } from "@/lib/utils";
  * вигляд усієї картки: вимкнений фільтр приглушений. Якби стан сидів усередині
  * тумблера, картка «наздоганяла» б його лише після відповіді сервера.
  */
-export function FilterCard({ filter }: { filter: FilterRead }) {
+export function FilterCard({
+  filter,
+  categoryFilterLabels,
+}: {
+  filter: FilterRead;
+  /** Назви категорійних фільтрів; без них ярлики підписуються сирими іменами OLX. */
+  categoryFilterLabels?: CategoryFilterLabels;
+}) {
   const router = useRouter();
   const [isActive, setOptimisticActive] = useOptimistic(filter.is_active);
   const [pending, startTransition] = useTransition();
-  const summary = summarizeParams(filter.params);
+  const summary = summarizeParams(filter.params, categoryFilterLabels);
 
   const toggle = (next: boolean) => {
     startTransition(async () => {

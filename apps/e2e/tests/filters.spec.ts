@@ -33,8 +33,10 @@ test.describe("Фільтри", () => {
     await pickCombobox(page, "Область", "Київська область");
     await pickCombobox(page, "Місто", "Київ");
 
-    await page.getByLabel("Від").fill("5000");
-    await page.getByLabel("До").fill("20000");
+    // `exact` тут обов'язковий: у категорії з додатковими фільтрами поруч
+    // з'являються поля на кшталт «Загальна площа від, м²».
+    await page.getByLabel("Від", { exact: true }).fill("5000");
+    await page.getByLabel("До", { exact: true }).fill("20000");
     await pickSelect(page, "Валюта", "UAH");
     await pickSelect(page, "Як часто перевіряти", "кожні 10 хвилин");
 
