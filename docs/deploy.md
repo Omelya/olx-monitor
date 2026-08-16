@@ -624,9 +624,29 @@ TELEGRAM_BOT_USERNAME=<username без @>
 NOTIFICATION_DELIVERY_INTERVAL_SECONDS=15
 TELEGRAM_MAX_MESSAGES_PER_CHAT_PER_RUN=10
 
+SMTP_HOST=smtp.resend.com
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_USERNAME=resend
+SMTP_PASSWORD=<API-ключ Resend>
+EMAIL_FROM=OLX Monitor <onboarding@resend.dev>
+PUBLIC_WEB_URL=https://ad-monitor.spread-monitor.xyz
+EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN=3
+
+VAPID_PUBLIC_KEY=<make vapid-keys>
+VAPID_PRIVATE_KEY=<make vapid-keys>
+VAPID_SUBJECT=mailto:you@example.com
+WEBPUSH_TTL_SECONDS=14400
+WEBPUSH_MAX_MESSAGES_PER_SUBSCRIPTION_PER_RUN=10
+
 JWT_SECRET_KEY=<openssl rand -hex 32>
 ACCESS_TOKEN_TTL_SECONDS=900
 REFRESH_TOKEN_TTL_SECONDS=2592000
+
+LOGIN_RATE_LIMIT_PER_IP=20
+LOGIN_RATE_LIMIT_PER_ACCOUNT=8
+REGISTER_RATE_LIMIT_PER_IP=5
+REGISTER_RATE_LIMIT_PER_ACCOUNT=3
 
 MAX_ACTIVE_FILTERS_PER_USER=20
 MIN_CHECK_INTERVAL_SECONDS=180
@@ -660,6 +680,20 @@ API_INTERNAL_URL=http://api:8000
   його вже не читають напряму (домен зашитий у роут Traefik на сервері), але
   значення йде в `CORS_ORIGINS`, `NEXT_PUBLIC_API_URL` і в зовнішню перевірку
   https на деплої, і розбіжність формату там ламає CORS мовчки.
+- `PUBLIC_WEB_URL` — **`https://` + той самий домен**, а не `localhost`. Це
+  адреса, з якої збираються посилання в листах (підтвердження адреси, відписка);
+  лист відкривають на телефоні, де сесії немає, тож localhost там веде в нікуди.
+- `SMTP_*` — реальні дані Resend (`smtp.resend.com`, `587`, `starttls`, логін
+  `resend`, пароль — API-ключ). Порожній `SMTP_HOST` — теж штатний стан: канал
+  «пошта» просто недоступний, решта стека працює. На проді `docker-compose.override.yml`
+  не підхоплюється, тож Mailpit сюди не підставиться — або Resend, або нічого.
+- `VAPID_*` — згенеровані `make vapid-keys` **один раз** і незмінні далі: пара
+  прив'язується до всіх наявних підписок, і заміна ламає їх усі (розділ про
+  web-push у [README](../README.md)). `VAPID_PRIVATE_KEY` — справжній секрет.
+  Порожні — штатний стан, канал `webpush` тоді недоступний.
+
+> `MAILPIT_HTTP_PORT` у `PROD_ENV` не потрібен: Mailpit живе тільки в
+> `docker-compose.override.yml`, а прод-контур цей файл не читає взагалі.
 
 > ⚠️ **Знак `$` у значенні з'їдається — це не про деплой, а про сам Compose.**
 > Значення з `PROD_ENV` доїжджають на сервер байт у байт, але далі їх читає
