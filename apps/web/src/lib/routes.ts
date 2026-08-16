@@ -6,12 +6,31 @@ export const FILTERS_ROUTE = "/filters";
 export const NEW_FILTER_ROUTE = "/filters/new";
 export const CHANNELS_ROUTE = "/channels";
 export const HISTORY_ROUTE = "/history";
+export const EMAIL_CONFIRM_ROUTE = "/email/confirm";
+export const EMAIL_UNSUBSCRIBE_ROUTE = "/email/unsubscribe";
+export const OFFLINE_ROUTE = "/offline";
 
 /** Куди йде авторизований користувач за замовчуванням. */
 export const DEFAULT_AUTHED_ROUTE = FILTERS_ROUTE;
 
 /** Маршрути тільки для неавторизованих: авторизованого звідси відкидає middleware. */
 export const GUEST_ROUTES = [LOGIN_ROUTE, REGISTER_ROUTE] as const;
+
+/**
+ * Маршрути, відкриті **всім** — і гостю, і авторизованому.
+ *
+ * Це не те саме, що `GUEST_ROUTES`: звідти авторизованого відкидає на
+ * `/filters`, а сюди він має потрапити так само, як гість. Тут живуть сторінки
+ * за посиланнями з листів: людина відкриває лист у поштовому клієнті на
+ * телефоні, де сесії немає, і єдиний доказ, хто вона, — код у посиланні.
+ *
+ * `/offline` тут із іншої причини, і вона не про людину: цю сторінку кладе
+ * собі в кеш service worker під час установлення (`public/sw.js`), а
+ * встановлюється він і до входу теж. Редірект на `/login` перетворив би
+ * кешовану відповідь на `redirected`, а таку не можна віддати з
+ * `respondWith()` на навігацію — офлайн-сторінка просто не показалася б.
+ */
+export const PUBLIC_ROUTES = [EMAIL_CONFIRM_ROUTE, EMAIL_UNSUBSCRIBE_ROUTE, OFFLINE_ROUTE] as const;
 
 export function filterRoute(id: number): string {
   return `${FILTERS_ROUTE}/${id}`;

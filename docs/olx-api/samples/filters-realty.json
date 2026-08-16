@@ -1,0 +1,1679 @@
+{
+ "_опис": "metadata.filters для нерухомості (return_filters=true)",
+ "_примітка": "Знято 16.08.2026 через OlxClient. Списки values довші за 6 елементів обрізані. Оренда й продаж мають РІЗНІ набори: у продажу є filter_bool_is_exchange/eoselia, в оренди — filter_enum_pets і filter_enum_blackout_autonomy.",
+ "categories": {
+  "1": {
+   "name": "Нерухомість",
+   "level": 1,
+   "parent_id": null,
+   "visible_total_count": 330427,
+   "filter_names": [
+    "filter_enum_price",
+    "filter_float_price"
+   ],
+   "_коментар": "повні описи див. у 1602 (продаж) і 1760 (оренда); тут лише перелік імен"
+  },
+  "206": {
+   "name": "Будинки",
+   "level": 2,
+   "parent_id": 1,
+   "visible_total_count": 74161,
+   "filter_names": [
+    "filter_bool_cooperate",
+    "filter_float_total_floors",
+    "filter_float_total_area",
+    "filter_float_number_of_rooms",
+    "filter_float_land_area",
+    "filter_enum_property_type_houses",
+    "filter_enum_inclusiveness",
+    "filter_enum_price",
+    "filter_float_price"
+   ],
+   "_коментар": "повні описи див. у 1602 (продаж) і 1760 (оренда); тут лише перелік імен"
+  },
+  "1602": {
+   "name": "Продаж будинків",
+   "level": 3,
+   "parent_id": 206,
+   "visible_total_count": 69863,
+   "filters": [
+    {
+     "name": "filter_enum_price",
+     "category": 1602,
+     "type": "price",
+     "label": "Цена",
+     "values": [
+      {
+       "label": "Цена",
+       "value": "price"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [],
+      "order": 0,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_price",
+     "category": 1602,
+     "type": "price",
+     "label": "Цена",
+     "values": [
+      {
+       "label": "Цена",
+       "value": "price"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [],
+      "order": 0,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_from_developer",
+     "category": 1602,
+     "type": "checkbox",
+     "label": "Продаж від забудовника",
+     "values": [
+      {
+       "label": "Продаж від забудовника",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 0,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_commission",
+     "category": 1602,
+     "type": "checkbox",
+     "label": "Без комиссии",
+     "values": [
+      {
+       "label": "Без комиссии",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 1,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_is_exchange",
+     "category": 1602,
+     "type": "checkbox",
+     "label": "Возможность обмена",
+     "values": [
+      {
+       "label": "Возможность обмена",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 2,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_cooperate",
+     "category": 1602,
+     "type": "checkbox",
+     "label": "Готов сотрудничать с риэлторами",
+     "values": [
+      {
+       "label": "Готов сотрудничать с риэлторами",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 3,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Работаю с риелторами",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_eoselia",
+     "category": 1602,
+     "type": "checkbox",
+     "label": "Подходит под требования єОселя",
+     "values": [
+      {
+       "label": "Подходит под требования єОселя",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 3,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_city_distance",
+     "category": 1602,
+     "type": "select",
+     "label": "Расстояние до ближайшего города",
+     "values": [
+      {
+       "label": "В городе",
+       "value": "1"
+      },
+      {
+       "label": "до 5 км.",
+       "value": "2"
+      },
+      {
+       "label": "до 10 км.",
+       "value": "3"
+      },
+      {
+       "label": "до 15 км.",
+       "value": "4"
+      },
+      {
+       "_обрізано": "ще 6 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 4,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "До ближайшего города",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_total_floors",
+     "category": 1602,
+     "type": "input",
+     "label": "Этажность",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13,
+       14,
+       15,
+       16,
+       17,
+       18,
+       19,
+       20,
+       21,
+       22,
+       23,
+       24,
+       25,
+       26,
+       27,
+       28,
+       29,
+       30,
+       31,
+       32,
+       33,
+       34,
+       35,
+       36,
+       37,
+       38,
+       39,
+       40,
+       41,
+       42,
+       43,
+       44,
+       45,
+       46,
+       47,
+       48,
+       49,
+       50
+      ],
+      "order": 5,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_total_area",
+     "category": 1602,
+     "type": "input",
+     "label": "Общая площадь",
+     "unit": "м²",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       20,
+       30,
+       40,
+       50,
+       60,
+       70,
+       80,
+       90,
+       100,
+       200,
+       300,
+       400,
+       500,
+       600,
+       700,
+       800,
+       900,
+       1000
+      ],
+      "order": 6,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_number_of_rooms",
+     "category": 1602,
+     "type": "input",
+     "label": "Количество комнат",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10
+      ],
+      "order": 7,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_land_area",
+     "category": 1602,
+     "type": "input",
+     "label": "Площадь участка",
+     "unit": "соток",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1,
+       50,
+       100,
+       200,
+       300,
+       400,
+       500,
+       600,
+       700,
+       800,
+       900,
+       1000
+      ],
+      "order": 8,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_property_type_houses",
+     "category": 1602,
+     "type": "select",
+     "label": "Тип дома",
+     "values": [
+      {
+       "label": "Дом",
+       "value": "house"
+      },
+      {
+       "label": "Клубный дом",
+       "value": "club_house"
+      },
+      {
+       "label": "Коттедж",
+       "value": "cottage"
+      },
+      {
+       "label": "Часть дома",
+       "value": "house_part"
+      },
+      {
+       "_обрізано": "ще 4 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 9,
+      "orderForSearch": 0,
+      "fakeCategory": true
+     },
+     "searchLabel": "Тип дома",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_heating",
+     "category": 1602,
+     "type": "select",
+     "label": "Отопление",
+     "values": [
+      {
+       "label": "Централизованное",
+       "value": "centralized"
+      },
+      {
+       "label": "Собственная котельная",
+       "value": "own_boiler-house"
+      },
+      {
+       "label": "Индивидуальное газовое",
+       "value": "individual_gas"
+      },
+      {
+       "label": "Индивидуальное электро",
+       "value": "individual_electro"
+      },
+      {
+       "_обрізано": "ще 4 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 16,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_repair",
+     "category": 1602,
+     "type": "select",
+     "label": "Ремонт",
+     "values": [
+      {
+       "label": "Авторский проект",
+       "value": "1"
+      },
+      {
+       "label": "Евроремонт",
+       "value": "2"
+      },
+      {
+       "label": "Косметический ремонт",
+       "value": "3"
+      },
+      {
+       "label": "Жилое состояние",
+       "value": "4"
+      },
+      {
+       "_обрізано": "ще 3 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 17,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_furnish",
+     "category": 1602,
+     "type": "select",
+     "label": "Меблирование",
+     "values": [
+      {
+       "label": "Да",
+       "value": "yes"
+      },
+      {
+       "label": "Нет",
+       "value": "no"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 18,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Меблирование",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_appliances",
+     "category": 1602,
+     "type": "checkboxes",
+     "label": "Бытовая техника",
+     "values": [
+      {
+       "label": "Плита",
+       "value": "stove"
+      },
+      {
+       "label": "Варочная панель",
+       "value": "hob"
+      },
+      {
+       "label": "Духовой шкаф",
+       "value": "oven"
+      },
+      {
+       "label": "Микроволновая печь",
+       "value": "microwave"
+      },
+      {
+       "_обрізано": "ще 5 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 19,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_comfort_4",
+     "category": 1602,
+     "type": "checkboxes",
+     "label": "Комфорт",
+     "values": [
+      {
+       "label": "Кондиционер",
+       "value": "air_conditioning"
+      },
+      {
+       "label": "Подогрев пола",
+       "value": "heated_floors"
+      },
+      {
+       "label": "Ванна",
+       "value": "bath"
+      },
+      {
+       "label": "Душевая кабина",
+       "value": "shower_cabin"
+      },
+      {
+       "_обрізано": "ще 23 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 21,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_communications",
+     "category": 1602,
+     "type": "checkboxes",
+     "label": "Коммуникации",
+     "values": [
+      {
+       "label": "Газ",
+       "value": "gas"
+      },
+      {
+       "label": "Центральный водопровод",
+       "value": "water_central"
+      },
+      {
+       "label": "Скважина",
+       "value": "well"
+      },
+      {
+       "label": "Электричество",
+       "value": "electricity"
+      },
+      {
+       "_обрізано": "ще 5 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 22,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_infrastructure_500_m",
+     "category": 1602,
+     "type": "checkboxes",
+     "label": "Инфраструктура (до 500 метров)",
+     "values": [
+      {
+       "label": "Детский сад",
+       "value": "kindergarten"
+      },
+      {
+       "label": "Школа",
+       "value": "school"
+      },
+      {
+       "label": "Бювет",
+       "value": "pump"
+      },
+      {
+       "label": "Остановка транспорта",
+       "value": "transport_stop"
+      },
+      {
+       "_обрізано": "ще 15 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 23,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Инфраструктура",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_ecosystem_1_km",
+     "category": 1602,
+     "type": "checkboxes",
+     "label": "Ландшафт (до 1 км.)",
+     "values": [
+      {
+       "label": "Река",
+       "value": "river"
+      },
+      {
+       "label": "Водохранилище",
+       "value": "reservoir"
+      },
+      {
+       "label": "Озеро",
+       "value": "lake"
+      },
+      {
+       "label": "Море",
+       "value": "sea"
+      },
+      {
+       "_обрізано": "ще 5 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 24,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_inclusiveness",
+     "category": 1602,
+     "type": "checkboxes",
+     "label": "Инклюзивность",
+     "values": [
+      {
+       "label": "Пандус длиной до 2,4 м.",
+       "value": "ramp_length_up_to_2_4m"
+      },
+      {
+       "label": "Пандус длиной более 2,4 м.",
+       "value": "ramp_length_over_2_4m"
+      },
+      {
+       "label": "У пандуса есть площадка для отдыха",
+       "value": "ramp_rest_platform"
+      },
+      {
+       "label": "Поручни на пандусе",
+       "value": "ramp_handrails"
+      },
+      {
+       "_обрізано": "ще 8 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 25,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    }
+   ]
+  },
+  "330": {
+   "name": "Довгострокова оренда будинків",
+   "level": 3,
+   "parent_id": 206,
+   "visible_total_count": 4294,
+   "filter_names": [
+    "filter_enum_price",
+    "filter_float_price",
+    "filter_bool_commission",
+    "filter_bool_cooperate",
+    "filter_enum_city_distance",
+    "filter_float_total_floors",
+    "filter_float_total_area",
+    "filter_float_number_of_rooms",
+    "filter_float_land_area",
+    "filter_enum_property_type_houses",
+    "filter_enum_pets",
+    "filter_enum_blackout_autonomy",
+    "filter_enum_heating",
+    "filter_enum_repair",
+    "filter_enum_furnish",
+    "filter_enum_appliances_2",
+    "filter_enum_comfort_4",
+    "filter_enum_communications",
+    "filter_enum_infrastructure_500_m",
+    "filter_enum_ecosystem_1_km",
+    "filter_enum_inclusiveness"
+   ],
+   "_коментар": "повні описи див. у 1602 (продаж) і 1760 (оренда); тут лише перелік імен"
+  },
+  "1757": {
+   "name": "Квартири",
+   "level": 2,
+   "parent_id": 1,
+   "visible_total_count": 159758,
+   "filter_names": [
+    "filter_enum_price",
+    "filter_float_price",
+    "filter_bool_commission",
+    "filter_bool_cooperate",
+    "filter_enum_property_type_appartments_sale",
+    "filter_float_floor",
+    "filter_float_total_floors",
+    "filter_float_total_area",
+    "filter_float_kitchen_area",
+    "filter_enum_number_of_rooms_string",
+    "filter_enum_layout",
+    "filter_enum_heating",
+    "filter_enum_repair",
+    "filter_enum_furnish",
+    "filter_enum_appliances",
+    "filter_enum_comfort",
+    "filter_enum_communications",
+    "filter_enum_infrastructure_500_m",
+    "filter_enum_ecosystem_1_km",
+    "filter_enum_inclusiveness"
+   ],
+   "_коментар": "повні описи див. у 1602 (продаж) і 1760 (оренда); тут лише перелік імен"
+  },
+  "1758": {
+   "name": "Продаж квартир",
+   "level": 3,
+   "parent_id": 1757,
+   "visible_total_count": 133723,
+   "filter_names": [
+    "filter_enum_price",
+    "filter_float_price",
+    "filter_enum_apartments_object_type",
+    "filter_bool_commission",
+    "filter_bool_is_exchange",
+    "filter_bool_cooperate",
+    "filter_bool_eoselia",
+    "filter_enum_property_type_appartments_sale",
+    "filter_float_floor",
+    "filter_float_total_floors",
+    "filter_float_total_area",
+    "filter_float_kitchen_area",
+    "filter_enum_apartments_dev_type",
+    "filter_enum_number_of_rooms_string",
+    "filter_enum_layout",
+    "filter_enum_heating",
+    "filter_enum_repair",
+    "filter_enum_furnish",
+    "filter_enum_appliances",
+    "filter_enum_comfort",
+    "filter_enum_communications",
+    "filter_enum_infrastructure_500_m",
+    "filter_enum_ecosystem_1_km",
+    "filter_enum_inclusiveness"
+   ],
+   "_коментар": "повні описи див. у 1602 (продаж) і 1760 (оренда); тут лише перелік імен"
+  },
+  "1760": {
+   "name": "Довгострокова оренда квартир",
+   "level": 3,
+   "parent_id": 1757,
+   "visible_total_count": 26034,
+   "filters": [
+    {
+     "name": "filter_enum_price",
+     "category": 1760,
+     "type": "price",
+     "label": "Цена",
+     "values": [
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      },
+      {
+       "label": "Цена",
+       "value": "price"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [],
+      "order": 0,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_price",
+     "category": 1760,
+     "type": "price",
+     "label": "Цена",
+     "values": [
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      },
+      {
+       "label": "Цена",
+       "value": "price"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [],
+      "order": 0,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_commission",
+     "category": 1760,
+     "type": "checkbox",
+     "label": "Без комісії",
+     "values": [
+      {
+       "label": "Без комісії",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 1,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_cooperate",
+     "category": 1760,
+     "type": "checkbox",
+     "label": "Готовий співпрацювати з ріелторами",
+     "values": [
+      {
+       "label": "Готовий співпрацювати з ріелторами",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 3,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Працюю з ріелторами",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_property_type_appartments_sale",
+     "category": 1760,
+     "type": "select",
+     "label": "Тип будинку",
+     "values": [
+      {
+       "label": "Житловий фонд від 2021 р.",
+       "value": "12"
+      },
+      {
+       "label": "Житловий фонд 2011-2020-і",
+       "value": "11"
+      },
+      {
+       "label": "Житловий фонд 2001-2010-і",
+       "value": "10"
+      },
+      {
+       "label": "Житловий фонд 91-2000-і",
+       "value": "9"
+      },
+      {
+       "_обрізано": "ще 11 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 5,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Тип будинку",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_floor",
+     "category": 1760,
+     "type": "input",
+     "label": "Поверх",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13,
+       14,
+       15,
+       16,
+       17,
+       18,
+       19,
+       20,
+       21,
+       22,
+       23,
+       24,
+       25,
+       26,
+       27,
+       28,
+       29,
+       30,
+       31,
+       32,
+       33,
+       34,
+       35,
+       36,
+       37,
+       38,
+       39,
+       40,
+       41,
+       42,
+       43,
+       44,
+       45,
+       46,
+       47,
+       48,
+       49,
+       50
+      ],
+      "order": 6,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_total_floors",
+     "category": 1760,
+     "type": "input",
+     "label": "Поверховість",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13,
+       14,
+       15,
+       16,
+       17,
+       18,
+       19,
+       20,
+       21,
+       22,
+       23,
+       24,
+       25,
+       26,
+       27,
+       28,
+       29,
+       30,
+       31,
+       32,
+       33,
+       34,
+       35,
+       36,
+       37,
+       38,
+       39,
+       40,
+       41,
+       42,
+       43,
+       44,
+       45,
+       46,
+       47,
+       48,
+       49,
+       50
+      ],
+      "order": 7,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_total_area",
+     "category": 1760,
+     "type": "input",
+     "label": "Загальна площа",
+     "unit": "м²",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       20,
+       30,
+       40,
+       50,
+       60,
+       70,
+       80,
+       90,
+       100,
+       200,
+       300,
+       400,
+       500,
+       600,
+       700,
+       800,
+       900,
+       1000
+      ],
+      "order": 8,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_kitchen_area",
+     "category": 1760,
+     "type": "input",
+     "label": "Площа кухні",
+     "unit": "м²",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       5,
+       10,
+       15,
+       20,
+       25,
+       30,
+       35,
+       40,
+       45,
+       50
+      ],
+      "order": 9,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_pets",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Домашние питомцы",
+     "values": [
+      {
+       "label": "Нет 🥺",
+       "value": "no"
+      },
+      {
+       "label": "Да, котик 😸",
+       "value": "yes_cat"
+      },
+      {
+       "label": "Да, маленькая собачка(до 10 кг) 🐕",
+       "value": "yes_small_dog"
+      },
+      {
+       "label": "Да, середня собака(до 25 кг) 🐩",
+       "value": "yes_medium_dog"
+      },
+      {
+       "_обрізано": "ще 2 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 10,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_number_of_rooms_string",
+     "category": 1760,
+     "type": "select",
+     "label": "Кількість кімнат",
+     "values": [
+      {
+       "label": "1 кімната",
+       "value": "odnokomnatnye"
+      },
+      {
+       "label": "2 кімнати",
+       "value": "dvuhkomnatnye"
+      },
+      {
+       "label": "3 кімнати",
+       "value": "trehkomnatnye"
+      },
+      {
+       "label": "4 кімнати",
+       "value": "chetyrehkomnatnye"
+      },
+      {
+       "_обрізано": "ще 1 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 11,
+      "orderForSearch": 0,
+      "fakeCategory": true
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_blackout_autonomy",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Автономность при блекауте",
+     "values": [
+      {
+       "label": "Работает интернет",
+       "value": "internet"
+      },
+      {
+       "label": "Работает лифт",
+       "value": "elevator"
+      },
+      {
+       "label": "Работает водоснабжение",
+       "value": "water_supply"
+      },
+      {
+       "label": "Работает отопление",
+       "value": "heating"
+      },
+      {
+       "_обрізано": "ще 1 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 11,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_layout",
+     "category": 1760,
+     "type": "select",
+     "label": "Планування",
+     "values": [
+      {
+       "label": "Суміжна, прохідна",
+       "value": "adjacent_through"
+      },
+      {
+       "label": "Роздільна",
+       "value": "separate"
+      },
+      {
+       "label": "Студія",
+       "value": "studio"
+      },
+      {
+       "label": "Пентхаус",
+       "value": "penthouse"
+      },
+      {
+       "_обрізано": "ще 5 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 12,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_heating",
+     "category": 1760,
+     "type": "select",
+     "label": "Опалення",
+     "values": [
+      {
+       "label": "Централізоване",
+       "value": "centralized"
+      },
+      {
+       "label": "Власна котельня",
+       "value": "own_boiler-house"
+      },
+      {
+       "label": "Індивідуальне газове",
+       "value": "individual_gas"
+      },
+      {
+       "label": "Індивідуальне електро",
+       "value": "individual_electro"
+      },
+      {
+       "_обрізано": "ще 4 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 14,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_repair",
+     "category": 1760,
+     "type": "select",
+     "label": "Ремонт",
+     "values": [
+      {
+       "label": "Авторський проект",
+       "value": "1"
+      },
+      {
+       "label": "Євроремонт",
+       "value": "2"
+      },
+      {
+       "label": "Косметичний ремонт",
+       "value": "3"
+      },
+      {
+       "label": "Житловий стан",
+       "value": "4"
+      },
+      {
+       "_обрізано": "ще 3 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 15,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_furnish",
+     "category": 1760,
+     "type": "select",
+     "label": "Меблювання",
+     "values": [
+      {
+       "label": "З меблями",
+       "value": "yes"
+      },
+      {
+       "label": "Без меблів",
+       "value": "no"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 16,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Меблювання",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_appliances_2",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Побутова техніка",
+     "values": [
+      {
+       "label": "Електрочайник",
+       "value": "electric_kettle"
+      },
+      {
+       "label": "Кавомашина",
+       "value": "coffeemachine"
+      },
+      {
+       "label": "Фен",
+       "value": "hair_dryer"
+      },
+      {
+       "label": "Плита",
+       "value": "stove"
+      },
+      {
+       "_обрізано": "ще 11 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 17,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_comfort",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Комфорт",
+     "values": [
+      {
+       "label": "Кондиціонер",
+       "value": "air_conditioning"
+      },
+      {
+       "label": "Підігрів підлоги",
+       "value": "heated_floors"
+      },
+      {
+       "label": "Ванна",
+       "value": "bath"
+      },
+      {
+       "label": "Душова кабіна",
+       "value": "shower"
+      },
+      {
+       "_обрізано": "ще 20 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 19,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_communications",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Комунікації",
+     "values": [
+      {
+       "label": "Газ",
+       "value": "gas"
+      },
+      {
+       "label": "Центральний водопровід",
+       "value": "water_central"
+      },
+      {
+       "label": "Скважина",
+       "value": "well"
+      },
+      {
+       "label": "Електрика",
+       "value": "electricity"
+      },
+      {
+       "_обрізано": "ще 5 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 20,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_infrastructure_500_m",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Інфраструктура (до 500 метрів)",
+     "values": [
+      {
+       "label": "Дитячий садок",
+       "value": "kindergarten"
+      },
+      {
+       "label": "Школа",
+       "value": "school"
+      },
+      {
+       "label": "Бювет",
+       "value": "pump"
+      },
+      {
+       "label": "Зупинка транспорту",
+       "value": "transport_stop"
+      },
+      {
+       "_обрізано": "ще 15 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 21,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Інфраструктура",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_ecosystem_1_km",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Ландшафт (до 1 км.)",
+     "values": [
+      {
+       "label": "Річка",
+       "value": "river"
+      },
+      {
+       "label": "Водосховище",
+       "value": "reservoir"
+      },
+      {
+       "label": "Озеро",
+       "value": "lake"
+      },
+      {
+       "label": "Море",
+       "value": "sea"
+      },
+      {
+       "_обрізано": "ще 5 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 22,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_inclusiveness",
+     "category": 1760,
+     "type": "checkboxes",
+     "label": "Инклюзивность",
+     "values": [
+      {
+       "label": "Пандус длиной до 2,4 м.",
+       "value": "ramp_length_up_to_2_4m"
+      },
+      {
+       "label": "Пандус длиной более 2,4 м.",
+       "value": "ramp_length_over_2_4m"
+      },
+      {
+       "label": "У пандуса есть площадка для отдыха",
+       "value": "ramp_rest_platform"
+      },
+      {
+       "label": "Поручни на пандусе",
+       "value": "ramp_handrails"
+      },
+      {
+       "_обрізано": "ще 8 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 25,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    }
+   ]
+  }
+ }
+}

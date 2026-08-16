@@ -38,6 +38,8 @@ export interface paths {
      * @description Створює обліковий запис за email і паролем. Email нормалізується (обрізаються пробіли, регістр приводиться до нижнього), пароль зберігається як argon2id-хеш.
      *
      *     Токенів **не видає** — після реєстрації треба зробити `POST /auth/login`.
+     *
+     *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["register"];
     delete?: never;
@@ -60,6 +62,8 @@ export interface paths {
      * @description Повертає короткоживучий `access_token` (для звичайних запитів) і довгоживучий `refresh_token` (лише для `POST /auth/refresh`).
      *
      *     На невірний email і на невірний пароль відповідь однакова — щоб не можна було перебором з'ясувати, які email зареєстровані.
+     *
+     *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["login"];
     delete?: never;
@@ -229,7 +233,9 @@ export interface paths {
     };
     /**
      * Список своїх каналів сповіщень
-     * @description Тільки канали власника токена. У MVP реально працює лише `telegram`; `email` і `webpush` існують у схемі, але не створюються.
+     * @description Тільки канали власника токена. Працюють усі три типи: `telegram`, `email` і `webpush`.
+     *
+     *     Каналів `webpush` у людини стільки, скільки браузерів вона підписала: підписка прив'язана до конкретного браузера, і `endpoint` у відповіді дозволяє впізнати серед них поточний.
      */
     get: operations["list_channels"];
     put?: never;
@@ -256,8 +262,150 @@ export interface paths {
      *     Код живе **15 хвилин** і гасне після першого використання. Попередній невикористаний код перестає діяти: живий код у користувача завжди один.
      *
      *     `deep_link` буває `null` — якщо сервер не знає @username бота (немає `TELEGRAM_BOT_USERNAME` і Telegram недосяжний). Тоді покажіть користувачу код і попросіть надіслати боту `/start <token>`.
+     *
+     *     **Обмеження частоти** — за користувачем і за адресою запиту; на вичерпаному ліміті `429` із `Retry-After`.
      */
     post: operations["create_telegram_link_token"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/email": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Додати адресу й надіслати лист підтвердження
+     * @description Створює запрошення підтвердити адресу й одразу надсилає на неї лист із посиланням. **Каналу до підтвердження не існує**: поки людина не перейшла за посиланням, на цю адресу не йде нічого, крім цього листа.
+     *
+     *     Посилання живе **24 годин** і гасне після першого використання. Попереднє непідтверджене запрошення перестає діяти: живий код у користувача завжди один.
+     *
+     *     202, а не 201: ресурс з'явиться, коли адресу підтвердять, а не зараз.
+     *
+     *     Повторний запит частіше ніж раз на хвилину дає **429** — інакше форма перетворилася б на спосіб слати листи на чужу адресу циклом.
+     */
+    post: operations["create_email_channel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/email/confirm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підтвердити адресу за кодом із листа
+     * @description **Без автентифікації**: лист відкривають у поштовому клієнті, де сесії немає, і єдиний доказ, хто ти, — сам код.
+     *
+     *     Успіх створює або вмикає канал `email`. Код гасне після використання, тож повторний запит дає **404** — так само, як вигаданий код.
+     */
+    post: operations["confirm_email_channel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/email/unsubscribe": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Відписатися за посиланням із листа
+     * @description **Без автентифікації** — з тієї ж причини, що й підтвердження.
+     *
+     *     Канал `email` зникає, адреса забувається. Відповідь **завжди 200**, навіть якщо коду не існує: людина, яка натиснула «відписатися» двічі, має обидва рази побачити «готово», а не помилку. Що саме сталося, видно з поля `email` (`null` — відписка вже була).
+     */
+    post: operations["unsubscribe_email_channel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/webpush/key": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Публічний ключ VAPID для підписки браузера
+     * @description Те, що йде в `pushManager.subscribe({applicationServerKey})`. Секретом ключ не є: браузер зберігає його разом із підпискою, а приватну половину має тільки сервер.
+     *
+     *     **503 `webpush_not_configured`** — ключів немає в оточенні (`make vapid-keys`). Це штатний стан, як бот без токена: канал просто недоступний, решта сервісу працює.
+     */
+    get: operations["read_webpush_key"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/webpush": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підписати цей браузер на push
+     * @description Приймає дослівно `pushManager.subscribe()` — `endpoint` і `keys`.
+     *
+     *     **Ідемпотентно за `endpoint`.** Той самий браузер не заводить другий канал, а різні пристрої заводять різні: людина з телефоном і ноутбуком чекає сповіщення на обидва. Повторний запит ще й вмикає канал назад, якщо його було вимкнено.
+     *
+     *     Підтвердження тут немає навмисно — на відміну від пошти: `endpoint` видав push-сервіс саме цьому браузеру, і доводити доступ ні до чого.
+     */
+    post: operations["subscribe_webpush"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/channels/webpush/unsubscribe": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Відписати цей браузер від push
+     * @description Канал зникає, підписка забувається. Відповідь **завжди 200**, навіть якщо каналу не було: людина, яка натиснула «відписатися» двічі, має обидва рази побачити «готово». Що саме сталося, видно з `removed`.
+     *
+     *     Саме видалення, а не вимкнення: «вимкнено» — це стан, у який канал потрапляє сам, коли підписка протухла, і читається він як «полагодь мене», а не як «я цього не хочу».
+     *
+     *     Чужу підписку від'єднати не можна: `endpoint` шукається серед каналів власника токена, тож для чужої відповідь буде `removed: false`.
+     */
+    post: operations["unsubscribe_webpush"];
     delete?: never;
     options?: never;
     head?: never;
@@ -275,9 +423,9 @@ export interface paths {
     put?: never;
     /**
      * Надіслати тестове повідомлення
-     * @description Найшвидший спосіб перевірити, що зв'язка «бот → чат» жива.
+     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для всіх трьох каналів: у Telegram піде повідомлення, на пошту — лист, у браузер — push.
      *
-     *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота.
+     *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота, відмову поштового сервера або протухлу підписку.
      *
      *     Канал іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
      */
@@ -322,6 +470,8 @@ export interface paths {
      * @description Що ми надсилали цьому користувачеві — найновіші згори, зі сторінками.
      *
      *     У кожному рядку два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне чи знято, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
+     *
+     *     Подій два типи, і `type` їх розрізняє: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна, і тоді в рядку є `price_drop` з обома цінами. ⚠️ `price_drop` (тип події) — це те, **про що ми сповістили**, а `price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не надсилалося.
      *
      *     Ціна «на момент сповіщення» береться з найсвіжішого зліпка (`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.
      *
@@ -522,7 +672,7 @@ export interface components {
     ChannelTestResult: {
       /**
        * Delivered
-       * @description Чи прийняв Telegram повідомлення
+       * @description Чи прийняв канал повідомлення
        * @example true
        */
       delivered: boolean;
@@ -624,14 +774,19 @@ export interface components {
      * @description Чому доставка не вдалася — машиночитно, щоб UI не парсив текст помилки.
      *
      *     Розрізняти ці два випадки важливо: `no_channel` — це не збій сервісу, а
-     *     «ви ще не підключили Telegram», і показувати його червоним означає лякати
-     *     користувача власною ж недоробленою настройкою.
+     *     «ви ще не підключили жодного каналу», і показувати його червоним означає
+     *     лякати користувача власною ж недоробленою настройкою.
      * @enum {string}
      */
     DeliveryFailure: "no_channel" | "send_failed";
     /**
      * DeliveryStatus
-     * @description Стан доставки одного сповіщення.
+     * @description Стан доставки.
+     *
+     *     Значення одне й те саме для рядка доставки (`notification_deliveries`) і
+     *     для підсумку події (`notifications.delivery_status`) — саме тому тип у БД
+     *     один. Правило згортання кількох доставок в один підсумок — у
+     *     `app/services/delivery.py`.
      * @enum {string}
      */
     DeliveryStatus: "pending" | "sent" | "failed";
@@ -686,6 +841,96 @@ export interface components {
        * @example Голосіївський
        */
       name: string;
+    };
+    /**
+     * EmailChannelCreate
+     * @description Тіло `POST /channels/email` — адреса, на яку слати сповіщення.
+     * @example {
+     *       "email": "vlad@example.com"
+     *     }
+     */
+    EmailChannelCreate: {
+      /**
+       * Email
+       * Format: email
+       * @description Адреса для сповіщень. Підтвердження обов'язкове: до переходу за посиланням з листа на цю адресу нічого не надсилається.
+       * @example vlad@example.com
+       */
+      email: string;
+    };
+    /**
+     * EmailConfirmResult
+     * @description Відповідь `POST /channels/email/confirm`.
+     * @example {
+     *       "email": "vlad@example.com"
+     *     }
+     */
+    EmailConfirmResult: {
+      /**
+       * Email
+       * @description Підтверджена адреса
+       * @example vlad@example.com
+       */
+      email: string;
+    };
+    /**
+     * EmailConfirmationRead
+     * @description Відповідь `POST /channels/email` — лист поїхав.
+     * @example {
+     *       "email": "vlad@example.com",
+     *       "expires_at": "2026-08-15T18:30:00Z"
+     *     }
+     */
+    EmailConfirmationRead: {
+      /**
+       * Email
+       * @description Адреса, на яку надіслано лист
+       * @example vlad@example.com
+       */
+      email: string;
+      /**
+       * Expires At
+       * Format: date-time
+       * @description Коли посилання в листі перестане діяти (UTC)
+       */
+      expires_at: string;
+    };
+    /**
+     * EmailTokenRequest
+     * @description Тіло публічних `POST /channels/email/confirm` і `.../unsubscribe`.
+     *
+     *     Код — єдиний доказ, хто ти: ці два маршрути доступні без автентифікації,
+     *     бо лист відкривають у поштовому клієнті, де сесії немає.
+     * @example {
+     *       "token": "8Xk2mQ9vRt4LpZ7nBc1WfY3s"
+     *     }
+     */
+    EmailTokenRequest: {
+      /**
+       * Token
+       * @description Код із посилання в листі
+       * @example 8Xk2mQ9vRt4LpZ7nBc1WfY3s
+       */
+      token: string;
+    };
+    /**
+     * EmailUnsubscribeResult
+     * @description Відповідь `POST /channels/email/unsubscribe`.
+     *
+     *     `email` буває `null`: коду немає або ним уже скористалися. Це **не**
+     *     помилка — людина, яка натиснула «відписатися» двічі, має обидва рази
+     *     побачити «готово», а не «щось пішло не так».
+     * @example {
+     *       "email": "vlad@example.com"
+     *     }
+     */
+    EmailUnsubscribeResult: {
+      /**
+       * Email
+       * @description Адреса, яку відключили. `null` — коду немає або відписка вже сталася.
+       * @example vlad@example.com
+       */
+      email?: string | null;
     };
     /**
      * ErrorBody
@@ -1109,8 +1354,20 @@ export interface components {
        */
       telegram_username?: string | null;
       /**
+       * Email
+       * @description Підтверджена адреса, на яку йдуть листи (лише для `type = email`)
+       * @example vlad@example.com
+       */
+      email?: string | null;
+      /**
+       * Webpush Endpoint
+       * @description Endpoint підписки браузера (лише для `type = webpush`). Клієнту він потрібен, щоб упізнати серед своїх каналів **цей** браузер: порівняти з `pushManager.getSubscription()`.
+       * @example https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…
+       */
+      webpush_endpoint?: string | null;
+      /**
        * Linked At
-       * @description Коли прив'язали Telegram (UTC)
+       * @description Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти
        */
       linked_at?: string | null;
       /**
@@ -1119,6 +1376,53 @@ export interface components {
        * @description Коли канал створено (UTC)
        */
       created_at: string;
+    };
+    /**
+     * NotificationDeliveryRead
+     * @description Що сталося з подією в одному конкретному каналі.
+     *
+     *     `channel_id` — `null`, якщо канал уже від'єднали (або доставляти не було
+     *     куди взагалі). Саме тому поруч є `channel_type`: «поїхало в Telegram» —
+     *     історичний факт, і він має пережити від'єднання каналу.
+     * @example {
+     *       "channel_id": 3,
+     *       "channel_type": "telegram",
+     *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "status": "sent"
+     *     }
+     */
+    NotificationDeliveryRead: {
+      /**
+       * Channel Id
+       * @description Канал, у який доставляли. `null` — канал від'єднано або його не було.
+       * @example 3
+       */
+      channel_id?: number | null;
+      /**
+       * @description Чим доставляли. `null` — доставляти не було куди.
+       * @example telegram
+       */
+      channel_type?: components["schemas"]["ChannelType"] | null;
+      /**
+       * @description `pending` — у черзі, `sent` — доставлено, `failed` — не вдалося
+       * @example sent
+       */
+      status: components["schemas"]["DeliveryStatus"];
+      /**
+       * Sent At
+       * @description Коли доставили в цей канал (UTC)
+       */
+      sent_at?: string | null;
+      /**
+       * Error
+       * @description Текст помилки доставки в цей канал
+       */
+      error?: string | null;
+      /**
+       * @description Причина невдачі, машиночитно
+       * @example no_channel
+       */
+      failure?: components["schemas"]["DeliveryFailure"] | null;
     };
     /**
      * NotificationFilterRef
@@ -1247,11 +1551,72 @@ export interface components {
       has_more: boolean;
     };
     /**
+     * NotificationPriceDrop
+     * @description Про яке саме падіння ми сповістили — «було → стало».
+     *
+     *     Береться з самої події (`notifications.event_key`), а не з поточних цін:
+     *     після сповіщення ціна могла змінитися ще раз, а рядок історії має
+     *     показувати те, що ми справді надіслали. Різниця в грошах і відсотках
+     *     рахується там же, де й для повідомлення в канал, — щоб веб і Telegram не
+     *     округляли по-різному.
+     * @example {
+     *       "amount": "1700.00",
+     *       "currency": "UAH",
+     *       "now": "27800.00",
+     *       "percent": "5.8",
+     *       "was": "29500.00"
+     *     }
+     */
+    NotificationPriceDrop: {
+      /**
+       * Was
+       * @description Ціна, про яку сповіщали до цього
+       * @example 29500.00
+       */
+      was: string;
+      /**
+       * Now
+       * @description Ціна, про яку сповістили тепер
+       * @example 27800.00
+       */
+      now: string;
+      /**
+       * Currency
+       * @description Валюта обох цін
+       * @example UAH
+       */
+      currency?: string | null;
+      /**
+       * Amount
+       * @description На скільки подешевшало
+       * @example 1700.00
+       */
+      amount: string;
+      /**
+       * Percent
+       * @description На скільки подешевшало у відсотках
+       * @example 5.8
+       */
+      percent: string;
+    };
+    /**
      * NotificationRead
-     * @description Один рядок історії: що надіслали, чим це закінчилося і що змінилося.
+     * @description Один рядок історії: що сталося, чим це закінчилося і що змінилося.
+     *
+     *     ⚠️ Доставок у однієї події стільки, скільки в користувача активних каналів.
+     *     Тому `delivery_status` тут — **підсумок**, а подробиці по кожному каналу —
+     *     у `deliveries`.
      * @example {
      *       "created_at": "2026-08-13T18:30:00Z",
      *       "currency_at_notification": "UAH",
+     *       "deliveries": [
+     *         {
+     *           "channel_id": 3,
+     *           "channel_type": "telegram",
+     *           "sent_at": "2026-08-13T18:30:04Z",
+     *           "status": "sent"
+     *         }
+     *       ],
      *       "delivery_status": "sent",
      *       "description_changed": false,
      *       "filter": {
@@ -1270,7 +1635,8 @@ export interface components {
      *       },
      *       "price_at_notification": "25000.00",
      *       "price_changed": true,
-     *       "sent_at": "2026-08-13T18:30:04Z"
+     *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "type": "new_listing"
      *     }
      */
     NotificationRead: {
@@ -1287,26 +1653,36 @@ export interface components {
        */
       created_at: string;
       /**
-       * @description `pending` — у черзі, `sent` — доставлено, `failed` — не вдалося
+       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)
+       * @example new_listing
+       */
+      type: components["schemas"]["NotificationType"];
+      /**
+       * @description **Підсумок** по всіх каналах: `pending` — хоч одна доставка ще в черзі, `sent` — хоч одна доїхала, `failed` — не доїхала жодна.
        * @example sent
        */
       delivery_status: components["schemas"]["DeliveryStatus"];
       /**
        * Sent At
-       * @description Коли доставили (UTC). `null` — ще не доставлено.
+       * @description Коли доставили вперше (UTC). `null` — ще нікуди не доставлено.
        */
       sent_at?: string | null;
       /**
        * Error
-       * @description Текст останньої помилки доставки
-       * @example Немає активного каналу доставки: Telegram не підключений
+       * @description Текст останньої помилки доставки; по каналах — у `deliveries`
+       * @example Немає активного каналу доставки: жоден канал не підключений
        */
       error?: string | null;
       /**
-       * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть Telegram», а не як помилку.
+       * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть канал», а не як помилку.
        * @example no_channel
        */
       failure?: components["schemas"]["DeliveryFailure"] | null;
+      /**
+       * Deliveries
+       * @description Подробиці по кожному каналу — рядок на пару «подія × канал». Порожній список — подію ще не встигли розвести по каналах.
+       */
+      deliveries?: components["schemas"]["NotificationDeliveryRead"][];
       /** @description Фільтр, який знайшов оголошення */
       filter: components["schemas"]["NotificationFilterRef"];
       /** @description Оголошення в поточному стані */
@@ -1335,7 +1711,20 @@ export interface components {
        * @example false
        */
       description_changed: boolean;
+      /** @description Про яке падіння ціни ми сповістили. `null` для всіх подій, крім `price_drop`. ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
+      price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
     };
+    /**
+     * NotificationType
+     * @description Що саме сталося — тип події, про яку сповіщаємо.
+     *
+     *     Ключ ідемпотентності в кожного типу свій (`notifications.event_key`), і
+     *     саме тому типів може бути кілька на одне оголошення: `new_listing` — один
+     *     раз на фільтр, `price_drop` — на кожне падіння ціни, про яке варто написати
+     *     (правила — в `app/services/price_drop.py`).
+     * @enum {string}
+     */
+    NotificationType: "new_listing" | "price_drop";
     /**
      * OwnerType
      * @description `owner_type` — хто подав оголошення.
@@ -1541,6 +1930,97 @@ export interface components {
        */
       created_at: string;
     };
+    /**
+     * WebPushKeyRead
+     * @description Відповідь `GET /channels/webpush/key` — публічний ключ VAPID.
+     * @example {
+     *       "public_key": "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnRy1uEkOMe4KosMFVBn_hLoTBXfLcJfE"
+     *     }
+     */
+    WebPushKeyRead: {
+      /**
+       * Public Key
+       * @description Публічний ключ застосунку в base64url — те, що йде в `pushManager.subscribe({applicationServerKey})`. Секретом не є: браузер однаково зберігає його разом із підпискою.
+       */
+      public_key: string;
+    };
+    /**
+     * WebPushKeys
+     * @description Ключі підписки, як їх віддає `PushSubscription.toJSON().keys`.
+     * @example {
+     *       "auth": "tBHItJI5svbpez7KI4CCXg",
+     *       "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…"
+     *     }
+     */
+    WebPushKeys: {
+      /**
+       * P256Dh
+       * @description Публічний ключ браузера (незжатий пойнт P-256, base64url)
+       */
+      p256dh: string;
+      /**
+       * Auth
+       * @description Спільний секрет підписки (16 байтів, base64url)
+       */
+      auth: string;
+    };
+    /**
+     * WebPushSubscriptionCreate
+     * @description Тіло `POST /channels/webpush` — підписка, яку видав браузер.
+     *
+     *     Це дослівно `JSON.stringify(await registration.pushManager.subscribe(...))`,
+     *     тому імена полів такі, як у Push API, а не «наші».
+     * @example {
+     *       "endpoint": "https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…",
+     *       "keys": {
+     *         "auth": "tBHItJI5svbpez7KI4CCXg",
+     *         "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQt…"
+     *       }
+     *     }
+     */
+    WebPushSubscriptionCreate: {
+      /**
+       * Endpoint
+       * Format: uri
+       * @description Адреса push-сервісу цієї підписки. Вона ж ідентифікатор: повторний запит із тим самим `endpoint` оновлює канал, а не створює другий.
+       */
+      endpoint: string;
+      /** @description Ключі шифрування навантаження */
+      keys: components["schemas"]["WebPushKeys"];
+    };
+    /**
+     * WebPushUnsubscribe
+     * @description Тіло `POST /channels/webpush/unsubscribe`.
+     * @example {
+     *       "endpoint": "https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…"
+     *     }
+     */
+    WebPushUnsubscribe: {
+      /**
+       * Endpoint
+       * Format: uri
+       * @description Endpoint підписки, яку більше не використовувати
+       */
+      endpoint: string;
+    };
+    /**
+     * WebPushUnsubscribeResult
+     * @description Відповідь `POST /channels/webpush/unsubscribe`.
+     *
+     *     `removed = false` — підписки в нас і не було. Це **не** помилка: людина,
+     *     яка відписалася двічі, має обидва рази побачити «готово».
+     * @example {
+     *       "removed": true
+     *     }
+     */
+    WebPushUnsubscribeResult: {
+      /**
+       * Removed
+       * @description Чи існував канал із цим endpoint
+       * @example true
+       */
+      removed: boolean;
+    };
   };
   responses: never;
   parameters: never;
@@ -1641,6 +2121,23 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   login: {
@@ -1699,6 +2196,23 @@ export interface operations {
            *             "message": "price_from не може бути більшим за price_to"
            *           }
            *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
            *       }
            *     }
            */
@@ -2420,6 +2934,482 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  create_email_channel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailChannelCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailConfirmationRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішній сервіс не виконав запит */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "telegram_send_failed",
+           *         "message": "Не вдалося надіслати повідомлення в Telegram"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  confirm_email_channel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailTokenRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailConfirmResult"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  unsubscribe_email_channel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailTokenRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailUnsubscribeResult"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_webpush_key: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebPushKeyRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  subscribe_webpush: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebPushSubscriptionCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationChannelRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  unsubscribe_webpush: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebPushUnsubscribe"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebPushUnsubscribeResult"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   send_channel_test: {
@@ -2534,7 +3524,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -2636,6 +3626,8 @@ export interface operations {
       query?: {
         /** @description Показати лише сповіщення цього фільтра. Чужий або неіснуючий id — **404**. */
         filter_id?: number | null;
+        /** @description Тип події: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна. ⚠️ Не плутати з `changed=price`: той відбирає рядки, де ціна змінилася **після** сповіщення, а цей — ті, де сповіщення й було про падіння. */
+        type?: components["schemas"]["NotificationType"] | null;
         /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `unknown` — перевірити не вдалося. */
         listing_status?: components["schemas"]["ListingStatus"] | null;
         /** @description Лише ті оголошення, що змінилися після сповіщення: `price` — ціна або валюта, `description` — опис, `any` — будь-що з цього. */
@@ -2756,7 +3748,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -2836,7 +3828,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -2916,7 +3908,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -2970,7 +3962,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;

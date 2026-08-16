@@ -1,20 +1,29 @@
-"""Канали доставки: видача коду прив'язки, список, від'єднання.
+"""Канали доставки: видача коду прив'язки, список, перевірка, від'єднання.
 
 Правило те саме, що й у фільтрах (`app/services/filters.py`): **жоден метод не
 приймає просто `channel_id`** — лише пару `(user_id, channel_id)`, і власник
 входить у `WHERE`, а не перевіряється окремим `if` після вибірки. Чужий канал
 дає 404, а не 403: 403 підтвердив би, що об'єкт існує.
 
-Прив'язку завершує бот — це окремий модуль (`app/services/telegram_link.py`),
-бо там немає жодного `user_id`: єдиний доказ, хто ти, — одноразовий токен.
+Другу половину прив'язки завершують окремі модулі, бо в них немає жодного
+`user_id`: єдиний доказ, хто ти, — одноразовий код. Для Telegram це
+`app/services/telegram_link.py` (`/start <token>` боту), для пошти —
+`app/services/email_link.py` (посилання в листі).
+
+**Web-push другої половини не має взагалі.** Підписку створює сам браузер уже
+всередині сесії, і доводити доступ ні до чого не треба: `endpoint` видав
+push-сервіс тому браузеру, який його попросив. Тому канал `webpush`
+з'являється одним запитом — і одразу активним.
 """
 
 from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import status
 from sqlalchemy import delete, select
@@ -22,7 +31,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import APIError, ConflictError, NotFoundError
-from app.models import ChannelType, NotificationChannel, TelegramAccount
+from app.mail import (
+    MailConfigError,
+    MailError,
+    MailNotConfiguredError,
+    MailRejectedError,
+    MailSender,
+    MailTransport,
+    build_confirmation_email,
+    build_test_email,
+    confirm_url,
+    unsubscribe_url,
+)
+from app.models import ChannelType, EmailAddress, NotificationChannel, TelegramAccount
 from app.telegram import (
     TelegramAuthError,
     TelegramBlockedError,
@@ -31,6 +52,16 @@ from app.telegram import (
     TelegramTransport,
     build_test_message,
 )
+from app.webpush import (
+    WebPushAuthError,
+    WebPushConfigError,
+    WebPushError,
+    WebPushGoneError,
+    WebPushNotConfiguredError,
+    WebPushSender,
+    WebPushTransport,
+    build_test_push,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +69,11 @@ logger = logging.getLogger(__name__)
 #: з алфавіту `[A-Za-z0-9_-]` — рівно те, що Telegram приймає в `?start=`
 #: (до 64 символів, лише ці символи), і те, що влазить у `varchar(64)`.
 _TOKEN_BYTES = 24
+
+#: Як часто одному користувачу можна просити лист підтвердження. Без цієї
+#: паузи авторизований користувач перетворив би сервіс на «надішли N листів на
+#: будь-яку чужу адресу» простим циклом по формі.
+_CONFIRMATION_MIN_INTERVAL = timedelta(seconds=60)
 
 
 class ChannelNotFoundError(NotFoundError):
@@ -77,16 +113,143 @@ class TelegramChannelBlockedError(ConflictError):
     )
 
 
+class EmailUnavailableError(APIError):
+    """SMTP не налаштований на сервері — надсилати нічим.
+
+    503, як і для бота без токена: це стан розгортання, а не поломка, і
+    клієнт має право відрізнити «адмін не додав SMTP» від «щось зламалося».
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "email_not_configured"
+    message = "Надсилання пошти не налаштоване на сервері"
+
+
+class EmailSendFailedError(APIError):
+    """SMTP не прийняв лист (мережа, 4xx, таймаут)."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    code = "email_send_failed"
+    message = "Не вдалося надіслати лист"
+
+
+class EmailChannelRejectedError(ConflictError):
+    """Адресу відхилено остаточно — канал щойно вимкнено."""
+
+    code = "email_rejected"
+    message = (
+        "Поштовий сервер остаточно відхилив цю адресу, тому канал вимкнено. "
+        "Перевірте адресу й підключіть пошту заново."
+    )
+
+
+class EmailAlreadyConfirmedError(ConflictError):
+    """Цю адресу користувач уже підтвердив — другого разу не треба."""
+
+    code = "email_already_confirmed"
+    message = "Ця адреса вже підтверджена й підключена"
+
+
+class EmailConfirmationThrottledError(APIError):
+    """Лист підтвердження щойно надсилали.
+
+    429, а не 409: це саме «забагато запитів», і клієнт має право показати
+    «зачекайте хвилину», а не «щось не так з адресою».
+    """
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = "email_confirmation_throttled"
+    message = "Лист підтвердження вже надіслано. Перевірте пошту або спробуйте за хвилину."
+
+
+class WebPushUnavailableError(APIError):
+    """VAPID-ключі не налаштовані на сервері — підписуватися нема на що.
+
+    503, як і бот без токена: це стан розгортання, а не поломка, і клієнт має
+    право відрізнити «адмін не згенерував ключі» від «щось зламалося».
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "webpush_not_configured"
+    message = "Push-сповіщення не налаштовані на сервері"
+
+
+class WebPushSendFailedError(APIError):
+    """Push-сервіс не прийняв повідомлення (мережа, 5xx, 400)."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    code = "webpush_send_failed"
+    message = "Не вдалося надіслати push-сповіщення"
+
+
+class WebPushSubscriptionGoneError(ConflictError):
+    """Підписка протухла — канал щойно вимкнено.
+
+    Найчастіший стан із усіх «каналів, що вимкнулися самі»: підписки
+    протухають без жодної дії користувача, і сказати про це треба словами.
+    """
+
+    code = "webpush_subscription_gone"
+    message = (
+        "Ця підписка більше не діє, тому канал вимкнено. "
+        "Дозвольте сповіщення в браузері й підпишіться заново."
+    )
+
+
+class WebPushSubscriptionInvalidError(APIError):
+    """Браузер прислав підписку, яку неможливо використати.
+
+    422, а не 400: тіло синтаксично коректне, але ключі в ньому не ті —
+    не base64url або не тієї довжини.
+    """
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "webpush_subscription_invalid"
+    message = "Підписка браузера некоректна"
+
+
+class EmailConfirmationNotFoundError(NotFoundError):
+    """Коду підтвердження не існує — вигаданий або вже використаний."""
+
+    code = "email_confirmation_not_found"
+    message = "Посилання підтвердження недійсне або вже використане"
+
+
+class EmailConfirmationExpiredError(ConflictError):
+    """Код був, але його час минув."""
+
+    code = "email_confirmation_expired"
+    message = "Термін дії посилання минув. Замовте підтвердження ще раз."
+
+
 @dataclass(frozen=True, slots=True)
 class ChannelView:
-    """Канал разом із прив'язаним Telegram-акаунтом (якщо він є).
+    """Канал разом із прив'язаним акаунтом (якщо він є).
 
     Потрібен рівно для відповіді API: сам по собі `notification_channels` знає
-    про Telegram лише `chat_id` у JSONB, а показати людині треба @username.
+    про Telegram лише `chat_id` у JSONB, а показати людині треба @username і
+    коли саме прив'язку завершено.
     """
 
     channel: NotificationChannel
     telegram: TelegramAccount | None
+    email: EmailAddress | None = None
+
+    @property
+    def linked_at(self) -> datetime | None:
+        """Коли прив'язку завершено — у кожного каналу це своя колонка.
+
+        У web-push другої половини прив'язки немає взагалі: підписку створює
+        браузер, і канал готовий у момент створення. Тому тут — `created_at`,
+        а не `None`: «прив'язку не завершено» було б неправдою.
+        """
+        if self.telegram is not None:
+            return self.telegram.linked_at
+        if self.email is not None:
+            return self.email.confirmed_at
+        if self.channel.type is ChannelType.WEBPUSH:
+            return self.channel.created_at
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +258,32 @@ class LinkToken:
 
     token: str
     expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class EmailInvitation:
+    """Надіслане запрошення підтвердити адресу."""
+
+    email: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class WebPushSubscription:
+    """Підписка браузера — рівно те, що віддає `pushManager.subscribe()`.
+
+    Структурно збігається з `app.webpush.PushSubscription`, тож їде в
+    транспорт як є. Живе в `notification_channels.config`, а не в окремій
+    таблиці: у ній не було б жодної колонки, якої немає тут.
+    """
+
+    endpoint: str
+    p256dh: str
+    auth: str
+
+    def as_config(self) -> dict[str, Any]:
+        """Форма, у якій підписка лежить у JSONB (`docs/schema.md`)."""
+        return {"endpoint": self.endpoint, "keys": {"p256dh": self.p256dh, "auth": self.auth}}
 
 
 class ChannelService:
@@ -114,16 +303,26 @@ class ChannelService:
         )
         if not channels:
             return []
-        # Акаунтів у користувача одиниці, тож зіставляємо в пам'яті, а не
-        # приводимо JSONB до bigint у SQL заради JOIN.
+        # Акаунтів і адрес у користувача одиниці, тож зіставляємо в пам'яті, а
+        # не приводимо JSONB до bigint у SQL заради JOIN.
         accounts = {
             account.id: account
             for account in await self._session.scalars(
                 select(TelegramAccount).where(TelegramAccount.user_id == user_id)
             )
         }
+        addresses = {
+            address.id: address
+            for address in await self._session.scalars(
+                select(EmailAddress).where(EmailAddress.user_id == user_id)
+            )
+        }
         return [
-            ChannelView(channel=channel, telegram=_matching_account(channel, accounts))
+            ChannelView(
+                channel=channel,
+                telegram=_matching(channel, "telegram_account_id", accounts),
+                email=_matching(channel, "email_address_id", addresses),
+            )
             for channel in channels
         ]
 
@@ -142,20 +341,32 @@ class ChannelService:
     async def disconnect(self, user_id: int, channel_id: int) -> None:
         """Від'єднати канал: він зникає, історія сповіщень лишається.
 
-        Разом з каналом видаляється й запис `telegram_accounts` — інакше
-        `telegram_chat_id` (він UNIQUE на всю базу) назавжди лишився б за цим
-        користувачем, і прив'язати той самий чат ще раз не вийшло б.
+        Разом з каналом видаляється і його прив'язка — рядок `telegram_accounts`
+        або `email_addresses`. Для Telegram інакше `telegram_chat_id` (він
+        UNIQUE на всю базу) назавжди лишився б за цим користувачем, і
+        прив'язати той самий чат ще раз не вийшло б. Для пошти інакше лишилася б
+        підтверджена адреса без каналу — тобто мовчазна згода на розсилку, яку
+        людина щойно скасувала.
 
-        `notifications.channel_id` — `ON DELETE SET NULL`, тож факт «це вже
-        надсилали» переживе від'єднання (`docs/schema.md`).
+        `notification_deliveries.channel_id` — `ON DELETE SET NULL`, тож рядки
+        історії лишаються (а разом з ними й `channel_type` — чим саме тоді
+        доставили). Захист від повторної відправки від'єднання не чіпає взагалі:
+        він живе в самій події, а не в доставці (`docs/schema.md`).
         """
         channel = await self.get_owned(user_id, channel_id)
         account_id = telegram_account_id(channel)
+        address_id = email_address_id(channel)
         await self._session.delete(channel)
         if account_id is not None:
             await self._session.execute(
                 delete(TelegramAccount).where(
                     TelegramAccount.id == account_id, TelegramAccount.user_id == user_id
+                )
+            )
+        if address_id is not None:
+            await self._session.execute(
+                delete(EmailAddress).where(
+                    EmailAddress.id == address_id, EmailAddress.user_id == user_id
                 )
             )
         await self._session.commit()
@@ -182,14 +393,182 @@ class ChannelService:
         logger.info("Видано код прив'язки Telegram (user_id=%s)", user_id)
         return LinkToken(token=token, expires_at=expires_at)
 
-    async def send_test(self, user_id: int, channel_id: int, transport: TelegramTransport) -> None:
+    async def issue_email_confirmation(
+        self, user_id: int, email: str, sender: MailSender
+    ) -> EmailInvitation:
+        """Створити запрошення підтвердити адресу й надіслати на неї лист.
+
+        Гарантії ті самі, що в коді прив'язки Telegram: попередні незавершені
+        запрошення користувача видаляються (живий код завжди один), новий
+        живе обмежений час і гасне після використання.
+
+        Лист надсилається **тут**, а не в маршруті, і невдала відправка
+        скасовує запрошення цілком: рядок із живим кодом, лист до якого не
+        поїхав, — це заблокована на хвилину форма й нуль користі.
+        """
+        normalized = normalize_email(email)
+        confirmed = await self._session.scalar(
+            select(EmailAddress).where(
+                EmailAddress.user_id == user_id,
+                EmailAddress.email == normalized,
+                EmailAddress.confirmed_at.is_not(None),
+            )
+        )
+        if confirmed is not None:
+            raise EmailAlreadyConfirmedError
+
+        await self._guard_confirmation_rate(user_id)
+        await self._session.execute(
+            delete(EmailAddress).where(
+                EmailAddress.user_id == user_id, EmailAddress.confirmed_at.is_(None)
+            )
+        )
+        token = secrets.token_urlsafe(_TOKEN_BYTES)
+        expires_at = datetime.now(UTC) + timedelta(seconds=settings.email_confirm_token_ttl_seconds)
+        invitation = EmailAddress(
+            user_id=user_id,
+            email=normalized,
+            confirm_token=token,
+            confirm_token_expires_at=expires_at,
+            unsubscribe_token=secrets.token_urlsafe(_TOKEN_BYTES),
+        )
+        self._session.add(invitation)
+        await self._session.commit()
+
+        message = build_confirmation_email(
+            normalized,
+            confirm_url=confirm_url(token),
+            ttl_hours=max(settings.email_confirm_token_ttl_seconds // 3600, 1),
+        )
+        try:
+            await sender.send(message)
+        except MailError as exc:
+            # Запрошення без листа гірше за його відсутність: наступна спроба
+            # впиралася б у паузу проти зловживань.
+            await self._session.delete(invitation)
+            await self._session.commit()
+            raise _email_api_error(exc) from exc
+
+        logger.info("Надіслано лист підтвердження адреси (user_id=%s)", user_id)
+        return EmailInvitation(email=normalized, expires_at=expires_at)
+
+    async def subscribe_webpush(
+        self, user_id: int, subscription: WebPushSubscription
+    ) -> NotificationChannel:
+        """Зберегти підписку браузера як канал доставки.
+
+        **Ідемпотентно за `endpoint`.** Той самий браузер, який відкрив
+        сторінку вдруге, не заводить другий канал: `endpoint` і є ідентифікатор
+        підписки. А от різні пристрої — це різні канали, і так і має бути:
+        людина з телефоном і ноутбуком чекає сповіщення на обидва.
+
+        Повторна підписка ще й **вмикає** канал назад. Типовий шлях сюди —
+        «підписка протухла, канал вимкнувся, браузер видав нову»: у цьому разі
+        `endpoint` буде інший, але якщо push-сервіс повернув той самий,
+        лишати канал вимкненим було б просто помилкою.
+        """
+        existing = await self._session.scalar(
+            select(NotificationChannel).where(
+                NotificationChannel.user_id == user_id,
+                NotificationChannel.type == ChannelType.WEBPUSH,
+                NotificationChannel.config["endpoint"].astext == subscription.endpoint,
+            )
+        )
+        if existing is not None:
+            existing.config = subscription.as_config()
+            existing.is_active = True
+            await self._session.commit()
+            logger.info("Підписку web-push оновлено (user_id=%s, channel=%s)", user_id, existing.id)
+            return existing
+
+        channel = NotificationChannel(
+            user_id=user_id,
+            type=ChannelType.WEBPUSH,
+            config=subscription.as_config(),
+            is_active=True,
+        )
+        self._session.add(channel)
+        await self._session.commit()
+        logger.info("Створено канал web-push (user_id=%s, channel=%s)", user_id, channel.id)
+        return channel
+
+    async def unsubscribe_webpush(self, user_id: int, endpoint: str) -> bool:
+        """Забути підписку цього браузера. `False` — її вже не було.
+
+        Саме видалення, а не `is_active = false`: «відписатися» має означати
+        «сюди більше нічого не прийде». Вимкнений канал — це інший стан, у який
+        канал потрапляє **сам** (підписка протухла), і в інтерфейсі він
+        читається як «полагодь мене», а не як «я цього не хочу».
+
+        Помилки тут немає навіть якщо каналу не знайшлося: людина, яка
+        натиснула «відписатися» двічі, має обидва рази побачити «готово».
+        """
+        channel = await self._session.scalar(
+            select(NotificationChannel).where(
+                NotificationChannel.user_id == user_id,
+                NotificationChannel.type == ChannelType.WEBPUSH,
+                NotificationChannel.config["endpoint"].astext == endpoint,
+            )
+        )
+        if channel is None:
+            return False
+        await self._session.delete(channel)
+        await self._session.commit()
+        logger.info("Підписку web-push видалено (user_id=%s)", user_id)
+        return True
+
+    async def _guard_confirmation_rate(self, user_id: int) -> None:
+        """Не давати слати листи на чужі адреси частіше, ніж раз на хвилину."""
+        recent = await self._session.scalar(
+            select(EmailAddress.created_at)
+            .where(
+                EmailAddress.user_id == user_id,
+                EmailAddress.confirmed_at.is_(None),
+                EmailAddress.created_at > datetime.now(UTC) - _CONFIRMATION_MIN_INTERVAL,
+            )
+            .limit(1)
+        )
+        if recent is not None:
+            raise EmailConfirmationThrottledError
+
+    async def send_test(
+        self,
+        user_id: int,
+        channel_id: int,
+        *,
+        telegram: TelegramTransport | None = None,
+        mail: MailTransport | None = None,
+        push: WebPushTransport | None = None,
+    ) -> None:
         """Надіслати тестове повідомлення у свій канал.
+
+        Транспорти приходять сюди всі три, і кожен може бути `None`: який із
+        них знадобиться, видно лише після того, як канал знайдено, а падати
+        503-ю через ненастроєний Telegram у відповідь на перевірку **пошти**
+        було б безглуздо.
 
         Успішна перевірка **вмикає** канал назад: типовий шлях сюди — «бот був
         заблокований, канал вимкнувся, користувач розблокував і перевіряє».
-        Змушувати його після цього перепідключати Telegram було б знущанням.
+        Змушувати його після цього перепідключати канал було б знущанням.
         """
         channel = await self.get_owned(user_id, channel_id)
+        if channel.type is ChannelType.EMAIL:
+            await self._send_email_test(channel, mail)
+        elif channel.type is ChannelType.WEBPUSH:
+            await self._send_webpush_test(channel, push)
+        else:
+            await self._send_telegram_test(channel, telegram)
+
+        if not channel.is_active:
+            channel.is_active = True
+            await self._session.commit()
+            logger.info("Канал %s увімкнено назад після успішної перевірки", channel.id)
+
+    async def _send_telegram_test(
+        self, channel: NotificationChannel, transport: TelegramTransport | None
+    ) -> None:
+        if transport is None:
+            raise TelegramUnavailableError
         chat_id = telegram_chat_id(channel)
         if chat_id is None:
             raise TelegramSendFailedError("Канал ще не прив'язаний до чату Telegram")
@@ -204,24 +583,70 @@ class ChannelService:
         except TelegramError as exc:
             raise TelegramSendFailedError(f"Telegram не прийняв повідомлення: {exc}") from exc
 
-        if not channel.is_active:
-            channel.is_active = True
-            await self._session.commit()
-            logger.info("Канал %s увімкнено назад після успішної перевірки", channel.id)
+    async def _send_email_test(
+        self, channel: NotificationChannel, transport: MailTransport | None
+    ) -> None:
+        if transport is None:
+            raise EmailUnavailableError
+        address = channel_email(channel)
+        token = channel_unsubscribe_token(channel)
+        if address is None or token is None:
+            raise EmailSendFailedError("Канал ще не має підтвердженої поштової адреси")
 
-    async def active_telegram_channel(self, user_id: int) -> NotificationChannel | None:
-        """Куди саме доставляти сповіщення цьому користувачеві."""
-        channel: NotificationChannel | None = await self._session.scalar(
-            select(NotificationChannel)
-            .where(
-                NotificationChannel.user_id == user_id,
-                NotificationChannel.type == ChannelType.TELEGRAM,
-                NotificationChannel.is_active.is_(True),
+        message = build_test_email(address, unsubscribe_url=unsubscribe_url(token))
+        try:
+            await MailSender(transport).send(message)
+        except MailRejectedError as exc:
+            await self.deactivate(channel, reason=f"адресу відхилено остаточно ({exc})")
+            raise EmailChannelRejectedError from exc
+        except MailError as exc:
+            raise _email_api_error(exc) from exc
+
+    async def _send_webpush_test(
+        self, channel: NotificationChannel, transport: WebPushTransport | None
+    ) -> None:
+        if transport is None:
+            raise WebPushUnavailableError
+        subscription = channel_subscription(channel)
+        if subscription is None:
+            raise WebPushSendFailedError("Канал не має підписки на push")
+
+        try:
+            await WebPushSender(transport).send(subscription, build_test_push().payload)
+        except WebPushGoneError as exc:
+            await self.deactivate(channel, reason=f"підписка більше не діє ({exc})")
+            raise WebPushSubscriptionGoneError from exc
+        except (WebPushAuthError, WebPushNotConfiguredError, WebPushConfigError) as exc:
+            raise WebPushUnavailableError(str(exc)) from exc
+        except WebPushError as exc:
+            raise WebPushSendFailedError(f"Push-сервіс не прийняв повідомлення: {exc}") from exc
+
+    async def active_channels(
+        self, user_id: int, *, types: Sequence[ChannelType]
+    ) -> list[NotificationChannel]:
+        """Усі активні канали користувача — по одному на кожен адресат доставки.
+
+        Саме **всі**, а не перший-ліпший: подія розводиться по кожному з них
+        окремим рядком доставки, і Telegram із поштою більше не витісняють один
+        одного.
+
+        `types` — те, що цей процес уміє надсилати (реєстр каналів). Канал,
+        модуля до якого немає, активним не вважається: інакше подія вічно
+        висіла б у черзі, чекаючи на транспорт, якого не існує.
+        """
+        if not types:
+            return []
+        return list(
+            await self._session.scalars(
+                select(NotificationChannel)
+                .where(
+                    NotificationChannel.user_id == user_id,
+                    NotificationChannel.type.in_(types),
+                    NotificationChannel.is_active.is_(True),
+                )
+                .order_by(NotificationChannel.id)
             )
-            .order_by(NotificationChannel.id)
-            .limit(1)
         )
-        return channel
 
     async def deactivate(self, channel: NotificationChannel, *, reason: str) -> None:
         """Вимкнути канал (користувач заблокував бота) — без видалення.
@@ -235,18 +660,32 @@ class ChannelService:
         logger.warning("Канал %s деактивовано: %s", channel.id, reason)
 
 
-def _matching_account(
-    channel: NotificationChannel, accounts: dict[int, TelegramAccount]
-) -> TelegramAccount | None:
-    """Акаунт, на який посилається `config.telegram_account_id` каналу."""
-    account_id = telegram_account_id(channel)
-    return accounts.get(account_id) if account_id is not None else None
+def _matching[Linked: (TelegramAccount, EmailAddress)](
+    channel: NotificationChannel, key: str, rows: dict[int, Linked]
+) -> Linked | None:
+    """Рядок прив'язки, на який посилається `config[key]` каналу."""
+    row_id = _config_int(channel, key)
+    return rows.get(row_id) if row_id is not None else None
+
+
+def _config_int(channel: NotificationChannel, key: str) -> int | None:
+    """Ціле з `config`, якщо воно там є і схоже на id.
+
+    `isinstance(True, int)` — істина, тому булеві відсіюються окремо: JSONB
+    приймає що завгодно, а `config` заповнюємо не лише ми.
+    """
+    value = channel.config.get(key) if channel.config else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _config_str(channel: NotificationChannel, key: str) -> str | None:
+    value = channel.config.get(key) if channel.config else None
+    return value.strip() or None if isinstance(value, str) else None
 
 
 def telegram_account_id(channel: NotificationChannel) -> int | None:
     """`config.telegram_account_id`, якщо він там є і схожий на id."""
-    value = channel.config.get("telegram_account_id") if channel.config else None
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return _config_int(channel, "telegram_account_id")
 
 
 def telegram_chat_id(channel: NotificationChannel) -> int | None:
@@ -255,5 +694,62 @@ def telegram_chat_id(channel: NotificationChannel) -> int | None:
     Дублюється в конфіг каналу навмисно: доставці не потрібен ще один запит у
     `telegram_accounts`, щоб дізнатися номер чату.
     """
-    value = channel.config.get("chat_id") if channel.config else None
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return _config_int(channel, "chat_id")
+
+
+def email_address_id(channel: NotificationChannel) -> int | None:
+    """`config.email_address_id` — на який рядок `email_addresses` посилається."""
+    return _config_int(channel, "email_address_id")
+
+
+def channel_email(channel: NotificationChannel) -> str | None:
+    """`config.email` — куди фізично слати листи.
+
+    Дублюється в конфіг тим самим прийомом, що й `chat_id`: доставці не
+    потрібен запит у `email_addresses` заради адреси.
+    """
+    return _config_str(channel, "email")
+
+
+def channel_unsubscribe_token(channel: NotificationChannel) -> str | None:
+    """`config.unsubscribe_token` — з нього складається посилання в листі."""
+    return _config_str(channel, "unsubscribe_token")
+
+
+def channel_subscription(channel: NotificationChannel) -> WebPushSubscription | None:
+    """Підписка з `config`, якщо вона там повна.
+
+    Неповна підписка (немає одного з ключів) — це `None`, а не виняток:
+    доставка питає `destination()` саме для того, щоб відрізнити «канал не
+    налаштований» від «не поїхало». JSONB приймає що завгодно, а половина
+    підписки нічим не краща за її відсутність.
+    """
+    endpoint = _config_str(channel, "endpoint")
+    keys = channel.config.get("keys") if channel.config else None
+    if endpoint is None or not isinstance(keys, dict):
+        return None
+    p256dh, auth = keys.get("p256dh"), keys.get("auth")
+    if not isinstance(p256dh, str) or not isinstance(auth, str) or not p256dh or not auth:
+        return None
+    return WebPushSubscription(endpoint=endpoint, p256dh=p256dh, auth=auth)
+
+
+def normalize_email(value: str) -> str:
+    """Адреса в тому вигляді, в якому вона лягає в БД.
+
+    Нижній регістр і без пробілів по краях — так само, як нормалізується
+    email при реєстрації (`app/services/auth.py`). Без цього «Vlad@Ex.com» і
+    «vlad@ex.com» були б двома різними адресами, і UNIQUE не спрацював би.
+    """
+    return value.strip().lower()
+
+
+def _email_api_error(exc: MailError) -> APIError:
+    """Помилка пошти → відповідь API.
+
+    Недійсний SMTP-доступ — це 503 «функції немає в цій конфігурації», а не
+    502: винен не поштовий сервер, а наше розгортання.
+    """
+    if isinstance(exc, (MailConfigError, MailNotConfiguredError)):
+        return EmailUnavailableError(str(exc))
+    return EmailSendFailedError(f"Пошта не прийняла лист: {exc}")

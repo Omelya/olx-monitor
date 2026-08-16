@@ -13,14 +13,24 @@
 `join_transaction_mode="create_savepoint"`: їхній `commit()` фіксує SAVEPOINT,
 а зовнішня транзакція лишається відкритою й відкочується цілком.
 
-**Redis фальшивий.** Denylist токенів — єдине, що ходить у Redis; `fakeredis`
-дає ту саму семантику (включно з TTL) без зовнішнього сервісу.
+**Redis фальшивий.** У Redis із HTTP-шару ходять denylist токенів і лічильники
+обмеження частоти; `fakeredis` дає ту саму семантику (включно з TTL і sorted
+sets) без зовнішнього сервісу. Інстанс свій на кожен тест — інакше вичерпаний
+у одному тесті ліміт входу ламав би наступні.
+
+**Пошта й push вимкнені за замовчуванням.** У dev-стеку `SMTP_HOST=mailpit`, і
+той самий env бачить `pytest` усередині контейнера — тобто без цього
+запобіжника тести розсилали б справжні листи в Mailpit і засмічували доказову
+базу живого прогону. З VAPID-ключами все ще гостріше: справжня пара в `.env`
+означала б справжні запити в Google і Mozilla з кожного прогону. Тест, якому
+канал потрібен, підставляє фальшивий транспорт через `get_mail_transport` /
+`get_webpush_transport` (див. `tests/mail_fakes.py`, `tests/webpush_fakes.py`).
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -29,15 +39,26 @@ from alembic import command
 from alembic.config import Config
 from fakeredis.aioredis import FakeRedis
 from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
+from app.api.deps import get_mail_transport, get_webpush_transport
 from app.core.config import settings
 from app.core.db import get_session
+from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.main import app
+from app.webpush import generate_keys, public_key
+from tests.mail_fakes import FakeMailTransport
+from tests.webpush_fakes import FakeWebPushTransport
 
 API_ROOT = Path(__file__).resolve().parent.parent
+
+#: Адреса, з якої «приходять» запити тестового клієнта. Задана явно, бо від неї
+#: залежить вимір обмеження частоти за IP: тест про різні адреси піднімає свій
+#: клієнт з іншим значенням.
+DEFAULT_CLIENT_IP = "203.0.113.10"
 
 #: Окрема база під тести. Перевизначається через TEST_DATABASE_URL — саме так
 #: її задає `make test` і CI. Дефолт — `<основна база>_test` на тому ж сервері.
@@ -108,21 +129,89 @@ async def db_session(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
                 await transaction.rollback()
 
 
-@pytest.fixture
-async def denylist() -> AsyncIterator[TokenDenylist]:
-    """Denylist на fakeredis — свій на кожен тест, тож logout не «протікає»."""
-    redis = FakeRedis(decode_responses=True)
-    yield TokenDenylist(redis)
-    await redis.aclose()
+@pytest.fixture(autouse=True)
+def no_real_smtp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Жоден тест не має права надіслати справжній лист."""
+    monkeypatch.setattr(settings, "smtp_host", None)
+
+
+@pytest.fixture(autouse=True)
+def no_real_webpush(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Жоден тест не має права постукати в справжній push-сервіс.
+
+    Ключі в `.env` цілком можуть бути справжніми (людина згенерувала їх, щоб
+    перевірити канал наживо), і без цього запобіжника кожен прогін тестів
+    ходив би в Google і Mozilla.
+    """
+    monkeypatch.setattr(settings, "vapid_public_key", None)
+    monkeypatch.setattr(settings, "vapid_private_key", None)
+    public_key.cache_clear()
+    yield
+    public_key.cache_clear()
 
 
 @pytest.fixture
-async def client(db_session: AsyncSession, denylist: TokenDenylist) -> AsyncIterator[AsyncClient]:
+def vapid(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Справжня пара ключів на час тесту — генерується щоразу нова."""
+    public, private = generate_keys()
+    monkeypatch.setattr(settings, "vapid_public_key", public)
+    monkeypatch.setattr(settings, "vapid_private_key", SecretStr(private))
+    public_key.cache_clear()
+    yield public
+    public_key.cache_clear()
+
+
+@pytest.fixture
+def mail() -> Iterator[FakeMailTransport]:
+    """Підставний SMTP замість справжнього — і ним же ловимо лист."""
+    transport = FakeMailTransport()
+    app.dependency_overrides[get_mail_transport] = lambda: transport
+    yield transport
+    app.dependency_overrides.pop(get_mail_transport, None)
+
+
+@pytest.fixture
+def push(vapid: str) -> Iterator[FakeWebPushTransport]:
+    """Підставний push-сервіс — і ним же ловимо сповіщення.
+
+    Тягне за собою `vapid`: без ключів маршрут підписки чесно віддає 503, і
+    тест перевіряв би не те, що збирався.
+    """
+    transport = FakeWebPushTransport()
+    app.dependency_overrides[get_webpush_transport] = lambda: transport
+    yield transport
+    app.dependency_overrides.pop(get_webpush_transport, None)
+
+
+@pytest.fixture
+async def redis() -> AsyncIterator[FakeRedis]:
+    """Свій Redis на кожен тест: ні denylist, ні лічильники спроб не «протікають»."""
+    client = FakeRedis(decode_responses=True)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+def denylist(redis: FakeRedis) -> TokenDenylist:
+    return TokenDenylist(redis)
+
+
+@pytest.fixture
+def rate_limiter(redis: FakeRedis) -> RateLimiter:
+    return RateLimiter(redis)
+
+
+@pytest.fixture
+async def client(
+    db_session: AsyncSession, denylist: TokenDenylist, rate_limiter: RateLimiter
+) -> AsyncIterator[AsyncClient]:
     """HTTP-клієнт до справжнього застосунку, без мережі (ASGI напряму)."""
     app.dependency_overrides[get_session] = lambda: db_session
     app.dependency_overrides[get_token_denylist] = lambda: denylist
+    app.dependency_overrides[get_rate_limiter] = lambda: rate_limiter
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
+        transport=ASGITransport(app=app, client=(DEFAULT_CLIENT_IP, 12345)),
+        base_url="http://testserver",
     ) as http_client:
         yield http_client
     app.dependency_overrides.clear()

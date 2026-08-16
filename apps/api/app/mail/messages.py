@@ -1,0 +1,303 @@
+"""Складання листів.
+
+**Що показуємо** — не тут: факти про оголошення збирає спільний
+`app/notifications/content.py`, той самий, з якого складається повідомлення в
+Telegram. Тут — розмітка, і рішень у ній рівно чотири.
+
+**Обидві частини обов'язкові.** Лист без `text/plain` фільтри вважають ознакою
+масової розсилки, і він падає в спам ще до того, як людина його побачить. Тому
+кожен білдер повертає і текст, і HTML, а тест перевіряє, що жодна з частин не
+порожня.
+
+**Стилі — інлайнові, верстка — таблицями.** Gmail вирізає `<style>` у частині
+режимів, Outlook рендерить движком Word. Це не бажання «зробити красиво
+по-старому», а єдина розмітка, яку однаково показують і поштовий клієнт, і
+вебмейл.
+
+**Посилання «відписатися» — у кожному листі.** Це і вимога законодавства
+(GDPR/CAN-SPAM), і вимога доставлюваності: без видимої відписки люди тиснуть
+«спам», а це найдорожчий сигнал із можливих. Той самий URL іде заголовком
+`List-Unsubscribe`, щоб Gmail показав свою кнопку поруч із відправником.
+
+**Екранування.** Заголовки OLX містять `<`, `>` і `&` — у HTML-частині вони
+без екранування перетворюють лист на биту розмітку, а `href` з лапками
+дозволив би вставити чужий атрибут.
+"""
+
+from __future__ import annotations
+
+import html
+from typing import Final
+
+from app.mail.transport import OutgoingEmail
+from app.notifications import ListingView
+
+#: Ширина «паперу» листа. 600 px — межа, за якою Outlook починає різати макет.
+_WIDTH: Final = 600
+
+#: Розмір фото з CDN OLX для листа. Менший за телеграмний (1000): картинка в
+#: листі показується шириною 600 px, а зайві сотні кілобайт у пошті помітніші.
+PHOTO_SIZE: Final = 600
+
+_TEXT_COLOR: Final = "#1a1a1a"
+_MUTED_COLOR: Final = "#6b7280"
+_ACCENT_COLOR: Final = "#0f62fe"
+_BORDER_COLOR: Final = "#e5e7eb"
+_BACKGROUND: Final = "#f4f4f5"
+
+_FONT: Final = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+
+_UNSUBSCRIBE_LABEL: Final = "Від'єднати пошту від сповіщень"
+
+
+def build_listing_email(address: str, view: ListingView, *, unsubscribe_url: str) -> OutgoingEmail:
+    """Лист про одне знайдене оголошення."""
+    rows = [
+        ("Ціна", view.price),
+        ("Місце", view.location),
+        ("Продавець", view.seller),
+        ("Опубліковано", view.published),
+        ("Фільтр", f"«{view.filter_name}»"),
+    ]
+    facts = [(label, value) for label, value in rows if value]
+
+    body = "".join(
+        [
+            _photo(view),
+            f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
+            f'color:{_TEXT_COLOR};">{_escape(view.title)}</h1>',
+            _facts_table(facts),
+            _description(view.description),
+            _button(view.url, "Відкрити на OLX"),
+        ]
+    )
+
+    text_lines = [
+        view.title,
+        "",
+        *[f"{label}: {value}" for label, value in facts],
+    ]
+    if view.description:
+        text_lines.extend(["", view.description])
+    text_lines.extend(["", f"Відкрити на OLX: {view.url}"])
+
+    return OutgoingEmail(
+        to=address,
+        subject=_subject(view),
+        html=_document("Нове оголошення", body, unsubscribe_url=unsubscribe_url),
+        text=_plain(text_lines, unsubscribe_url=unsubscribe_url),
+        headers=unsubscribe_headers(unsubscribe_url),
+    )
+
+
+def build_confirmation_email(address: str, *, confirm_url: str, ttl_hours: int) -> OutgoingEmail:
+    """Лист із посиланням підтвердження адреси.
+
+    Єдиний лист, який ми шлемо на **непідтверджену** адресу, — і саме тому в
+    ньому немає нічого, крім підтвердження: ні оголошень, ні реклами. Якщо
+    людина його не замовляла, вона нічого не втрачає, просто не натиснувши.
+
+    Посилання «відписатися» тут не потрібне й було б безглуздим: підписки ще
+    немає, а не підтвердити — це і є відмова.
+    """
+    body = "".join(
+        [
+            f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
+            f'color:{_TEXT_COLOR};">Підтвердьте адресу</h1>',
+            f'<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:{_TEXT_COLOR};">'
+            f"Хтось (сподіваємось, ви) додав <b>{_escape(address)}</b> як адресу для сповіщень "
+            "OLX Monitor. Поки адреса не підтверджена, ми на неї нічого не надсилаємо.</p>",
+            _button(confirm_url, "Підтвердити адресу"),
+            f'<p style="margin:16px 0 0;font-size:13px;line-height:1.6;color:{_MUTED_COLOR};">'
+            f"Посилання діє {_hours(ttl_hours)} і спрацьовує один раз. "
+            "Якщо ви цього не робили — просто видаліть лист, підписки не буде.</p>",
+            f'<p style="margin:12px 0 0;font-size:12px;line-height:1.6;color:{_MUTED_COLOR};'
+            'word-break:break-all;">Кнопка не працює? Скопіюйте посилання: '
+            f"{_escape(confirm_url)}</p>",
+        ]
+    )
+    text = "\n".join(
+        [
+            "Підтвердьте адресу",
+            "",
+            f"Хтось (сподіваємось, ви) додав {address} як адресу для сповіщень OLX Monitor.",
+            "Поки адреса не підтверджена, ми на неї нічого не надсилаємо.",
+            "",
+            f"Підтвердити: {confirm_url}",
+            "",
+            f"Посилання діє {_hours(ttl_hours)} і спрацьовує один раз.",
+            "Якщо ви цього не робили — просто видаліть лист, підписки не буде.",
+            "",
+            "OLX Monitor",
+        ]
+    )
+    return OutgoingEmail(
+        to=address,
+        subject="Підтвердьте адресу для сповіщень OLX Monitor",
+        html=_document("Підтвердження адреси", body, unsubscribe_url=None),
+        text=text,
+    )
+
+
+def build_test_email(address: str, *, unsubscribe_url: str) -> OutgoingEmail:
+    """Те, що надсилає `POST /channels/{id}/test`."""
+    body = "".join(
+        [
+            f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
+            f"color:{_TEXT_COLOR};\">✅ Перевірка зв'язку</h1>",
+            f'<p style="margin:0;font-size:15px;line-height:1.6;color:{_TEXT_COLOR};">'
+            "Це тестовий лист від OLX Monitor. Бачите його — отже, сповіщення про нові "
+            "оголошення приходитимуть сюди.</p>",
+        ]
+    )
+    text = _plain(
+        [
+            "Перевірка зв'язку",
+            "",
+            "Це тестовий лист від OLX Monitor. Бачите його — отже, сповіщення про нові "
+            "оголошення приходитимуть сюди.",
+        ],
+        unsubscribe_url=unsubscribe_url,
+    )
+    return OutgoingEmail(
+        to=address,
+        subject="OLX Monitor: перевірка зв'язку",
+        html=_document("Перевірка зв'язку", body, unsubscribe_url=unsubscribe_url),
+        text=text,
+        headers=unsubscribe_headers(unsubscribe_url),
+    )
+
+
+def unsubscribe_headers(url: str) -> dict[str, str]:
+    """Заголовок `List-Unsubscribe` (RFC 2369).
+
+    Без `List-Unsubscribe-Post` навмисно: одноклікова відписка (RFC 8058)
+    зобов'язує приймати POST від самого поштового провайдера на цей URL, а в
+    нас за посиланням відкривається сторінка з кнопкою — щоб сканер посилань у
+    корпоративній пошті не відписав людину замість неї.
+    """
+    return {"List-Unsubscribe": f"<{url}>"}
+
+
+# ──────────────────────────────── розмітка ────────────────────────────────
+
+
+def _subject(view: ListingView) -> str:
+    """Тема — заголовок і ціна: у списку листів видно саме її.
+
+    Назви фільтра в темі немає навмисно: у поштовому клієнті рядок обрізається
+    приблизно на 60 символах, і службове «Фільтр: …» витіснило б те, заради
+    чого лист відкривають.
+    """
+    title = view.title if len(view.title) <= 70 else f"{view.title[:69].rstrip()}…"
+    return f"{title} — {view.price}"
+
+
+def _document(title: str, body: str, *, unsubscribe_url: str | None) -> str:
+    """Обгортка листа: шапка, вміст, підвал з відпискою."""
+    footer = (
+        f'<p style="margin:0 0 8px;">'
+        f'<a href="{_escape_attr(unsubscribe_url)}" style="color:{_MUTED_COLOR};">'
+        f"{_UNSUBSCRIBE_LABEL}</a></p>"
+        if unsubscribe_url
+        else ""
+    )
+    return f"""<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{_escape(title)}</title>
+</head>
+<body style="margin:0;padding:0;background:{_BACKGROUND};">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+       style="background:{_BACKGROUND};padding:24px 12px;">
+<tr><td align="center">
+<table role="presentation" width="{_WIDTH}" cellpadding="0" cellspacing="0" border="0"
+       style="max-width:{_WIDTH}px;width:100%;background:#ffffff;border-radius:12px;
+              border:1px solid {_BORDER_COLOR};font-family:{_FONT};">
+<tr><td style="padding:20px 24px 0;font-size:13px;color:{_MUTED_COLOR};">OLX Monitor</td></tr>
+<tr><td style="padding:16px 24px 24px;">{body}</td></tr>
+<tr><td style="padding:16px 24px 20px;border-top:1px solid {_BORDER_COLOR};
+               font-size:12px;line-height:1.6;color:{_MUTED_COLOR};">
+{footer}<p style="margin:0;">Ви отримали цей лист, бо підтвердили цю адресу
+для сповіщень OLX Monitor.</p>
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>"""
+
+
+def _plain(lines: list[str], *, unsubscribe_url: str) -> str:
+    """Текстова частина з тим самим підвалом, що й HTML."""
+    return "\n".join(
+        [
+            *lines,
+            "",
+            "—",
+            f"{_UNSUBSCRIBE_LABEL}: {unsubscribe_url}",
+            "Ви отримали цей лист, бо підтвердили цю адресу для сповіщень OLX Monitor.",
+        ]
+    )
+
+
+def _photo(view: ListingView) -> str:
+    """Фото оголошення. Немає — немає й порожньої рамки."""
+    if not view.photo_url:
+        return ""
+    return (
+        f'<img src="{_escape_attr(view.photo_url)}" width="{_WIDTH - 48}" alt=""'
+        f' style="display:block;width:100%;max-width:{_WIDTH - 48}px;height:auto;'
+        f'border-radius:8px;margin:0 0 16px;">'
+    )
+
+
+def _facts_table(facts: list[tuple[str, str]]) -> str:
+    """Ціна, місце, продавець — таблицею, бо `<dl>` Outlook не розуміє."""
+    rows = "".join(
+        f'<tr><td style="padding:4px 12px 4px 0;font-size:14px;color:{_MUTED_COLOR};'
+        f'white-space:nowrap;vertical-align:top;">{_escape(label)}</td>'
+        f'<td style="padding:4px 0;font-size:14px;color:{_TEXT_COLOR};">{_escape(value)}</td></tr>'
+        for label, value in facts
+    )
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0"'
+        f' style="margin:0 0 16px;">{rows}</table>'
+    )
+
+
+def _description(description: str | None) -> str:
+    if not description:
+        return ""
+    return (
+        f'<p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:{_TEXT_COLOR};">'
+        f"{_escape(description)}</p>"
+    )
+
+
+def _button(url: str, label: str) -> str:
+    """Кнопка-посилання. Саме `<a>`, а не `<button>`: у пошті немає форм."""
+    return (
+        f'<a href="{_escape_attr(url)}" style="display:inline-block;padding:12px 20px;'
+        f"background:{_ACCENT_COLOR};color:#ffffff;text-decoration:none;border-radius:8px;"
+        f'font-size:15px;font-weight:600;">{_escape(label)}</a>'
+    )
+
+
+def _hours(hours: int) -> str:
+    """«24 години» / «1 годину» / «3 години» — без бібліотек відмінювання."""
+    if hours % 10 == 1 and hours % 100 != 11:
+        return f"{hours} годину"
+    if hours % 10 in (2, 3, 4) and hours % 100 not in (12, 13, 14):
+        return f"{hours} години"
+    return f"{hours} годин"
+
+
+def _escape(value: str) -> str:
+    return html.escape(value, quote=False)
+
+
+def _escape_attr(value: str) -> str:
+    return html.escape(value, quote=True)

@@ -11,6 +11,7 @@ from app.models.base import Base
 from app.models.mixins import IdMixin, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.email_address import EmailAddress
     from app.models.filter import Filter
     from app.models.notification import Notification
     from app.models.notification_channel import NotificationChannel
@@ -32,6 +33,9 @@ class User(IdMixin, TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
 
     telegram_accounts: Mapped[list[TelegramAccount]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    email_addresses: Mapped[list[EmailAddress]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
     channels: Mapped[list[NotificationChannel]] = relationship(

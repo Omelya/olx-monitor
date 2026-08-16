@@ -1,0 +1,427 @@
+{
+ "_опис": "Межові випадки: категорії без фільтрів і рідкісні типи",
+ "_примітка": "Відсутність metadata.filters — нормальна відповідь, а не помилка: ключа просто немає.",
+ "categories": {
+  "3428": {
+   "name": "Оренда та прокат",
+   "level": 1,
+   "visible_total_count": 24829,
+   "filters": null,
+   "_коментар": "metadata.filters ВІДСУТНІЙ повністю (не порожній список, а немає ключа)"
+  },
+  "1153": {
+   "name": "Обмін",
+   "level": 1,
+   "visible_total_count": 16832,
+   "filters": null,
+   "_коментар": "те саме — ключа filters у metadata немає"
+  },
+  "6": {
+   "name": "Робота",
+   "level": 1,
+   "visible_total_count": 61907,
+   "filters": [
+    {
+     "name": "filter_enum_experience",
+     "category": 6,
+     "type": "checkboxes",
+     "label": "Досвід роботи",
+     "values": [
+      {
+       "label": "Да",
+       "value": "yes"
+      },
+      {
+       "label": "Нет",
+       "value": "no"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 5,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_suitable",
+     "category": 6,
+     "type": "checkboxes",
+     "label": "Підходить кандидатам",
+     "values": [
+      {
+       "label": "Старше 45 років",
+       "value": "for_45_and_more"
+      },
+      {
+       "label": "Молодше 18 років",
+       "value": "under_18"
+      },
+      {
+       "label": "Студентам",
+       "value": "for_students"
+      },
+      {
+       "label": "З інвалідністю",
+       "value": "for_disabled"
+      },
+      {
+       "_обрізано": "ще 3 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 6,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_management_position",
+     "category": 6,
+     "type": "checkbox",
+     "label": "Руководящая должность",
+     "values": [
+      {
+       "label": "Руководящая должность",
+       "value": "1"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 11,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_is_deferment",
+     "category": 6,
+     "type": "select",
+     "label": "Бронирование",
+     "values": [
+      {
+       "label": "Да",
+       "value": "yes"
+      },
+      {
+       "label": "Нет",
+       "value": "no"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 15,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_job_type",
+     "category": 6,
+     "type": "select",
+     "label": "Тип занятости",
+     "values": [
+      {
+       "label": "Полная занятость",
+       "value": "perm"
+      },
+      {
+       "label": "Сезонная / временная работа",
+       "value": "temp"
+      },
+      {
+       "label": "Часткова зайнятість",
+       "value": "part_time"
+      },
+      {
+       "label": "Стажування",
+       "value": "internship"
+      },
+      {
+       "_обрізано": "ще 2 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 90,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_salary",
+     "category": 6,
+     "type": "salary",
+     "label": "Зарплата",
+     "values": [
+      {
+       "label": "за месяц",
+       "value": "monthly"
+      },
+      {
+       "label": "за час",
+       "value": "hourly"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [],
+      "order": 100,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_job_timing",
+     "category": 6,
+     "type": "select",
+     "label": "График работы",
+     "values": [
+      {
+       "label": "Полный рабочий день",
+       "value": "full"
+      },
+      {
+       "label": "Неполный рабочий день",
+       "value": "part"
+      },
+      {
+       "label": "Вахтовий метод",
+       "value": "vahta"
+      },
+      {
+       "label": "Позмінний графік",
+       "value": "shift"
+      },
+      {
+       "_обрізано": "ще 1 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 100,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_bool_accommodation",
+     "category": 6,
+     "type": "checkbox",
+     "label": "З проживанням",
+     "values": [
+      {
+       "label": "З проживанням",
+       "value": "yes"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 150,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    }
+   ],
+   "_коментар": "єдиний зустрінутий type=salary (filter_float_salary) і два filter_bool_*"
+  },
+  "3490": {
+   "name": "Автоінструктори",
+   "level": 3,
+   "visible_total_count": 608,
+   "filters": [
+    {
+     "name": "filter_enum_price",
+     "category": 3490,
+     "type": "price",
+     "label": "Цена за час",
+     "values": [
+      {
+       "label": "Цена за час",
+       "value": "price"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       100,
+       500,
+       1000,
+       1500,
+       2000,
+       2500,
+       3000,
+       4000,
+       5000
+      ],
+      "order": 1,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_price",
+     "category": 3490,
+     "type": "price",
+     "label": "Цена за час",
+     "values": [
+      {
+       "label": "Цена за час",
+       "value": "price"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       100,
+       500,
+       1000,
+       1500,
+       2000,
+       2500,
+       3000,
+       4000,
+       5000
+      ],
+      "order": 1,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_gearbox_type",
+     "category": 3490,
+     "type": "checkboxes",
+     "label": "Тип КПП",
+     "values": [
+      {
+       "label": "Автоматическая",
+       "value": "automatic"
+      },
+      {
+       "label": "Механическая",
+       "value": "manual"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 2,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_car_owner",
+     "category": 3490,
+     "type": "checkboxes",
+     "label": "Владелец авто",
+     "values": [
+      {
+       "label": "Инструктор",
+       "value": "instructor"
+      },
+      {
+       "label": "Ученик",
+       "value": "student"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 3,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_category",
+     "category": 3490,
+     "type": "checkboxes",
+     "label": "Категория",
+     "values": [
+      {
+       "label": "A",
+       "value": "a"
+      },
+      {
+       "label": "B",
+       "value": "b"
+      },
+      {
+       "label": "E",
+       "value": "e"
+      },
+      {
+       "label": "Другая",
+       "value": "other"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 5,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    }
+   ],
+   "_коментар": "маленька категорія: лише checkboxes + price"
+  }
+ }
+}
