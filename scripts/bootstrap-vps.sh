@@ -7,8 +7,11 @@
 #      (перевіряє версію Compose — оверлей вимагає >= 2.24 через теги !reset);
 #   2. створює користувача для деплою й додає його в групу docker;
 #   3. створює каталог бандла з правильними правами;
-#   4. вмикає ufw і відкриває РІВНО 22/80/443;
-#   5. вимикає apache2/nginx, якщо вони встановлені з образу VPS і тримають 80/443.
+#   4. вмикає ufw і відкриває РІВНО 22 (SSH) — 80/443 сюди не входять, ними
+#      керує спільний Traefik на рівні всього VPS, не цей скрипт;
+#   5. вимикає apache2/nginx, якщо вони встановлені з образу VPS і конфліктують
+#      із Traefik за 80/443. Traefik цей скрипт не чіпає — лише перевіряє й
+#      друкує нагадування, якщо його немає.
 #
 # Кожен крок перевіряє поточний стан і пропускає себе, якщо вже виконаний —
 # скрипт можна запускати повторно (напр. після невдалої спроби).
@@ -17,6 +20,12 @@
 # це рішення людини (яке саме ім'я користувача завести в GitHub, який A-запис
 # ставити), автоматизувати наосліп тут небезпечніше, ніж корисно. Дивись
 # чек-лист у docs/deploy.md.
+#
+# Так само НЕ керує Traefik: спільний реверс-проксі на VPS (/root/traefik,
+# network_mode: host) належить усьому серверу, а не тільки цьому сервісу, і
+# цей скрипт не його власник. Максимум, що він робить, — перевіряє, що Traefik
+# живий, і друкує нагадування зареєструвати роут (deploy/traefik/ad-monitor.yml,
+# розділ «Реєстрація в Traefik» у docs/deploy.md).
 #
 # Запуск (від root або через sudo):
 #   DEPLOY_USER=deploy DEPLOY_DIR=/opt/olx-monitor ./scripts/bootstrap-vps.sh
@@ -124,16 +133,17 @@ chown "$DEPLOY_USER:$DEPLOY_USER" "$DEPLOY_DIR"
 chmod 700 "$DEPLOY_DIR"
 
 # ───────────────────────────── 4. Файрвол (ufw) ──────────────────────────────
-log "Файрвол: 22/80/443, більше нічого"
+log "Файрвол: 22, більше нічого від цього скрипта"
 
 if ! command -v ufw >/dev/null 2>&1; then
   apt-get install -y ufw
 fi
 
 ufw allow 22/tcp comment "SSH" >/dev/null
-ufw allow 80/tcp comment "HTTP (Caddy, ACME)" >/dev/null
-ufw allow 443/tcp comment "HTTPS (Caddy)" >/dev/null
-ufw allow 443/udp comment "HTTP/3 (Caddy)" >/dev/null
+
+# 80/443 (tcp) і 443/udp сюди навмисно не входять: ними керує спільний Traefik
+# на рівні всього VPS (не цього сервісу), і вони вже мають бути відкриті як
+# інваріант хоста — якщо ще ні, це поза межами bootstrap одного сервісу.
 
 if ufw status | grep -q "Status: active"; then
   echo "ufw уже активний."
@@ -143,21 +153,29 @@ else
 fi
 ufw status verbose
 
-# ──────────────────────── 5. Конфлікт на 80/443 ──────────────────────────────
-log "Перевірка портів 80/443 на конфлікт із передвстановленим веб-сервером"
+# ──────────────────────── 5. apache2/nginx проти Traefik ─────────────────────
+log "Перевірка apache2/nginx — єдиних юнітів, які цей скрипт вимикає"
 
 for svc in apache2 nginx; do
   if systemctl is-active --quiet "$svc" 2>/dev/null; then
-    echo "Знайдено активний $svc — вимикаю, бо він тримає 80/443, потрібні Caddy."
+    echo "Знайдено активний $svc — вимикаю, бо він конфліктує з Traefik за 80/443."
     systemctl disable --now "$svc"
   fi
 done
 
-if ss -ltn '( sport = :80 or sport = :443 )' | grep -q LISTEN; then
-  echo "⚠️ Порт 80 або 443 усе ще зайнятий (не apache2/nginx). Перевір руками: ss -ltnp | grep -E ':80|:443'" >&2
+# Це РІВНО ті два юніти вище, ніяких узагальнених "хтось слухає 80/443" —
+# Traefik на цьому VPS ЗАКОННО тримає обидва порти, і скрипт не його власник:
+# перевірка нижче тільки дивиться, чи він живий, і нагадує зареєструвати роут.
+if systemctl is-active --quiet traefik 2>/dev/null || docker ps --format '{{.Names}}' 2>/dev/null | grep -qx traefik; then
+  echo "Traefik активний і тримає 80/443 — це очікуваний стан, не конфлікт."
 else
-  echo "80 і 443 вільні."
+  echo "⚠️ Traefik не знайдено активним (ні як systemd-юніт, ні як контейнер 'traefik')." >&2
+  echo "   Цей скрипт ним не керує — підніми/перевір його руками на VPS." >&2
 fi
+
+echo "Нагадування: роут цього сервісу (deploy/traefik/ad-monitor.yml) треба"
+echo "скопіювати в /root/traefik/dynamic/ad-monitor.yml окремо — дивись"
+echo "docs/deploy.md, розділ «Реєстрація в Traefik». Цей скрипт файл не чіпає."
 
 log "Готово"
 cat <<EOF
@@ -167,5 +185,7 @@ cat <<EOF
   2. Заведи DNS A-запис домену на IP цього сервера — ДО першого деплою.
   3. Заповни GitHub Secrets (SSH_HOST, SSH_USER=$DEPLOY_USER, SSH_PRIVATE_KEY,
      SSH_KNOWN_HOSTS, PROD_ENV, GHCR_PULL_TOKEN).
-  4. Пуш у main — deploy.yml зробить решту.
+  4. Зареєструй роут у Traefik: скопіюй deploy/traefik/ad-monitor.yml у
+     /root/traefik/dynamic/ad-monitor.yml на сервері (hot-reload, без рестарту).
+  5. Пуш у main — deploy.yml зробить решту.
 EOF
