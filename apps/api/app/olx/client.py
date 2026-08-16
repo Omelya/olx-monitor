@@ -33,9 +33,10 @@
 
 **Довідники (§4).** `fetch_regions` / `fetch_cities` / `fetch_districts` —
 гео-API, `fetch_categories` — розбір HTML сторінки пошуку (окремого JSON
-немає). Пастки обох джерел і спосіб їх обійти — у докстрінгу
-`app/olx/dictionaries.py`; кешування й fallback — у
-`app/services/dictionaries.py`, тут їх немає навмисно.
+немає), `fetch_category_filters` — опис фільтрів однієї категорії
+(`return_filters=true`). Пастки цих джерел і спосіб їх обійти — у докстрінгах
+`app/olx/dictionaries.py` і `app/olx/category_filters.py`; кешування й
+fallback — у `app/services/dictionaries.py`, тут їх немає навмисно.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from typing import Any, Final, Self
 import httpx
 
 from app.core.config import settings
+from app.olx.category_filters import OlxCategoryFilter, parse_category_filters
 from app.olx.dictionaries import (
     CATEGORIES_PAGE_PATH,
     CITIES_MAX_PAGE_SIZE,
@@ -339,6 +341,29 @@ class OlxClient:
             raise ValueError(f"city_id має бути додатним, отримано {city_id}")
         payload = await self._get_json(DISTRICTS_PATH.format(city_id=city_id), None)
         return parse_districts(data_items(payload, what=f"райони міста {city_id}"))
+
+    async def fetch_category_filters(self, category_id: int) -> tuple[OlxCategoryFilter, ...]:
+        """Опис фільтрів однієї категорії (§4.3): площа, пробіг, об'єм двигуна тощо.
+
+        Один дешевий запит: `limit=1` — оголошення тут не потрібні, потрібна
+        лише `metadata.filters`. Порожній кортеж — **нормальна відповідь**: у
+        частини категорій фільтрів немає взагалі (§4.3.6).
+
+        ⚠️ Питати треба **кожен вузол окремо**. Набір фільтрів накопичується
+        вниз по дереву (батько ⊆ дитина), але значення в сестринських
+        категоріях різні: у BMW 32 моделі, у Ford — 68 (§4.3.6). Тобто взяти
+        опис батька «за всіх дітей» означає показати чужі значення.
+
+        Неіснуючий `category_id` дає `OlxBadRequestError` — це єдиний параметр,
+        який OLX валідує строго (§3.2).
+        """
+        if category_id < 1:
+            raise ValueError(f"category_id має бути додатним, отримано {category_id}")
+        query = build_search_params(
+            FilterParams(category_id=category_id), limit=1, return_filters=True
+        )
+        payload = await self._get_json(_OFFERS_PATH, query)
+        return parse_category_filters(payload, category_id=category_id)
 
     async def fetch_categories(self) -> tuple[OlxCategory, ...]:
         """Повне дерево категорій з HTML сторінки пошуку (§4.2).

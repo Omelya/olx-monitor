@@ -68,6 +68,108 @@ class DistrictRead(BaseModel):
     name: str = Field(description="Назва українською", examples=["Голосіївський"])
 
 
+class CategoryFilterKind(StrEnum):
+    """Спосіб, у який фільтр категорії передається в запиті — і, отже, контрол у формі.
+
+    Це **наш** тип, а не сирий `type` від OLX: сирий не описує спосіб передачі
+    однозначно (`filter_enum_vin_number` має `type: "input"` і є текстовим
+    полем, попри префікс `enum`). Таблиця зіставлення — у докстрінгу
+    `app/olx/category_filters.py`.
+    """
+
+    #: Числовий діапазон: `name:from=` / `name:to=`. Два поля у формі.
+    RANGE = "range"
+    #: Один варіант із переліку: `name[0]=<значення>`.
+    SELECT = "select"
+    #: Кілька варіантів; кілька значень об'єднуються через **АБО**.
+    MULTISELECT = "multiselect"
+    #: Прапорець: `name=1`. ⚠️ Знятий чекбокс має **прибирати ключ**, бо `=0` —
+    #: це явне «ні», а не «без фільтра».
+    BOOL = "bool"
+    #: Вільний текст; OLX шукає за підрядком.
+    TEXT = "text"
+
+
+class CategoryFilterValueType(StrEnum):
+    """`constraints.type` від OLX — чим перевіряти введене число чи рядок.
+
+    ⚠️ Тип OLX перевіряє (`...:from=abc` → 400), а от **значення** — ні:
+    невідоме значення enum дає 200 і порожню видачу (§4.3.1).
+    """
+
+    FLOAT = "float"
+    INTEGER = "integer"
+    STRING = "string"
+
+
+class CategoryFilterValueRead(BaseModel):
+    """Одне допустиме значення `select`/`multiselect`."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    value: str = Field(description="Що піде в query-параметр OLX", examples=["543"])
+    label: str = Field(
+        description="Як його називає OLX. Мова змішана й керуванню не піддається.",
+        examples=["Дизель"],
+    )
+    label_uk: str | None = Field(
+        default=None,
+        description=(
+            "Наш переклад. `null` — у словнику такого значення немає; показувати "
+            "тоді `label`. Словник наповнює окрема задача, тож поки що тут завжди `null`."
+        ),
+        examples=["Дизель"],
+    )
+
+
+class CategoryFilterRead(BaseModel):
+    """Один фільтр категорії — усе, що потрібно формі, щоб намалювати поле."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str = Field(
+        description="Сире ім'я фільтра в OLX. Воно ж — ключ у `params` фільтра.",
+        examples=["filter_float_total_area"],
+    )
+    label: str = Field(description="Назва від OLX", examples=["Общая площадь"])
+    label_uk: str | None = Field(
+        default=None,
+        description="Наш переклад назви; `null` — показувати `label`.",
+        examples=["Загальна площа"],
+    )
+    kind: CategoryFilterKind = Field(
+        description="Який контрол малювати й як передавати значення",
+        examples=[CategoryFilterKind.RANGE],
+    )
+    value_type: CategoryFilterValueType = Field(
+        description="Тип значення за `constraints` OLX",
+        examples=[CategoryFilterValueType.FLOAT],
+    )
+    unit: str | None = Field(
+        default=None,
+        description="Одиниця виміру, якщо OLX її вказав",
+        examples=["м²"],
+    )
+    values: list[CategoryFilterValueRead] = Field(
+        default_factory=list,
+        description=(
+            "Допустимі значення — лише для `select` і `multiselect`. У `bool` і "
+            "`range` OLX теж віддає `values`, але там це лейбл і період, а не "
+            "значення параметра, тому список порожній."
+        ),
+    )
+    # `int | float`, а не просто `float`: OLX віддає роки й пробіг цілими, і
+    # перетворення на `float` показало б у формі «1930.0» замість «1930».
+    suggested_ranges: list[int | float] = Field(
+        default_factory=list,
+        description=(
+            "Підказки для числових полів (`option.ranges` від OLX) — саме підказки, "
+            "а не межі: значення поза переліком OLX приймає."
+        ),
+        examples=[[10, 50, 100, 200, 500]],
+    )
+
+
 class CategoryRead(BaseModel):
     """Вузол дерева категорій.
 
@@ -125,3 +227,15 @@ class CategoryList(DictionaryMeta):
     """Відповідь `GET /dictionaries/categories`."""
 
     items: list[CategoryRead] = Field(description="Плоский список вузлів дерева категорій")
+
+
+class CategoryFilterList(DictionaryMeta):
+    """Відповідь `GET /dictionaries/categories/{category_id}/filters`."""
+
+    category_id: int = Field(description="Категорія, про фільтри якої йдеться", examples=[1602])
+    items: list[CategoryFilterRead] = Field(
+        description=(
+            "Фільтри категорії в порядку OLX. **Порожній список — нормальна "
+            "відповідь**, а не 404: у частини категорій фільтрів немає взагалі."
+        )
+    )
