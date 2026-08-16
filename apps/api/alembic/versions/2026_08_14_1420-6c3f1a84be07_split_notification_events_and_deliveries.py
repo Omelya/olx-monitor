@@ -26,7 +26,14 @@ Y»), доставку (`channel_id`, `sent_at`, `error`) і ключ ідемп
 ⚠️ `downgrade` **втрачає** події типів, яких стара схема не вміла (усе, крім
 `new_listing`), і зводить кілька доставок однієї події до однієї: у старій
 таблиці колонка каналу одна. Це не недогляд, а наслідок того, що стара схема
-менш виразна; на `new_listing`-даних відкат повністю симетричний.
+менш виразна.
+
+На `new_listing`-даних з однією доставкою на подію цикл «відкотили →
+накотили» відновлює **самі події байт у байт**, а доставки — з точністю до
+одного поля: `channel_type` доставки, яка не посилається на живий канал
+(`channel_id IS NULL`), не відновлюється — у старій схемі його ніде тримати.
+Практично це доставки в уже видалений канал; історія лишається, зникає лише
+позначка, чим саме воно їхало.
 
 Revision ID: 6c3f1a84be07
 Revises: 4b1c7a9d20e5
@@ -65,10 +72,22 @@ notification_delivery_status = postgresql.ENUM(
     "pending", "sent", "failed", name="notification_delivery_status", create_type=False
 )
 
-#: Текст, яким доставка позначала «надсилати нікуди» до цієї міграції. Єдиний
-#: спосіб відрізнити «Telegram не підключений» від справжнього збою в старих
-#: даних — саме він, бо машиночитної причини тоді не існувало.
-LEGACY_NO_CHANNEL_ERROR = "Немає активного каналу доставки: Telegram не підключений"
+#: Тексти, якими доставка позначала «надсилати нікуди». Єдиний спосіб
+#: відрізнити «каналу немає» від справжнього збою в старих даних — саме вони,
+#: бо машиночитної причини тоді не існувало.
+#:
+#: Перший — текст до цієї міграції, коли каналом був лише Telegram. Другий —
+#: текст, який пише вже НОВИЙ код (`app/services/delivery.py`, `NO_CHANNEL_ERROR`),
+#: і потрібен він через відкат: `downgrade` зносить колонку `failure`, тож після
+#: пари «відкотили → накотили назад» причина відновлюється рівно з цього тексту.
+#: Без другого рядка такий цикл мовчки перетворював би `no_channel` на
+#: `send_failed` — тобто «канал не підключений» в UI ставало б «збій відправки».
+#: Рядки задубльовані навмисно: міграція не має імпортувати код застосунку, бо
+#: той міняється, а вже застосована міграція — ні.
+LEGACY_NO_CHANNEL_ERRORS = (
+    "Немає активного каналу доставки: Telegram не підключений",
+    "Немає активного каналу доставки: жоден канал не підключений",
+)
 
 
 def upgrade() -> None:
@@ -178,7 +197,8 @@ def upgrade() -> None:
                 n.error,
                 CASE
                     WHEN n.delivery_status <> 'failed' THEN NULL
-                    WHEN n.error = :no_channel THEN 'no_channel'::notification_delivery_failure
+                    WHEN n.error = ANY(:no_channel)
+                        THEN 'no_channel'::notification_delivery_failure
                     ELSE 'send_failed'::notification_delivery_failure
                 END,
                 n.created_at
@@ -186,7 +206,7 @@ def upgrade() -> None:
             LEFT JOIN notification_channels AS c ON c.id = n.channel_id
             WHERE n.delivery_status <> 'pending'
             """
-        ).bindparams(no_channel=LEGACY_NO_CHANNEL_ERROR)
+        ).bindparams(no_channel=list(LEGACY_NO_CHANNEL_ERRORS))
     )
 
     # ──────────────── подія більше не знає про канал доставки ────────────────
