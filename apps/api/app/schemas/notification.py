@@ -15,6 +15,19 @@
 Оголошення без жодного зліпка — штатний випадок (рядок міг з'явитися в базі не
 через `ListingStore`): тоді «ціна на момент сповіщення» невідома, обидва
 прапорці `false`, і жодна ознака зміни не вигадується.
+
+Подій при цьому два типи, і плутати їх не можна. `new_listing` — «фільтр
+знайшов оголошення»; `price_drop` — «у вже надісланому впала ціна», і в такому
+рядку є `price_drop` із обома цінами. Це не те саме, що `price_changed`:
+перший — те, **про що ми сповістили**, другий — те, що сталося з оголошенням
+**після** сповіщення й нікому не надсилалося.
+
+Друга ідея — **доставок у однієї події кілька**. Користувач із Telegram і
+поштою отримує обидва повідомлення, і статуси в них можуть розійтися. Тому в
+рядку два рівні: `delivery_status`/`sent_at`/`failure` — підсумок («доїхало хоч
+кудись?»), а `deliveries` — по рядку на канал із власним статусом і причиною
+невдачі. Підсумок рахує не клієнт: за ним ще й фільтрують, і рахувати його на
+завантаженій сторінці означало б зламати пагінацію.
 """
 
 from __future__ import annotations
@@ -26,7 +39,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import DeliveryStatus, ListingStatus
+from app.models import ChannelType, DeliveryFailure, DeliveryStatus, ListingStatus, NotificationType
 
 #: Скільки рядків віддається без явного `limit` і скільки максимум.
 DEFAULT_PAGE_SIZE: Final = 20
@@ -46,18 +59,81 @@ class ListingChange(StrEnum):
     DESCRIPTION = "description"
 
 
-class DeliveryFailure(StrEnum):
-    """Чому доставка не вдалася — машиночитно, щоб UI не парсив текст помилки.
+class NotificationDeliveryRead(BaseModel):
+    """Що сталося з подією в одному конкретному каналі.
 
-    Розрізняти ці два випадки важливо: `no_channel` — це не збій сервісу, а
-    «ви ще не підключили Telegram», і показувати його червоним означає лякати
-    користувача власною ж недоробленою настройкою.
+    `channel_id` — `null`, якщо канал уже від'єднали (або доставляти не було
+    куди взагалі). Саме тому поруч є `channel_type`: «поїхало в Telegram» —
+    історичний факт, і він має пережити від'єднання каналу.
     """
 
-    #: Надсилати нікуди: активного каналу доставки немає.
-    NO_CHANNEL = "no_channel"
-    #: Канал був, але відправка не вдалася — деталі в `error`.
-    SEND_FAILED = "send_failed"
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "channel_id": 3,
+                    "channel_type": "telegram",
+                    "status": "sent",
+                    "sent_at": "2026-08-13T18:30:04Z",
+                    "error": None,
+                    "failure": None,
+                }
+            ]
+        }
+    )
+
+    channel_id: int | None = Field(
+        default=None,
+        description="Канал, у який доставляли. `null` — канал від'єднано або його не було.",
+        examples=[3],
+    )
+    channel_type: ChannelType | None = Field(
+        default=None,
+        description="Чим доставляли. `null` — доставляти не було куди.",
+        examples=[ChannelType.TELEGRAM],
+    )
+    status: DeliveryStatus = Field(
+        description="`pending` — у черзі, `sent` — доставлено, `failed` — не вдалося",
+        examples=[DeliveryStatus.SENT],
+    )
+    sent_at: datetime | None = Field(default=None, description="Коли доставили в цей канал (UTC)")
+    error: str | None = Field(default=None, description="Текст помилки доставки в цей канал")
+    failure: DeliveryFailure | None = Field(
+        default=None,
+        description="Причина невдачі, машиночитно",
+        examples=[DeliveryFailure.NO_CHANNEL],
+    )
+
+
+class NotificationPriceDrop(BaseModel):
+    """Про яке саме падіння ми сповістили — «було → стало».
+
+    Береться з самої події (`notifications.event_key`), а не з поточних цін:
+    після сповіщення ціна могла змінитися ще раз, а рядок історії має
+    показувати те, що ми справді надіслали. Різниця в грошах і відсотках
+    рахується там же, де й для повідомлення в канал, — щоб веб і Telegram не
+    округляли по-різному.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "was": "29500.00",
+                    "now": "27800.00",
+                    "currency": "UAH",
+                    "amount": "1700.00",
+                    "percent": "5.8",
+                }
+            ]
+        }
+    )
+
+    was: Decimal = Field(description="Ціна, про яку сповіщали до цього", examples=["29500.00"])
+    now: Decimal = Field(description="Ціна, про яку сповістили тепер", examples=["27800.00"])
+    currency: str | None = Field(default=None, description="Валюта обох цін", examples=["UAH"])
+    amount: Decimal = Field(description="На скільки подешевшало", examples=["1700.00"])
+    percent: Decimal = Field(description="На скільки подешевшало у відсотках", examples=["5.8"])
 
 
 class NotificationFilterRef(BaseModel):
@@ -104,7 +180,12 @@ class NotificationListing(BaseModel):
 
 
 class NotificationRead(BaseModel):
-    """Один рядок історії: що надіслали, чим це закінчилося і що змінилося."""
+    """Один рядок історії: що сталося, чим це закінчилося і що змінилося.
+
+    ⚠️ Доставок у однієї події стільки, скільки в користувача активних каналів.
+    Тому `delivery_status` тут — **підсумок**, а подробиці по кожному каналу —
+    у `deliveries`.
+    """
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -112,10 +193,21 @@ class NotificationRead(BaseModel):
                 {
                     "id": 512,
                     "created_at": "2026-08-13T18:30:00Z",
+                    "type": "new_listing",
                     "delivery_status": "sent",
                     "sent_at": "2026-08-13T18:30:04Z",
                     "error": None,
                     "failure": None,
+                    "deliveries": [
+                        {
+                            "channel_id": 3,
+                            "channel_type": "telegram",
+                            "status": "sent",
+                            "sent_at": "2026-08-13T18:30:04Z",
+                            "error": None,
+                            "failure": None,
+                        }
+                    ],
                     "filter": {"id": 7, "name": "iPhone 15 у Києві до 20 000"},
                     "listing": {
                         "id": 142,
@@ -141,25 +233,43 @@ class NotificationRead(BaseModel):
     created_at: datetime = Field(
         description="Коли сповіщення поставлено в чергу, тобто коли знайшли оголошення (UTC)"
     )
+    type: NotificationType = Field(
+        description=(
+            "Що сталося: `new_listing` — знайдено нове оголошення, "
+            "`price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)"
+        ),
+        examples=[NotificationType.NEW_LISTING],
+    )
     delivery_status: DeliveryStatus = Field(
-        description="`pending` — у черзі, `sent` — доставлено, `failed` — не вдалося",
+        description=(
+            "**Підсумок** по всіх каналах: `pending` — хоч одна доставка ще в черзі, "
+            "`sent` — хоч одна доїхала, `failed` — не доїхала жодна."
+        ),
         examples=[DeliveryStatus.SENT],
     )
     sent_at: datetime | None = Field(
-        default=None, description="Коли доставили (UTC). `null` — ще не доставлено."
+        default=None,
+        description="Коли доставили вперше (UTC). `null` — ще нікуди не доставлено.",
     )
     error: str | None = Field(
         default=None,
-        description="Текст останньої помилки доставки",
-        examples=["Немає активного каналу доставки: Telegram не підключений"],
+        description="Текст останньої помилки доставки; по каналах — у `deliveries`",
+        examples=["Немає активного каналу доставки: жоден канал не підключений"],
     )
     failure: DeliveryFailure | None = Field(
         default=None,
         description=(
             "Причина невдачі, машиночитно. `null` — доставка не провалювалася. "
-            "`no_channel` варто показувати як підказку «підключіть Telegram», а не як помилку."
+            "`no_channel` варто показувати як підказку «підключіть канал», а не як помилку."
         ),
         examples=[DeliveryFailure.NO_CHANNEL],
+    )
+    deliveries: list[NotificationDeliveryRead] = Field(
+        default_factory=list,
+        description=(
+            "Подробиці по кожному каналу — рядок на пару «подія × канал». "
+            "Порожній список — подію ще не встигли розвести по каналах."
+        ),
     )
     filter: NotificationFilterRef = Field(description="Фільтр, який знайшов оголошення")
     listing: NotificationListing = Field(description="Оголошення в поточному стані")
@@ -180,6 +290,14 @@ class NotificationRead(BaseModel):
     )
     description_changed: bool = Field(
         description="Опис оголошення змінювався після сповіщення", examples=[False]
+    )
+    price_drop: NotificationPriceDrop | None = Field(
+        default=None,
+        description=(
+            "Про яке падіння ціни ми сповістили. `null` для всіх подій, крім `price_drop`. "
+            "⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** "
+            "сповіщення, а це — те, про що сповіщення й було."
+        ),
     )
 
 

@@ -2,10 +2,18 @@
 # достатньо `docker compose up`. Що він додає:
 #   • hot reload для api/worker/beat/web (код монтується томом);
 #   • dev-стадії образів (ruff, mypy, watchfiles всередині);
-#   • проброс портів postgres і redis на хост — для psql / redis-cli / GUI.
+#   • проброс портів postgres і redis на хост — для psql / redis-cli / GUI;
+#   • Mailpit — локальний SMTP-сервер, який нічого нікуди не відправляє.
 #
 # На проді цей файл НЕ використовується:
 #   docker compose -f docker-compose.yml up -d --build
+
+# Пошта в dev їде в Mailpit: порт 1025, без TLS і без логіна. Ті самі змінні
+# на проді вказують на smtp.resend.com — різниця саме тут, а не в коді.
+x-mailpit-environment: &mailpit-environment
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_SECURITY: ${SMTP_SECURITY:-none}
 
 services:
   postgres:
@@ -15,6 +23,34 @@ services:
   redis:
     ports:
       - "${REDIS_HOST_PORT:-6379}:6379"
+
+  # ─────────────────────────────── mailpit ───────────────────────────────
+  # Локальна «пошта»: приймає SMTP на 1025 і показує листи на вебі. Нікуди
+  # нічого не пересилає — усе осідає в ньому, тож помилка в адресі коштує
+  # рівно нуль.
+  #
+  # ⚠️ Сервіс ТІЛЬКИ для dev: у docker-compose.yml (прод) його немає й бути не
+  # повинно. Там ті самі змінні вказують на smtp.resend.com, і різниця між
+  # оточеннями — це чотири рядки env, а не гілка в коді.
+  #
+  # Листи видно на http://localhost:${MAILPIT_HTTP_PORT:-8025}
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_HTTP_PORT:-8025}:8025"
+    environment:
+      # Історія листів переживає перезапуск — інакше після `restart` доказова
+      # база «лист дійшов» зникала б разом із контейнером.
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: 500
+      # Автентифікації немає навмисно: це локальний стенд, а зайвий пароль у
+      # dev-конфізі люди обходять, а не запам'ятовують.
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+    volumes:
+      - mailpit-data:/data
+    networks: [backend]
 
   api:
     build:
@@ -30,6 +66,7 @@ services:
       # каталог у самому репо (там же змонтований ./apps/api).
       - ./docs/olx-api/samples:/opt/olx-samples:ro
     environment:
+      <<: *mailpit-environment
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
       # Де тести шукатимуть ці зразки (див. apps/api/tests/olx/conftest.py).
       OLX_SAMPLES_DIR: /opt/olx-samples
@@ -48,6 +85,7 @@ services:
     volumes:
       - ./apps/api:/app
     environment:
+      <<: *mailpit-environment
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
 
   beat:
@@ -63,6 +101,7 @@ services:
     volumes:
       - ./apps/api:/app
     environment:
+      <<: *mailpit-environment
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
 
   bot:
@@ -79,6 +118,7 @@ services:
     volumes:
       - ./apps/api:/app
     environment:
+      <<: *mailpit-environment
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
 
   # Разова задача під профілем (див. базовий файл): у звичайному `up` не бере
@@ -101,3 +141,7 @@ services:
       # Анонімні томи: node_modules і .next з образу не перетираються хостом.
       - /app/node_modules
       - /app/.next
+
+volumes:
+  # Листи Mailpit переживають перезапуск стека — прод-compose про цей том не знає.
+  mailpit-data:

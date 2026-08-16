@@ -5,14 +5,19 @@ COMPOSE      := docker compose
 # Обидва `-f` обов'язкові: варто задати хоч один, і Compose перестає сам
 # підхоплювати docker-compose.override.yml — саме цього прод і потребує.
 COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
+# E2e-стек — це звичайний dev-стек плюс сервіс `e2e` і підняті стелі обмеження
+# частоти (див. docker-compose.e2e.yml).
+COMPOSE_E2E  := docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml
 API          := $(COMPOSE) exec api
 API_RUN      := $(COMPOSE) run --rm --no-deps api
 WEB_RUN      := $(COMPOSE) run --rm --no-deps web
+E2E_RUN      := $(COMPOSE_E2E) run --rm --build e2e
 
-.PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
-        health migrate migration downgrade shell psql redis-cli \
-        test test-verbose test-live generate-api refresh-dictionaries \
-        lint lint-api lint-web format typecheck check clean \
+.PHONY: help env vapid-keys up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
+        mail health migrate migration downgrade shell psql redis-cli \
+        test test-verbose test-live test-e2e test-e2e-report seed-e2e-dictionaries \
+        generate-api refresh-dictionaries \
+        lint lint-api lint-web lint-e2e format typecheck check clean \
         prod-pull prod-migrate prod-up prod-down prod-logs prod-ps prod-health
 
 help: ## Показати цей список команд
@@ -30,6 +35,13 @@ env: ## Створити .env з .env.example і згенерувати JWT_SECR
 		sed "s|^JWT_SECRET_KEY=.*|JWT_SECRET_KEY=$$secret|" .env > "$$tmp" && mv "$$tmp" .env; \
 		echo "Створено .env (JWT_SECRET_KEY згенеровано)"; \
 	fi
+
+# ⚠️ Пара VAPID — одна на застосунок. Замінити її після запуску означає зламати
+# всі наявні підписки: браузер запам'ятовує публічний ключ у момент підписки, і
+# з новим push-сервіс віддає 403. Тому ключі генерує людина один раз і кладе в
+# .env, а не застосунок на старті.
+vapid-keys: ## Згенерувати пару ключів VAPID для web-push (два рядки в .env)
+	@$(API_RUN) python scripts/generate_vapid_keys.py
 
 # ──────────────────────────────── Стек ────────────────────────────────
 up: env ## Підняти весь стек у dev-режимі (hot reload)
@@ -61,6 +73,10 @@ logs-beat: ## Логи Celery beat
 
 logs-bot: ## Логи Telegram-бота
 	$(COMPOSE) logs -f bot
+
+mail: ## Відкрити Mailpit — усі листи, які надіслав dev-стек
+	@echo "Mailpit: http://localhost:$${MAILPIT_HTTP_PORT:-8025}"
+	@open "http://localhost:$${MAILPIT_HTTP_PORT:-8025}" 2>/dev/null || true
 
 health: ## Перевірити GET /health
 	@curl -sS -w "\nHTTP %{http_code}\n" http://localhost:$${API_PORT:-8000}/health
@@ -102,6 +118,32 @@ test-verbose: ## Те саме, але з переліком кожного те
 test-live: ## Тести, які реально ходять в OLX (pytest -m live)
 	$(COMPOSE) run --rm --build api pytest -m live -v
 
+# ────────────────────────── E2e (Playwright) ──────────────────────────
+# Усе — в контейнері: браузера на хості не потрібно. Три кроки перед самим
+# прогоном, і кожен потрібен:
+#   1) стек піднятий і схема свіжа — інакше тести падають на порожній базі;
+#   2) кеш довідників наповнений — інакше форма фільтра піде за категоріями і
+#      містами в ЖИВИЙ OLX (див. scripts/seed_e2e_dictionaries.py);
+#   3) `--build` — щоб образ з тестами був не вчорашній.
+# Готовність Next і прогрів маршрутів робить сам Playwright (global-setup).
+#
+# ⚠️ Піднімає стелі обмеження частоти на `api` (прогін реєструє десятки
+# користувачів з однієї адреси). `make up` повертає звичайні налаштування.
+test-e2e: env ## E2e-тести фронтенду (Playwright у контейнері)
+	$(COMPOSE_E2E) up -d --wait postgres redis api web
+	$(COMPOSE_E2E) exec -T api alembic upgrade head
+	$(COMPOSE_E2E) exec -T api python scripts/seed_e2e_dictionaries.py
+	$(E2E_RUN)
+
+seed-e2e-dictionaries: ## Наповнити кеш довідників (щоб форма не ходила в живий OLX)
+	$(COMPOSE) exec api python scripts/seed_e2e_dictionaries.py
+
+# Звіт лишається на хості (apps/e2e/playwright-report) — його змонтовано томом,
+# тож дивитися можна будь-яким браузером, без Node на машині.
+test-e2e-report: ## Показати шлях до HTML-звіту останнього прогону
+	@echo "HTML-звіт: apps/e2e/playwright-report/index.html"
+	@echo "Відкрити:  open apps/e2e/playwright-report/index.html"
+
 # ───────────────────────── Клієнт до API ──────────────────────────────
 # Типи фронтенду генеруються зі схеми живого API, а не пишуться руками —
 # інакше вони мовчки розійдуться з бекендом. Потрібен піднятий `api`.
@@ -116,7 +158,7 @@ refresh-dictionaries: ## Оновити снімки довідників OLX (�
 	$(API) python scripts/refresh_olx_dictionaries.py
 
 # ──────────────────────────── Якість коду ─────────────────────────────
-lint: lint-api lint-web ## Лінтери на обох застосунках
+lint: lint-api lint-web lint-e2e ## Лінтери на всіх застосунках
 
 lint-api: ## ruff + mypy для apps/api
 	$(API_RUN) ruff check .
@@ -128,14 +170,22 @@ lint-web: ## eslint + prettier + tsc для apps/web
 	$(WEB_RUN) pnpm format:check
 	$(WEB_RUN) pnpm typecheck
 
-format: ## Автоформат обох застосунків
+# Окремого eslint у e2e немає навмисно: тут немає ні React, ні Next, а типи
+# Playwright ловлять помилковий селектор надійніше за будь-яке правило лінтера.
+lint-e2e: ## prettier + tsc для apps/e2e
+	$(COMPOSE_E2E) run --rm --no-deps e2e pnpm format:check
+	$(COMPOSE_E2E) run --rm --no-deps e2e pnpm typecheck
+
+format: ## Автоформат усіх застосунків
 	$(API_RUN) ruff format .
 	$(API_RUN) ruff check --fix .
 	$(WEB_RUN) pnpm format
+	$(COMPOSE_E2E) run --rm --no-deps e2e pnpm format
 
 typecheck: ## mypy + tsc
 	$(API_RUN) mypy
 	$(WEB_RUN) pnpm typecheck
+	$(COMPOSE_E2E) run --rm --no-deps e2e pnpm typecheck
 
 check: lint ## Аліас до lint
 

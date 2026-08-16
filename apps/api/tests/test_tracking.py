@@ -29,7 +29,15 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.locks import ListingCheckCooldown, OlxRequestSlot
-from app.models import Filter, Listing, ListingSnapshot, ListingStatus, Notification, User
+from app.models import (
+    Filter,
+    Listing,
+    ListingSnapshot,
+    ListingStatus,
+    Notification,
+    NotificationType,
+    User,
+)
 from app.olx import Offer, OlxClient
 from app.services.listings import ListingStore
 from app.services.tracking import (
@@ -478,20 +486,29 @@ async def test_repeated_unknown_does_not_grow_the_history(
     assert len(await snapshots(db_session, listing)) == after_first
 
 
-async def test_tracking_creates_no_notifications(
+async def test_tracking_creates_only_price_drops(
     db_session: AsyncSession, olx: FakeOfferApi
 ) -> None:
-    """Ця задача пише історію, а не сповіщення (UNIQUE у `notifications` це й не дасть)."""
+    """Єдине сповіщення, яке породжує трекінг, — «ціна впала».
+
+    «Знайдено нове» лишається за опитуванням фільтра: трекінг ходить по вже
+    відомих оголошеннях, і нового для когось відкрити не може. Ані користувача,
+    ані фільтра він теж не заводить — сповіщає лише тих, хто вже є.
+    Подробиці самої події — у `test_price_drop.py`.
+    """
     published_ago = timedelta(days=2)
     listing = await seed_listing(db_session, 1001, published_ago=published_ago, price=25000)
     await notify(db_session, listing, email="silent@example.com")
     olx.set_active(1001, offer_payload(1001, price=100, created=datetime.now(UTC) - published_ago))
-    before = await count(db_session, Notification)
 
     async with olx.client() as client:
         report = await ListingTracker(db_session, client).run(budget=10)
 
     assert report.changed == 1
-    assert await count(db_session, Notification) == before
+    assert report.price_drops == 1
+    types = list(await db_session.scalars(select(Notification.type).order_by(Notification.id)))
+    assert types == [NotificationType.NEW_LISTING, NotificationType.PRICE_DROP], (
+        "до сповіщення, з якого починався тест, додалася рівно одна подія — і саме про ціну"
+    )
     assert await count(db_session, User) == 1
     assert await count(db_session, Filter) == 1

@@ -1,4 +1,9 @@
-import type { DeliveryStatus, ListingChange, ListingStatus } from "@/lib/api/types";
+import type {
+  DeliveryStatus,
+  ListingChange,
+  ListingStatus,
+  NotificationType,
+} from "@/lib/api/types";
 import { HISTORY_ROUTE } from "@/lib/routes";
 
 /**
@@ -18,6 +23,8 @@ export const PAGE_SIZE = 20;
 
 export interface HistoryQuery {
   filterId: number | null;
+  /** Тип **події**, а не стан оголошення: «про що ми написали». */
+  type: NotificationType | null;
   listingStatus: ListingStatus | null;
   changed: ListingChange | null;
   deliveryStatus: DeliveryStatus | null;
@@ -26,12 +33,14 @@ export interface HistoryQuery {
 
 export type SearchParams = Record<string, string | string[] | undefined>;
 
+const TYPES = ["new_listing", "price_drop"] as const satisfies NotificationType[];
 const LISTING_STATUSES = ["active", "removed", "unknown"] as const satisfies ListingStatus[];
 const CHANGES = ["any", "price", "description"] as const satisfies ListingChange[];
 const DELIVERY_STATUSES = ["pending", "sent", "failed"] as const satisfies DeliveryStatus[];
 
 export const EMPTY_QUERY: HistoryQuery = {
   filterId: null,
+  type: null,
   listingStatus: null,
   changed: null,
   deliveryStatus: null,
@@ -62,6 +71,7 @@ function positiveInt(value: string | string[] | undefined): number | null {
 export function parseHistoryQuery(params: SearchParams): HistoryQuery {
   return {
     filterId: positiveInt(params.filter_id),
+    type: oneOf(params.type, TYPES),
     listingStatus: oneOf(params.listing_status, LISTING_STATUSES),
     changed: oneOf(params.changed, CHANGES),
     deliveryStatus: oneOf(params.delivery_status, DELIVERY_STATUSES),
@@ -75,6 +85,9 @@ export function historyHref(query: HistoryQuery): string {
   const params = new URLSearchParams();
   if (query.filterId !== null) {
     params.set("filter_id", String(query.filterId));
+  }
+  if (query.type !== null) {
+    params.set("type", query.type);
   }
   if (query.listingStatus !== null) {
     params.set("listing_status", query.listingStatus);
@@ -96,6 +109,7 @@ export function historyHref(query: HistoryQuery): string {
 export function isNarrowed(query: HistoryQuery): boolean {
   return (
     query.filterId !== null ||
+    query.type !== null ||
     query.listingStatus !== null ||
     query.changed !== null ||
     query.deliveryStatus !== null
@@ -103,7 +117,7 @@ export function isNarrowed(query: HistoryQuery): boolean {
 }
 
 /** Тільки те, що звужує вибірку: зсув сторінки скидається при зміні фільтра. */
-type Narrowing = Pick<HistoryQuery, "listingStatus" | "changed" | "deliveryStatus">;
+type Narrowing = Pick<HistoryQuery, "type" | "listingStatus" | "changed" | "deliveryStatus">;
 
 export interface HistoryView extends Narrowing {
   id: string;
@@ -114,13 +128,35 @@ export interface HistoryView extends Narrowing {
  * Чипси над списком. Кожен вмикає рівно один параметр — бо саме так їх і
  * читають: «покажи видалені», «покажи, де впала ціна». Комбінації API вміє
  * (і зібраний руками URL спрацює), але в інтерфейсі вони лише плутали б.
+ *
+ * ⚠️ «Ціна впала» і «Ціна змінилася» стоять поруч навмисно, і це **різні**
+ * зрізи. Перший — події, про які ми написали користувачеві (`type`); другий —
+ * оголошення, ціна яких розійшлася з надісланою вже потім (`changed`), і про
+ * це ми не писали нікому. Сплутати їх легко, тому вони й сусіди: різницю видно
+ * одразу, щойно перемкнути.
  */
 export const HISTORY_VIEWS: readonly HistoryView[] = [
-  { id: "all", label: "Усі", listingStatus: null, changed: null, deliveryStatus: null },
-  { id: "active", label: "Активні", listingStatus: "active", changed: null, deliveryStatus: null },
+  { id: "all", label: "Усі", type: null, listingStatus: null, changed: null, deliveryStatus: null },
+  {
+    id: "price_drop",
+    label: "Ціна впала",
+    type: "price_drop",
+    listingStatus: null,
+    changed: null,
+    deliveryStatus: null,
+  },
+  {
+    id: "active",
+    label: "Активні",
+    type: null,
+    listingStatus: "active",
+    changed: null,
+    deliveryStatus: null,
+  },
   {
     id: "removed",
     label: "Видалені",
+    type: null,
     listingStatus: "removed",
     changed: null,
     deliveryStatus: null,
@@ -128,6 +164,7 @@ export const HISTORY_VIEWS: readonly HistoryView[] = [
   {
     id: "price",
     label: "Ціна змінилася",
+    type: null,
     listingStatus: null,
     changed: "price",
     deliveryStatus: null,
@@ -135,6 +172,7 @@ export const HISTORY_VIEWS: readonly HistoryView[] = [
   {
     id: "description",
     label: "Опис змінено",
+    type: null,
     listingStatus: null,
     changed: "description",
     deliveryStatus: null,
@@ -142,6 +180,7 @@ export const HISTORY_VIEWS: readonly HistoryView[] = [
   {
     id: "failed",
     label: "Не надіслані",
+    type: null,
     listingStatus: null,
     changed: null,
     deliveryStatus: "failed",
@@ -152,6 +191,7 @@ export const HISTORY_VIEWS: readonly HistoryView[] = [
 export function activeViewId(query: HistoryQuery): string | null {
   const view = HISTORY_VIEWS.find(
     (candidate) =>
+      candidate.type === query.type &&
       candidate.listingStatus === query.listingStatus &&
       candidate.changed === query.changed &&
       candidate.deliveryStatus === query.deliveryStatus,
@@ -163,6 +203,7 @@ export function activeViewId(query: HistoryQuery): string | null {
 export function viewHref(query: HistoryQuery, view: HistoryView): string {
   return historyHref({
     filterId: query.filterId,
+    type: view.type,
     listingStatus: view.listingStatus,
     changed: view.changed,
     deliveryStatus: view.deliveryStatus,

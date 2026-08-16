@@ -9,7 +9,13 @@ import {
   tokenCookies,
   type TokenCookie,
 } from "@/lib/auth/tokens";
-import { DEFAULT_AUTHED_ROUTE, GUEST_ROUTES, LOGIN_ROUTE, safeNextPath } from "@/lib/routes";
+import {
+  DEFAULT_AUTHED_ROUTE,
+  GUEST_ROUTES,
+  LOGIN_ROUTE,
+  PUBLIC_ROUTES,
+  safeNextPath,
+} from "@/lib/routes";
 
 /**
  * Воротар маршрутів і проактивне оновлення токена.
@@ -33,8 +39,12 @@ function isPrefetch(request: NextRequest): boolean {
   );
 }
 
+function matches(pathname: string, routes: readonly string[]): boolean {
+  return routes.some((route) => pathname === route || pathname.startsWith(`${route}/`));
+}
+
 function isGuestRoute(pathname: string): boolean {
-  return GUEST_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`));
+  return matches(pathname, GUEST_ROUTES);
 }
 
 function applyCookies(response: NextResponse, cookies: readonly TokenCookie[]): NextResponse {
@@ -46,6 +56,14 @@ function applyCookies(response: NextResponse, cookies: readonly TokenCookie[]): 
 
 export async function middleware(request: NextRequest): Promise<NextResponse> {
   const { pathname, search } = request.nextUrl;
+
+  // Сторінки за посиланнями з листів — до будь-яких перевірок сесії: обмін
+  // одноразового коду на дію не має залежати від того, залогінений браузер
+  // чи ні, а зайвий обмін refresh-токена тут коштував би людині сесії.
+  if (matches(pathname, PUBLIC_ROUTES)) {
+    return NextResponse.next();
+  }
+
   const guestRoute = isGuestRoute(pathname);
 
   const accessToken = request.cookies.get(ACCESS_TOKEN_COOKIE)?.value;

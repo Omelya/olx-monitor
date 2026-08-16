@@ -13,6 +13,7 @@ export function listNotifications(query: HistoryQuery): Promise<ApiResult<Notifi
       params: {
         query: {
           filter_id: query.filterId ?? undefined,
+          type: query.type ?? undefined,
           listing_status: query.listingStatus ?? undefined,
           changed: query.changed ?? undefined,
           delivery_status: query.deliveryStatus ?? undefined,

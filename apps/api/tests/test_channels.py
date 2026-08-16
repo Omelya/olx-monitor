@@ -22,11 +22,13 @@ from app.api.deps import get_telegram_transport
 from app.core.config import settings
 from app.main import app
 from app.models import (
+    ChannelType,
     DeliveryStatus,
     Filter,
     Listing,
     Notification,
     NotificationChannel,
+    NotificationDelivery,
     TelegramAccount,
 )
 from app.services.telegram_link import link_telegram_chat
@@ -327,13 +329,20 @@ async def test_disconnect_keeps_the_delivery_history(
     instance = Filter(user_id=user_id, name="фільтр", params={"query": "iphone"})
     db_session.add_all([listing, instance])
     await db_session.flush()
+    notification = Notification(
+        user_id=user_id,
+        filter_id=instance.id,
+        listing_id=listing.id,
+        delivery_status=DeliveryStatus.SENT,
+    )
+    db_session.add(notification)
+    await db_session.flush()
     db_session.add(
-        Notification(
-            user_id=user_id,
-            filter_id=instance.id,
-            listing_id=listing.id,
+        NotificationDelivery(
+            notification_id=notification.id,
             channel_id=channel_id,
-            delivery_status=DeliveryStatus.SENT,
+            channel_type=ChannelType.TELEGRAM,
+            status=DeliveryStatus.SENT,
         )
     )
     await db_session.commit()
@@ -341,9 +350,13 @@ async def test_disconnect_keeps_the_delivery_history(
     assert (await client.delete(f"/channels/{channel_id}", headers=headers)).status_code == 204
 
     notification = (await db_session.scalars(select(Notification))).one()
-    # `channel_id` — ON DELETE SET NULL, сам рядок лишається (docs/schema.md).
-    assert notification.channel_id is None
     assert notification.delivery_status is DeliveryStatus.SENT
+    # `channel_id` доставки — ON DELETE SET NULL, сам рядок лишається, а `чим
+    # доставили` переживає від'єднання окремою колонкою (docs/schema.md).
+    delivery = (await db_session.scalars(select(NotificationDelivery))).one()
+    assert delivery.channel_id is None
+    assert delivery.channel_type is ChannelType.TELEGRAM
+    assert delivery.status is DeliveryStatus.SENT
 
 
 async def test_disconnect_of_a_foreign_channel_is_404(

@@ -39,8 +39,8 @@ from app.schemas.filter import (
     SortBy,
 )
 from app.schemas.notification import (
-    DeliveryFailure,
     ListingChange,
+    NotificationDeliveryRead,
     NotificationFilterRef,
     NotificationListing,
     NotificationPage,
@@ -54,7 +54,6 @@ __all__ = [
     "ChannelTestResult",
     "CityList",
     "CityRead",
-    "DeliveryFailure",
     "DictionarySource",
     "DistrictList",
     "DistrictRead",
@@ -68,6 +67,7 @@ __all__ = [
     "LoginRequest",
     "LogoutRequest",
     "NotificationChannelRead",
+    "NotificationDeliveryRead",
     "NotificationFilterRef",
     "NotificationListing",
     "NotificationPage",
