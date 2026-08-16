@@ -81,6 +81,16 @@ services:
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
 
+  # Разова задача під профілем (див. базовий файл): у звичайному `up` не бере
+  # участі, але якщо її колись запустять локально — хай бере dev-образ, а не
+  # збирає прод-стадію заради одного `alembic upgrade head`.
+  migrate:
+    build:
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-api:dev
+    volumes:
+      - ./apps/api:/app
+
   web:
     build:
       target: dev

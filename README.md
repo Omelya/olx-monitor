@@ -58,10 +58,17 @@ apps/
       middleware.ts  # редіректи за станом сесії + оновлення access-токена
 docs/
   schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
+  deploy.md       # bootstrap VPS з нуля, GitHub Secrets, діагностика деплою
 docker/           # Dockerfile.api, Dockerfile.web
+deploy/
+  traefik/        # ad-monitor.yml — роут домену для Traefik на VPS
 docker-compose.yml           # базовий стек (prod-подібний)
 docker-compose.override.yml  # dev: hot reload + проброс портів postgres/redis
+docker-compose.prod.yml      # прод-оверлей: образи з GHCR, публікація на loopback
+scripts/
+  bootstrap-vps.sh # ідемпотентний bootstrap чистого VPS під деплой
 Makefile
+.github/workflows/ # ci.yml (lint/test/typecheck), deploy.yml (build + SSH-деплой)
 ```
 
 ## Вимоги
@@ -585,14 +592,17 @@ make format      # автоформат обох
 | Змінна | Навіщо |
 | ------ | ------ |
 | `COMPOSE_PROJECT_NAME` | Префікс імен контейнерів і томів — дозволяє тримати кілька стеків на одному VPS |
-| `ENVIRONMENT` | `local`/`dev`/`staging`/`prod`; світиться в логах і `/health` |
+| `ENVIRONMENT` | `local`/`dev`/`staging`/`prod`; світиться в логах і `/health`. На проді саме `prod` робить порожній `JWT_SECRET_KEY` фатальним |
 | `LOG_LEVEL` | Рівень логування для api, worker і beat |
+| `DOMAIN` | Домен сайту голим хостом, без схеми й слеша. Маршрутизує на нього Traefik на VPS, а тут значення потрібне для `CORS_ORIGINS`, `NEXT_PUBLIC_API_URL` і зовнішньої перевірки https на деплої. Прод-оверлей вимагає його явно й без нього не стартує |
+| `IMAGE_REGISTRY` | Префікс імені образів у реєстрі, до суфікса `-api`/`-web`. Тільки нижній регістр — GHCR інших імен не приймає |
+| `IMAGE_TAG` | Тег образів; на деплої — SHA коміту, щоб було видно, що саме крутиться |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Ідуть і в контейнер postgres, і в API — з них збирається DSN |
-| `POSTGRES_HOST_PORT` | Порт postgres на хості (тільки dev, для psql/GUI) |
+| `POSTGRES_HOST_PORT` | Порт postgres на хості (тільки dev, для psql/GUI): проброс живе в override, а він на проді не підхоплюється |
 | `REDIS_DB` | Номер бази Redis для брокера й кешу |
 | `REDIS_HOST_PORT` | Порт redis на хості (тільки dev, для redis-cli) |
-| `API_PORT` | Порт API на хості |
-| `CORS_ORIGINS` | Origin-и, яким дозволено CORS; кілька — через кому |
+| `API_PORT` | Порт API на хості. Тільки dev: прод-оверлей знімає публікацію порту зовсім |
+| `CORS_ORIGINS` | Origin-и, яким дозволено CORS; кілька — через кому. На проді ні на що не впливає: браузер в API не ходить, а на server-to-server запити CORS не поширюється |
 | `FILTER_SCHEDULER_INTERVAL_SECONDS` | Крок сітки планувальника: як часто beat питає «кому пора» (не плутати з періодичністю самого фільтра) |
 | `OLX_MAX_PAGES_PER_POLL` | Скільки сторінок максимум дочитувати за прохід, поки найстаріше оголошення сторінки невідоме |
 | `OLX_MAX_CONCURRENT_REQUESTS` | Глобальна межа одночасних запитів до OLX на весь воркер |
@@ -621,9 +631,9 @@ make format      # автоформат обох
 | `OLX_MAX_RETRIES` | Скільки разів повторити запит після 5xx/429/мережевого збою |
 | `DICTIONARY_CACHE_TTL_SECONDS` | Скільки довідник вважається свіжим (7 днів) |
 | `DICTIONARY_CACHE_RETENTION_SECONDS` | Скільки він лежить у Redis як резерв (90 днів) |
-| `WEB_PORT` | Порт фронтенду на хості |
-| `NEXT_PUBLIC_API_URL` | URL API так, як його бачить **браузер**. Вшивається в бандл на збірці → після зміни треба `docker compose build web` |
-| `API_INTERNAL_URL` | URL API так, як його бачить **контейнер web** (server-side fetch у docker-мережі) |
+| `WEB_PORT` | Порт фронтенду на хості. Теж тільки dev: на проді оверлей перебиває публікацію на `127.0.0.1:3030`, куди й ходить Traefik |
+| `NEXT_PUBLIC_API_URL` | Рудимент тих часів, коли браузер ходив в API напряму. Лишився як запасний варіант для `API_INTERNAL_URL` і як build-arg образу web; прод-логіку на ньому будувати не треба |
+| `API_INTERNAL_URL` | URL API так, як його бачить **контейнер web** (server-side fetch у docker-мережі). Це і є справжній шлях до бекенду — і локально, і на проді |
 
 Хости й порти самих `postgres`/`redis` усередині мережі задані в `docker-compose.yml`
 константами — у `.env` їх немає навмисно, щоб не було двох джерел правди.
@@ -635,14 +645,75 @@ Compose автоматично підхоплює `docker-compose.override.yml`,
 `--reload`, Celery перезапускається через `watchfiles`, Next.js у dev-режимі,
 порти postgres і redis прокинуті на хост.
 
-На сервері override треба вимкнути явно:
+На сервері override вимикається сам: варто задати хоч один `-f`, і Compose
+перестає його підхоплювати. Прод-контур — це базовий файл плюс оверлей
+[`docker-compose.prod.yml`](docker-compose.prod.yml):
 
 ```bash
-docker compose -f docker-compose.yml up -d --build   # або: make prod-up
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
-Тоді збираються `prod`-стадії образів: API під non-root користувачем, Next.js —
-standalone-збірка на `node server.js`.
+Руками цього писати не треба — усі цілі `prod-*` уже містять обидва `-f`:
+
+```bash
+make prod-pull      # завантажити образи з GHCR (IMAGE_TAG з .env)
+make prod-migrate   # alembic upgrade head тим самим образом; треба лише postgres
+make prod-up        # підняти стек із уже завантажених образів
+make prod-health    # /health в API і сторінка web — через loopback-порти
+make prod-ps        # статус
+make prod-logs      # логи (make prod-logs s=web — окремий сервіс)
+make prod-down      # зупинити (дані в томах лишаються)
+```
+
+Чим прод відрізняється від dev, окрім `prod`-стадій образів (API під non-root
+користувачем, Next.js — standalone-збірка на `node server.js`):
+
+- **Нічого не збирається на місці.** Образи готує CI й кладе в GHCR, VPS робить
+  лише `pull`: збірка Next.js їсть 1–2 ГБ RAM, і на VPS їй не місце. Оверлей
+  прибирає секції `build:` зовсім — на сервері немає ні `apps/`, ні `docker/`.
+- **Назовні не дивиться ніхто з цього стека.** Єдина точка входу на VPS —
+  спільний Traefik v3 (`/root/traefik`, `network_mode: host`): він тримає
+  80/443, бере сертифікат Let's Encrypt і маршрутизує домен на web. Роут під
+  версійним контролем — [`deploy/traefik/ad-monitor.yml`](deploy/traefik/ad-monitor.yml);
+  на сервері це `/root/traefik/dynamic/ad-monitor.yml`, і Traefik підхоплює
+  зміни без рестарту. Там же middleware'и зі стисненням і security-заголовками.
+- **api і web публікуються рівно на loopback** — `127.0.0.1:8010` і
+  `127.0.0.1:3030`. У web у цей порт ходить Traefik; порт api відкритий лише
+  для `make prod-health` і ручної діагностики з самого VPS, роутера на нього
+  в Traefik немає. Браузер в API не ходить ніколи: клієнтський код б'є у Route
+  Handlers самого Next.js (`/api/auth/*`, `/api/dictionaries/*`), а ті вже
+  роблять server-side запит на `API_INTERNAL_URL` усередині мережі `backend`.
+- **Міграції — окремим кроком до `up`**, інакше свіжий api стартує на старій
+  схемі. `make prod-migrate` піднімає лише postgres і ганяє `alembic upgrade
+  head` тим самим образом, що поїде в рантайм; контейнер після себе не лишає,
+  а ненульовий код виходу валить деплой.
+
+Порядок на деплої, відповідно, такий:
+
+```bash
+make prod-pull && make prod-migrate && make prod-up && make prod-health
+```
+
+На сервер при цьому кладуться лише `docker-compose.yml`,
+`docker-compose.prod.yml`, `Makefile` і `.env` — вихідників там немає. Роут
+Traefik їде окремо, у `/root/traefik/dynamic/`, і до бандла деплою не входить.
+
+> Оверлей використовує теги `!reset` і `!override`, тому потрібен Docker
+> Compose ≥ 2.24. На старішій версії він не прочитається зовсім — і це
+> навмисно краще, ніж мовчки піднятий стек із відкритим портом 8000.
+
+## Деплой
+
+Push у `main` проходить CI, збирає образи `api` і `web` у GHCR під тегом SHA
+коміту й котить їх на VPS по SSH: `.github/workflows/deploy.yml` (гейт —
+`.github/workflows/ci.yml`, той самий workflow, що й на PR). VPS сам нічого
+не збирає — лише тягне готові образи.
+
+Як підняти чистий VPS під це (Docker, SSH-ключ для Actions, файрвол, DNS),
+що завести в GitHub Secrets (окремо — `PROD_ENV`, це весь файл `.env`
+одним блоком) і як діагностувати перший деплой — детально в
+[`docs/deploy.md`](docs/deploy.md). Частину bootstrap-кроків автоматизує
+[`scripts/bootstrap-vps.sh`](scripts/bootstrap-vps.sh).
 
 ## Що далі
 

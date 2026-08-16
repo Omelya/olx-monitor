@@ -2,7 +2,9 @@
 SHELL := /bin/bash
 
 COMPOSE      := docker compose
-COMPOSE_PROD := docker compose -f docker-compose.yml
+# Обидва `-f` обов'язкові: варто задати хоч один, і Compose перестає сам
+# підхоплювати docker-compose.override.yml — саме цього прод і потребує.
+COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
 API          := $(COMPOSE) exec api
 API_RUN      := $(COMPOSE) run --rm --no-deps api
 WEB_RUN      := $(COMPOSE) run --rm --no-deps web
@@ -10,7 +12,8 @@ WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 .PHONY: help env up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
         health migrate migration downgrade shell psql redis-cli \
         test test-verbose test-live generate-api refresh-dictionaries \
-        lint lint-api lint-web format typecheck check clean
+        lint lint-api lint-web format typecheck check clean \
+        prod-pull prod-migrate prod-up prod-down prod-logs prod-ps prod-health
 
 help: ## Показати цей список команд
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -137,11 +140,49 @@ typecheck: ## mypy + tsc
 check: lint ## Аліас до lint
 
 # ─────────────────────────────── Прод ─────────────────────────────────
-prod-up: ## Підняти стек у prod-режимі (без override)
-	$(COMPOSE_PROD) up -d --build
+# Образи збирає CI й кладе в GHCR — тут їх лише тягнуть. Ці цілі викликає
+# деплой-скрипт, тому кожна самодостатня; порядок на деплої такий:
+#
+#   make prod-pull && make prod-migrate && make prod-up && make prod-health
+#
+# Міграції — окремим кроком ПЕРЕД `up`: інакше свіжий api стартує на старій
+# схемі. Потрібен лише живий postgres, і `prod-migrate` піднімає його сам.
 
-prod-down: ## Зупинити prod-стек
+prod-pull: ## Завантажити прод-образи з реєстру (IMAGE_TAG з .env)
+	$(COMPOSE_PROD) pull
+
+prod-migrate: ## Застосувати міграції прод-образом (потрібен лише postgres)
+	$(COMPOSE_PROD) run --rm migrate
+
+# `--remove-orphans` обов'язковий: контейнери сервісів, які зникли з
+# compose-файлів (як свого часу caddy), звичайний `up -d` не чіпає — вони
+# лишаються жити й тримати свої порти.
+prod-up: ## Підняти прод-стек з уже завантажених образів (без збірки)
+	$(COMPOSE_PROD) up -d --remove-orphans
+
+prod-down: ## Зупинити прод-стек (дані в томах лишаються)
 	$(COMPOSE_PROD) down
+
+prod-ps: ## Статус прод-сервісів
+	$(COMPOSE_PROD) ps
+
+prod-logs: ## Логи прод-стека (make prod-logs s=web — окремий сервіс)
+	$(COMPOSE_PROD) logs -f $(s)
+
+# Через loopback, а не зсередини мережі: прод-оверлей публікує api і web рівно
+# на 127.0.0.1 (див. docker-compose.prod.yml), і перевіряти треба саме ті
+# адреси — у web ходить Traefik з хоста через ту саму. Значення мають збігатися
+# з `ports:` в оверлеї; тримаємо їх тут змінними, щоб розбіжність було видно.
+PROD_API_ADDR := 127.0.0.1:8010
+PROD_WEB_ADDR := 127.0.0.1:3030
+
+# Публічну сторону перевіряють ззовні, повз цю ціль: curl -I https://$DOMAIN
+# (200 або 307 на /login і валідний TLS від Traefik).
+prod-health: ## Перевірити живий стек: /health в API і сторінка web (через loopback)
+	@curl -fsS -o /dev/null -w "api  http://$(PROD_API_ADDR)/health → %{http_code}\n" \
+		--max-time 10 http://$(PROD_API_ADDR)/health
+	@curl -fsS -o /dev/null -w "web  http://$(PROD_WEB_ADDR)/       → %{http_code}\n" \
+		--max-time 10 http://$(PROD_WEB_ADDR)/
 
 # ─────────────────────────────── Прибирання ───────────────────────────
 clean: ## Знести контейнери РАЗОМ із томами (дані буде втрачено!)

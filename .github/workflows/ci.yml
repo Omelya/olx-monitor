@@ -1,0 +1,312 @@
+name: CI
+
+# Тригери:
+# - pull_request: перевірка кожного PR перед мерджем.
+# - workflow_call: цей самий набір джоб вбудовується в .github/workflows/deploy.yml
+#   через `uses: ./.github/workflows/ci.yml`, і деплой висить на ньому через
+#   `needs:` — без дублювання визначення джоб.
+#
+# Тригера `push: [main]` тут навмисно НЕМАЄ: push у main ловить deploy.yml і
+# проганяє CI першою ж стадією. Якби `push` лишився й тут, на один push ішли б
+# два незалежні прогони тих самих джоб — один як гейт деплою, другий просто так.
+#
+# ⚠️ Тут раніше стояла порада вішати деплой на `on.workflow_run` із перевіркою
+# `github.event.workflow_run.conclusion`. Вона СКАСОВАНА — зв'язка робиться через
+# `uses:` + `needs:`. Чому не `workflow_run`:
+#   • він запускається з версії файла на дефолтній гілці, а не з тієї, що в коміті;
+#   • не асоціюється з комітом як нормальний check — у PR його не видно;
+#   • змушує вручну вибирати `head_sha`/`head_branch` і чекіт `conclusion`;
+#   • нічого не блокує — між «CI зелений» і «деплой почався» лишається вікно
+#     на гонку з наступним пушем.
+# У `needs:` жодної з цих проблем немає: червоний CI просто не пускає далі.
+on:
+  pull_request:
+  workflow_call:
+
+# Мінімальні права: цей workflow тільки читає код і нічого нікуди не пише.
+permissions:
+  contents: read
+
+# Три пуші поспіль в одну гілку/PR не повинні тримати чергу — скасовуємо
+# попередній незавершений запуск для того самого ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # uv.lock/pnpm-lock.yaml закомічені — фіксуємо версії менеджерів пакетів тут,
+  # а не покладаємось на PATH раннера.
+  UV_VERSION: "0.9.x"
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  lint-api:
+    name: lint-api
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Встановити Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Встановити залежності
+        run: uv sync --frozen
+
+      - name: ruff check
+        run: uv run ruff check .
+
+      - name: ruff format --check
+        run: uv run ruff format --check .
+
+      - name: mypy
+        run: uv run mypy
+
+  test-api:
+    name: test-api
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: olx
+          POSTGRES_PASSWORD: olx
+          POSTGRES_DB: olx_monitor
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U olx -d olx_monitor"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ENVIRONMENT: local
+      # Тестова база створюється самими тестами (потрібне право CREATE
+      # DATABASE) — підключення спершу йде до службової бази `postgres`,
+      # тому користувач/пароль ті самі, що й для service-контейнера вище.
+      TEST_DATABASE_URL: postgresql+asyncpg://olx:olx@localhost:5432/olx_monitor_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Встановити Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Встановити залежності
+        run: uv sync --frozen
+
+      # Маркер `live` вимкнений через `-m 'not live'` у addopts (pyproject.toml)
+      # — не переозначаємо `-m` тут, бо пізніший `-m` перекрив би дефолтний і
+      # тести почали б ходити в справжній OLX.
+      - name: pytest
+        run: uv run pytest
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/web/package.json
+
+      - name: Встановити Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Встановити залежності
+        run: pnpm install --frozen-lockfile
+
+      - name: eslint
+        run: pnpm lint
+
+      - name: prettier --check
+        run: pnpm format:check
+
+      - name: tsc --noEmit
+        run: pnpm typecheck
+
+  # ──────────────────────────── compose-config ────────────────────────────
+  # Прод-оверлей знімає `build:` і перевизначає `ports:` ПОСЕРВІСНО —
+  # автоматично це не працює. Додав хтось у docker-compose.yml новий сервіс із
+  # `ports:` — і той порт мовчки виїде на 0.0.0.0, тобто на публічний IP VPS,
+  # бо в docker-compose.prod.yml для нього немає рядка `ports: !reset []`.
+  #
+  # Єдина точка входу в прод — спільний Traefik на хості VPS. Сам стек має
+  # світити рівно двома біндингами і рівно в loopback: api → 127.0.0.1:8010
+  # (health і ручна діагностика з самого VPS), web → 127.0.0.1:3030 (туди
+  # ходить Traefik). Машинний еквівалент критерію «`ss -ltnp` на сервері не
+  # показує жодного 0.0.0.0» — саме те, що перевіряють кроки нижче.
+  #
+  # Читаємо `docker compose config --format json` через jq, а не грепаємо
+  # YAML: у JSON уже враховані обидва файли, теги !reset/!override, анкери й
+  # дефолти змінних — тобто рівно те, що поїде на сервер. Форма елемента
+  # `ports`: {"mode","host_ip","target","published","protocol"}, причому
+  # host_ip у JSON ВІДСУТНІЙ, якщо його не написали в біндингу. Тому
+  # «на всіх інтерфейсах» виглядає як null, а не як "0.0.0.0", і перевірка
+  # порівнює саме з "127.0.0.1", а не шукає рядок "0.0.0.0".
+  #
+  # Джоба в ci.yml (а не в deploy.yml) навмисно: діру треба ловити на PR, а не
+  # після мерджу в main.
+  compose-config:
+    name: compose-config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Прод-конфіг: назовні лише loopback (api 8010, web 3030), ніде немає build:"
+        env:
+          # DOMAIN оголошений у docker-compose.prod.yml як `${DOMAIN:?}` —
+          # порожній валить сам `config` ще до наших перевірок. Значення
+          # фіктивне: `config` тільки рендерить YAML і нікуди не ходить.
+          DOMAIN: example.invalid
+        run: |
+          set -euo pipefail
+
+          config="$RUNNER_TEMP/prod-config.json"
+          # `--profile migrate` — інакше сервіс migrate випав би з рендеру й
+          # лишився без перевірки (він теж на прод-образі).
+          docker compose --profile migrate \
+            -f docker-compose.yml -f docker-compose.prod.yml \
+            config --format json > "$config"
+
+          fail=0
+
+          # Спершу просто друкуємо картину: коли джоба почервоніє, це перше,
+          # на що дивиться людина.
+          echo "▸ що публікує прод-рендер:"
+          jq -r '.services | to_entries[]
+            | "    \(.key): " + ((.value.ports // [])
+                | map("\(.host_ip // "БЕЗ host_ip"):\(.published // "?")->\(.target)/\(.protocol // "tcp")")
+                | if length == 0 then "—" else join(", ") end)
+          ' "$config"
+
+          # ── 1. Порти на хост публікують РІВНО api і web ────────────────────
+          extra=$(jq -r '.services | to_entries[]
+            | select(.key != "api" and .key != "web")
+            | select(((.value.ports // []) | length) > 0)
+            | "\(.key) → " + ((.value.ports
+                | map("\(.host_ip // "0.0.0.0"):\(.published // "?")->\(.target)"))
+                | join(", "))
+          ' "$config")
+          if [ -n "$extra" ]; then
+            echo "::error::Порти на хост публікує хтось, крім api і web. У прод-контурі це діра: до сервісу можна достукатися повз Traefik, а postgres/redis/worker назовні не потрібні взагалі. Додай цим сервісам 'ports: !reset []' у docker-compose.prod.yml:"
+            printf '%s\n' "$extra" | sed 's/^/    /'
+            fail=1
+          fi
+
+          # ── 2. Кожен опублікований порт — рівно на 127.0.0.1 ───────────────
+          # Найважливіша перевірка файла: саме вона тримає критерій «стек не
+          # видно з інтернету». Ловить усі три способи його порушити —
+          # відсутній host_ip, 0.0.0.0 і :: (у JSON вони виглядають як
+          # null, "0.0.0.0" і "::" відповідно).
+          public=$(jq -r '.services | to_entries[]
+            | .key as $svc
+            | (.value.ports // [])[]
+            | select(.host_ip != "127.0.0.1")
+            | "\($svc) → \(.host_ip // "<host_ip не заданий>"):\(.published // "?")->\(.target)"
+          ' "$config")
+          if [ -n "$public" ]; then
+            echo "::error::Порт опублікований не на loopback. Відсутній host_ip, 0.0.0.0 і :: означають «на всіх інтерфейсах», тобто порт видно з інтернету повз Traefik і повз TLS. Пиши біндинг як '127.0.0.1:<порт-хоста>:<порт-контейнера>':"
+            printf '%s\n' "$public" | sed 's/^/    /'
+            fail=1
+          fi
+
+          # ── 3. api → рівно 8010, web → рівно 3030, по одному порту ─────────
+          # Заразом це санітарна перевірка самої джоби: без неї повністю глухий
+          # стек (ніхто нічого не публікує) проходив би перевірки 1–2 зеленим,
+          # хоча Traefik не мав би куди маршрутизувати домен. Номери мають
+          # збігатися з `ports:` в оверлеї, з PROD_API_ADDR/PROD_WEB_ADDR у
+          # Makefile (`make prod-health`) і з роутом у deploy/traefik/.
+          mismatch=$(jq -r --argjson want '{"api": "8010", "web": "3030"}' '
+            . as $cfg
+            | $want | to_entries[]
+            | .key as $svc | .value as $port
+            | ($cfg.services[$svc].ports // []) as $ports
+            | if (($cfg.services | has($svc)) | not) then
+                "\($svc): сервісу немає в прод-рендері зовсім"
+              elif ($ports | length) != 1 then
+                "\($svc): опублікованих портів \($ports | length), має бути рівно 1 (127.0.0.1:\($port))"
+              elif ($ports[0].published != $port) then
+                "\($svc): порт на хості \($ports[0].published), має бути \($port)"
+              else empty end
+          ' "$config")
+          if [ -n "$mismatch" ]; then
+            echo "::error::api і web мають публікувати рівно по одному порту, і саме ті, що чекає решта контуру (Traefik → 127.0.0.1:3030, make prod-health → 127.0.0.1:8010):"
+            printf '%s\n' "$mismatch" | sed 's/^/    /'
+            fail=1
+          fi
+
+          # ── 4. Склад стека — рівно очікуваний ──────────────────────────────
+          # Звіряємо повний список сервісів, а не шукаємо конкретне ім'я.
+          # Причина: власний реверс-проксі зі стека прибраний (його роль тепер
+          # у Traefik на хості), і повернутися він не має — два процеси на
+          # 80/443 просто не піднімуться. Список ловить і це, і будь-який новий
+          # сервіс, доданий у базовий файл повз цю джобу: йому теж потрібні
+          # 'build: !reset null' і 'ports: !reset []'.
+          expected="api beat bot migrate postgres redis web worker"
+          actual=$(jq -r '.services | keys | join(" ")' "$config")
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Склад прод-стека змінився. Очікувалось: $expected. У рендері: $actual. Якщо сервіс доданий свідомо — онови список у цій джобі й переконайся, що в docker-compose.prod.yml він має 'build: !reset null' і 'ports: !reset []'."
+            fail=1
+          fi
+
+          # ── 5. `make prod-health` б'є в ті самі адреси ──────────────────────
+          # Номери портів живуть у трьох місцях: прод-оверлей (перевірений
+          # вище), Makefile (PROD_API_ADDR/PROD_WEB_ADDR — по них ходить
+          # `make prod-health`, а його кличе деплой) і ця джоба. Розбіжність
+          # дає найгірший зі сценаріїв: зелений деплой, у якому перевірка
+          # здоров'я стукає в порожнечу. Тому звіряємо машинно.
+          #
+          # awk, а не `grep | head`: без пайпа немає й ризику, що SIGPIPE
+          # уб'є присвоєння під `set -o pipefail`, лишивши крок без логу.
+          for pair in "PROD_API_ADDR=127.0.0.1:8010" "PROD_WEB_ADDR=127.0.0.1:3030"; do
+            var="${pair%%=*}"
+            want="${pair#*=}"
+            got=$(awk -v v="$var" 'match($0, "^" v "[ \t]*:=") {
+              s = substr($0, RLENGTH + 1); sub(/#.*/, "", s); gsub(/[ \t]/, "", s); print s; exit }' Makefile)
+            if [ "$got" != "$want" ]; then
+              echo "::error::Makefile: $var = '${got:-<не знайдено>}', а прод-оверлей публікує '$want'. 'make prod-health' (його в петлі кличе деплой) стукав би не туди — і деплой або вічно червонів би, або зеленів на мертвому стеку."
+              fail=1
+            fi
+          done
+
+          # ── 6. Ніде не лишилось build: ─────────────────────────────────────
+          builds=$(jq -r '.services | to_entries[] | select(.value.build != null) | .key' "$config")
+          if [ -n "$builds" ]; then
+            echo "::error::У прод-конфігу лишився build: — на VPS немає вихідників, збирати там нема з чого. Додай цим сервісам 'build: !reset null' у docker-compose.prod.yml:"
+            printf '%s\n' "$builds" | sed 's/^/    /'
+            fail=1
+          fi
+
+          if [ "$fail" -eq 0 ]; then
+            echo "OK: назовні лише 127.0.0.1:8010 (api) і 127.0.0.1:3030 (web), решта сервісів портів не публікує, build: ніде не лишився"
+          fi
+          exit "$fail"

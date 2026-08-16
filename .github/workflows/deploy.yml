@@ -1,0 +1,544 @@
+name: Deploy
+
+# Один push у main → зелений CI → образи в GHCR → жива нова версія на VPS.
+# Жодної ручної дії між цими подіями немає.
+#
+# Три стадії, зчеплені `needs:`:
+#   ci      — той самий workflow, що ходить по PR (`uses:`), гейт для всього нижче;
+#   build   — api і web паралельно, buildx + GHA-кеш, push у GHCR під SHA коміта;
+#   deploy  — бандл із чотирьох файлів по SSH, pull → migrate → up → health.
+#
+# Гейт саме через `uses:` + `needs:`, а не через `on.workflow_run` — пояснення
+# чому лежить у шапці .github/workflows/ci.yml.
+on:
+  push:
+    branches: [main]
+  # Ручний перезапуск: VPS лежав, реєстр моргнув, хочеться перевикотити той
+  # самий коміт. Кроки нижче ідемпотентні, тому це безпечно.
+  workflow_dispatch:
+
+# Прав глобально не роздаємо — кожна джоба просить рівно своє (див. `permissions`
+# усередині джоб). packages: write є тільки у build.
+
+# Два деплої одночасно — це роз'їхана база: другий `alembic upgrade head` піде
+# по схемі, яку перший ще не дописав.
+#
+# cancel-in-progress СВІДОМО false: обірваний посеред міграції деплой лишає
+# базу в напівстані, і це гірше за хвилину в черзі. Новий запуск чекає, поки
+# попередній добіжить.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  # ─────────────────────────────── 1. гейт ────────────────────────────────
+  ci:
+    name: ci
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  # ───────────────────────── імена образів і тег ──────────────────────────
+  # Окремою джобою, щоб build (обидві гілки матриці) і deploy читали ОДНЕ
+  # значення, а не рахували його кожен у себе й розійшлися при першій же правці.
+  meta:
+    name: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      registry: ${{ steps.vars.outputs.registry }}
+      tag: ${{ steps.vars.outputs.tag }}
+    steps:
+      - name: Обчислити префікс образів і тег
+        id: vars
+        run: |
+          set -euo pipefail
+
+          # ⚠️ GHCR приймає лише нижній регістр, а власник репо пишеться як
+          # «Omelya» — тобто ${{ github.repository }} як є дав би 403 на push.
+          owner_repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+
+          # ⚠️ Це ПРЕФІКС, а не повне ім'я образу: docker-compose.prod.yml
+          # склеює його як ${IMAGE_REGISTRY}-api:${IMAGE_TAG}. Тобто
+          # ghcr.io/omelya/olx-monitor → ghcr.io/omelya/olx-monitor-api:<sha>.
+          # Міняти формат тут — тільки разом із docker-compose.prod.yml.
+          echo "registry=ghcr.io/$owner_repo" >> "$GITHUB_OUTPUT"
+
+          # Деплой іде рівно по SHA: за тегом latest ніколи не видно, що саме
+          # зараз крутиться на сервері.
+          echo "tag=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+          echo "образи: ghcr.io/$owner_repo-{api,web}:$GITHUB_SHA"
+
+  # ────────────────────────── 2. збірка й публікація ──────────────────────
+  build:
+    name: build (${{ matrix.image }})
+    needs: [ci, meta]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Єдина джоба, якій потрібен запис — саме сюди push у GHCR.
+      packages: write
+    strategy:
+      # Хай обидва образи спробують зібратися: одна помилка в Dockerfile.web
+      # не має ховати другу в Dockerfile.api.
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: docker/Dockerfile.api
+            target: prod
+          - image: web
+            dockerfile: docker/Dockerfile.web
+            target: runner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          # Вбудований токен раннера; окремий PAT для ПУБЛІКАЦІЇ не потрібен.
+          # PAT потрібен лише серверу для читання — див. GHCR_PULL_TOKEN нижче.
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Зібрати і запушити ${{ matrix.image }}
+        uses: docker/build-push-action@v6
+        with:
+          # Контекст обох образів — корінь репо: Dockerfile-и копіюють
+          # apps/api/ і apps/web/ саме звідти.
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          push: true
+          # NEXT_PUBLIC_API_URL свідомо НЕ передаємо build-arg-ом: браузер в API
+          # не ходить жодного разу (усе через Route Handlers самого Next.js), а
+          # в рантаймі адресу вирішує API_INTERNAL_URL. Дефолту в Dockerfile.web
+          # вистачає.
+          tags: |
+            ${{ needs.meta.outputs.registry }}-${{ matrix.image }}:${{ needs.meta.outputs.tag }}
+            ${{ needs.meta.outputs.registry }}-${{ matrix.image }}:latest
+          # Кеш шарів між прогонами: без нього кожна збірка web — це повний
+          # pnpm install + next build з нуля. scope на образ, інакше api й web
+          # перетирали б кеш одне одному.
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          # Без provenance-атестацій: вони додають у пакет зайвий
+          # «unknown/unknown» маніфест, а користі для приватного образу нуль.
+          provenance: false
+
+  # ──────────────────────────── 3. деплой по SSH ──────────────────────────
+  deploy:
+    name: deploy
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # Аліас із ~/.ssh/config, який збирає крок «Налаштувати SSH».
+      REMOTE: deploy-target
+      # Каталог бандла на сервері. Відносний шлях рахується від домівки
+      # deploy-користувача; абсолютний теж можна — задай змінну репозиторію
+      # (Settings → Secrets and variables → Actions → Variables) DEPLOY_DIR.
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR || 'olx-monitor' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Токен git на цьому раннері не потрібен нікому, а поруч лежить
+          # приватний SSH-ключ — не лишаємо зайвого в .git/config.
+          persist-credentials: false
+
+      - name: Перевірити, що секрети деплою задані
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          PROD_ENV: ${{ secrets.PROD_ENV }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Порожній секрет інакше вилізе десь у середині деплою незрозумілим
+          # падінням ssh чи compose — краще одразу списком.
+          missing=""
+          for name in SSH_HOST SSH_USER SSH_PRIVATE_KEY SSH_KNOWN_HOSTS PROD_ENV GHCR_PULL_TOKEN; do
+            [ -n "${!name:-}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Не задані секрети репозиторію:$missing — Settings → Secrets and variables → Actions"
+            exit 1
+          fi
+          echo "Усі шість секретів на місці."
+
+      - name: Налаштувати SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          # umask до першого запису: файл не має існувати навіть мить із 644.
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_deploy ~/.ssh/known_hosts
+
+          # StrictHostKeyChecking=yes + власний known_hosts: `=no` прийняв би
+          # будь-який ключ, тобто будь-кого, хто перехопить маршрут, — а разом
+          # із ключем ми віддаємо йому й PROD_ENV.
+          {
+            echo "Host $REMOTE"
+            echo "  HostName $SSH_HOST"
+            echo "  User $SSH_USER"
+            echo "  Port ${SSH_PORT:-22}"
+            echo "  IdentityFile ~/.ssh/id_deploy"
+            echo "  IdentitiesOnly yes"
+            echo "  StrictHostKeyChecking yes"
+            echo "  UserKnownHostsFile ~/.ssh/known_hosts"
+            echo "  BatchMode yes"
+            # pull великого образу мовчить довго — без keepalive сесію рве NAT.
+            echo "  ServerAliveInterval 30"
+            echo "  ServerAliveCountMax 20"
+          } > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+          ssh "$REMOTE" 'echo "SSH до $(hostname) — ок, користувач $(id -un)"'
+
+      - name: Перевірити оточення VPS
+        run: |
+          set -euo pipefail
+          ssh "$REMOTE" bash -s <<'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          command -v docker >/dev/null 2>&1 || {
+            echo "::error::На сервері немає docker"; exit 1; }
+          docker info >/dev/null 2>&1 || {
+            echo "::error::Немає доступу до docker-демона: додай deploy-користувача у групу docker (usermod -aG docker $(id -un)) і перелогінься"; exit 1; }
+          command -v make >/dev/null 2>&1 || {
+            echo "::error::На сервері немає make (apt-get install -y make) — деплой викликає цілі prod-* із Makefile"; exit 1; }
+
+          # ⚠️ Теги `!reset` у docker-compose.prod.yml з'явилися в Compose 2.24.
+          # На старішій версії оверлей не читається ЗОВСІМ, і падіння виглядає
+          # як загадкова помилка парсера — тому перевіряємо тут і словами.
+          required=2.24.0
+          # `|| version=` обов'язковий: без нього `set -e` вбиває скрипт прямо
+          # на цьому присвоєнні (плагіна немає → docker виходить із 1 → pipefail),
+          # і крок падає з ПОРОЖНІМ логом — рівно та ситуація, від якої рятує
+          # текст нижче. З `||` невдача доходить до нього як порожній $version.
+          version=$(docker compose version --short 2>/dev/null | sed 's/^v//') || version=
+          if [ -z "$version" ]; then
+            echo "::error::Docker Compose v2 не встановлений (потрібен плагін docker-compose-plugin, а не старий docker-compose)"
+            exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$required" "$version" | sort -V | head -n1)" != "$required" ]; then
+            echo "::error::Docker Compose $version < $required — теги !reset не читаються, прод-оверлей не завантажиться. Онови docker-compose-plugin."
+            exit 1
+          fi
+
+          echo "docker $(docker version --format '{{.Server.Version}}'), compose $version — ок"
+          REMOTE_SCRIPT
+
+      - name: Зібрати бандл (4 файли)
+        env:
+          PROD_ENV: ${{ secrets.PROD_ENV }}
+          IMAGE_REGISTRY: ${{ needs.meta.outputs.registry }}
+          IMAGE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          bundle="$RUNNER_TEMP/bundle"
+          rm -rf "$bundle"
+          mkdir -p "$bundle"
+          # Рівно те, що читає прод-контур на сервері, і нічого більше:
+          # вихідників, apps/ і docker/Dockerfile.* там бути не має. Разом із
+          # .env, що збирається нижче, у бандлі рівно 4 файли.
+          #
+          # Каталогу docker/ у бандлі більше немає: конфіг реверс-проксі туди
+          # їхав під власний Caddy, а тепер TLS і маршрутизацію робить спільний
+          # Traefik на хості VPS. Його роут лежить у deploy/traefik/ і
+          # розкладається на сервер окремо — цей деплой його не чіпає.
+          cp docker-compose.yml docker-compose.prod.yml Makefile "$bundle/"
+
+          # ⚠️ IMAGE_TAG не може приїхати з PROD_ENV: секрет людина пише один раз,
+          # а тег міняється щопуша. IMAGE_REGISTRY туди теж не потрібен — він
+          # виводиться з github.repository. Обидва рядки викидаємо з секрету (щоб
+          # результат не залежав від того, у якому порядку вони там лежать) і
+          # дописуємо своє в кінець.
+          #
+          # Пишемо у .env, а не експортуємо змінну в ssh-сесії, свідомо: так стан
+          # сервера самоописовий — людина, що зайде руками й зробить `make
+          # prod-up`, отримає рівно ту версію, яку викотив деплой, а не latest.
+          printf '%s\n' "$PROD_ENV" \
+            | grep -vE '^[[:space:]]*(IMAGE_REGISTRY|IMAGE_TAG)[[:space:]]*=' > "$bundle/.env" || true
+          if [ ! -s "$bundle/.env" ]; then
+            echo "::error::Секрет PROD_ENV порожній або складається лише з IMAGE_*"
+            exit 1
+          fi
+          {
+            echo ""
+            echo "# ── дописано деплоєм (.github/workflows/deploy.yml), правити руками немає сенсу ──"
+            echo "IMAGE_REGISTRY=$IMAGE_REGISTRY"
+            echo "IMAGE_TAG=$IMAGE_TAG"
+          } >> "$bundle/.env"
+          chmod 600 "$bundle/.env"
+
+          tar -czf "$RUNNER_TEMP/bundle.tgz" -C "$bundle" .
+          # Друкуємо лише імена файлів — вміст .env нікуди не виводимо.
+          echo "У бандлі:"
+          tar -tzf "$RUNNER_TEMP/bundle.tgz" | sed 's/^/    /'
+          echo "Деплоїться: $IMAGE_REGISTRY-{api,web}:$IMAGE_TAG"
+
+      - name: Розгорнути бандл на сервері
+        run: |
+          set -euo pipefail
+          # Бандл іде stdin-ом по вже зашифрованому каналу; .env усередині
+          # архіву — нікуди не пишеться проміжним файлом і не світиться в `ps`.
+          # $DEPLOY_DIR розкривається на раннері — саме цього й хочемо.
+          # shellcheck disable=SC2029
+          ssh "$REMOTE" "umask 077 && mkdir -p '$DEPLOY_DIR' && tar -xzf - -C '$DEPLOY_DIR' && chmod 600 '$DEPLOY_DIR/.env' && ls -la '$DEPLOY_DIR'" \
+            < "$RUNNER_TEMP/bundle.tgz"
+
+      - name: Логін у GHCR на сервері
+        env:
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          GHCR_USER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # ⚠️ GITHUB_TOKEN живе тільки в раннері — серверу він недоступний, а
+          # пакети GHCR за замовчуванням приватні. Тому окремий PAT із read:packages.
+          #
+          # Токен ВИКЛЮЧНО через stdin: як аргумент команди він був би видний у
+          # `ps` будь-якому іншому користувачу сервера, а ще осів би в history.
+          # shellcheck disable=SC2029
+          printf '%s' "$GHCR_PULL_TOKEN" \
+            | ssh "$REMOTE" "docker login ghcr.io --username '$GHCR_USER' --password-stdin"
+
+      - name: Деплой
+        run: |
+          set -euo pipefail
+          # $DEPLOY_DIR розкривається на раннері й приїжджає на сервер як
+          # звичайна змінна оточення для `bash -s`; сам скрипт іде stdin-ом,
+          # тому лапки в ньому лишаються недоторканими.
+          # shellcheck disable=SC2029
+          ssh "$REMOTE" "DEPLOY_DIR='$DEPLOY_DIR' bash -s" <<'REMOTE_SCRIPT'
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+
+          COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+
+          # Порядок принциповий: міграції ДО up, інакше свіжий api стартує на
+          # старій схемі. Кожен крок ідемпотентний — повторний запуск того самого
+          # коміта нічого не ламає (`upgrade head` на актуальній базі — no-op,
+          # `up -d` без змін у конфігу не чіпає контейнери).
+          echo "▸ pull"
+          make prod-pull
+
+          echo "▸ migrate"
+          make prod-migrate
+
+          echo "▸ up"
+          make prod-up
+
+          echo "▸ health (по loopback, із самого VPS)"
+          # Перевірку не дублюємо: `make prod-health` уже б'є рівно в ті адреси,
+          # на яких прод-оверлей публікує api і web (127.0.0.1:8010 і
+          # 127.0.0.1:3030 — див. PROD_API_ADDR/PROD_WEB_ADDR у Makefile). Своя
+          # копія з власними портами розійшлася б з оверлеєм при першій же
+          # правці; тут — рівно виклик цілі й петля очікування навколо неї.
+          #
+          # `up -d` повертається, щойно контейнери СТАРТУВАЛИ, — а uvicorn після
+          # цього піднімається ще секунд десять (в api healthcheck недарма стоїть
+          # start_period: 20s). Без петлі деплой червонів би через раз на
+          # порожньому місці, з `Connection refused` замість справжньої причини.
+          healthy=0
+          for attempt in $(seq 1 12); do
+            if out=$(make prod-health 2>&1); then
+              healthy=1
+              printf '%s\n' "$out"
+              break
+            fi
+            echo "  спроба $attempt/12 — стек ще піднімається, чекаю 10 с"
+            sleep 10
+          done
+          if [ "$healthy" -ne 1 ]; then
+            echo "::error::Healthcheck не пройшов за ~2 хв. Останній вивід:"
+            printf '%s\n' "$out"
+            exit 1
+          fi
+
+          echo "▸ celery (worker, beat)"
+          # `make prod-health` перевіряє лише api і web — тобто те, що видно
+          # ззовні. Якщо на новому образі не піднявся celery, деплой без цієї
+          # перевірки зеленів би, а опитування фільтрів мовчки стояло б — рівно
+          # та функція, заради якої сервіс існує.
+          #
+          # bot тут СВІДОМО відсутній: без TELEGRAM_BOT_TOKEN він штатно виходить
+          # із кодом 0 (тому в нього restart: on-failure, а не unless-stopped), і
+          # вимога «running» зробила б деплой вічно червоним у власника без бота.
+          # migrate — разова задача під профілем, її серед перевіряних теж немає.
+          #
+          # Критерій: контейнер running і не в циклі рестартів. `celery inspect
+          # ping` бачив би більше, але тягне власні таймаути й дає хибне червоне
+          # на завантаженому воркері — а хибне червоне тут гірше за відсутню
+          # перевірку, бо вчить не дивитися на червоні деплої.
+          CELERY="worker beat"
+
+          celery_state() {  # друкує «<сервіс> <status> <лічильник рестартів>»
+            _cid=$($COMPOSE ps -aq "$1" 2>/dev/null | head -n1) || _cid=
+            if [ -z "$_cid" ]; then printf '%s absent 0\n' "$1"; return 0; fi
+            printf '%s %s\n' "$1" \
+              "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$_cid" 2>/dev/null || echo 'absent 0')"
+          }
+          celery_snapshot() { for _s in $CELERY; do celery_state "$_s"; done; }
+          # $1 — сервіс, $2 — знімок, $3 — номер поля (2 = status, 3 = рестарти)
+          celery_field() { printf '%s\n' "$2" | awk -v s="$1" -v n="$3" '$1 == s { print $n }'; }
+
+          # Вікно очікування таке саме, як для api вище: celery піднімається не
+          # миттєво, і перевірка одразу після `up -d` була б тим самим багом.
+          celery_up=0
+          for attempt in $(seq 1 12); do
+            snap=$(celery_snapshot)
+            bad=
+            for svc in $CELERY; do
+              [ "$(celery_field "$svc" "$snap" 2)" = running ] || bad="$bad $svc=$(celery_field "$svc" "$snap" 2)"
+            done
+            if [ -z "$bad" ]; then celery_up=1; break; fi
+            echo "  спроба $attempt/12 —$bad, чекаю 10 с"
+            sleep 10
+          done
+          if [ "$celery_up" -ne 1 ]; then
+            echo "::error::celery не піднявся за ~2 хв:$bad. Стек не опитує фільтри — деплой не вважається успішним."
+            # shellcheck disable=SC2086
+            $COMPOSE logs --tail=50 --no-color $CELERY || true
+            exit 1
+          fi
+
+          # running ≠ живий: контейнер у циклі падінь теж буває running рівно в
+          # момент перевірки. Тому дивимось на ДЕЛЬТУ лічильника рестартів за
+          # вікно, а не на «лічильник = 0»: `up -d` без змін у конфігу контейнер
+          # не перестворює, і давній одиничний рестарт лишався б у ньому назавжди
+          # — тобто «= 0» червонило б справні деплої.
+          before=$(celery_snapshot)
+          sleep 20
+          after=$(celery_snapshot)
+          bad=
+          for svc in $CELERY; do
+            status=$(celery_field "$svc" "$after" 2)
+            was=$(celery_field "$svc" "$before" 3)
+            now=$(celery_field "$svc" "$after" 3)
+            if [ "$status" != running ]; then
+              bad="$bad $svc(став $status)"
+            elif [ "$was" != "$now" ]; then
+              bad="$bad $svc(рестарти $was→$now)"
+            fi
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::celery у циклі рестартів:$bad. Найчастіше — помилка в новому образі або недоступний брокер."
+            # shellcheck disable=SC2086
+            $COMPOSE logs --tail=50 --no-color $CELERY || true
+            exit 1
+          fi
+          echo "  живі (сервіс / стан / лічильник рестартів, незмінний за 20 с):"
+          printf '%s\n' "$after" | sed 's/^/    /'
+
+          echo "▸ стан стека:"
+          $COMPOSE ps
+          REMOTE_SCRIPT
+
+      - name: Зовнішня перевірка https
+        env:
+          PROD_ENV: ${{ secrets.PROD_ENV }}
+        run: |
+          set -euo pipefail
+          # DOMAIN лежить усередині PROD_ENV. Дістаємо рівно один рядок і рівно
+          # значення — решта секрету ніде не друкується (а сам PROD_ENV GitHub
+          # маскує в логах як цілий рядок, тому покладатися на це не можна).
+          domain=$(printf '%s\n' "$PROD_ENV" \
+            | sed -n 's/^[[:space:]]*DOMAIN[[:space:]]*=//p' \
+            | head -n1 \
+            | tr -d "\"' ")
+
+          if [ -z "$domain" ] || [ "$domain" = localhost ]; then
+            echo "::warning::DOMAIN=${domain:-<порожній>} — зовнішню перевірку пропущено, раннер туди не достукається"
+            exit 0
+          fi
+
+          echo "Перевіряю https://$domain/ ззовні…"
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            # `|| true`, а не `|| echo 000`: curl і сам друкує `000` у %{http_code},
+            # коли не достукався, — тобто `echo` дописав би ДРУГУ трійку нулів і в
+            # лог ішло б «останній: 000000». А якщо сервер відповів 200 і лише
+            # потім урвався зв'язок, curl теж виходить ненульовим, і дописаний
+            # `000` перетворив би живий сайт на «200000» — тобто на хибне червоне.
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://$domain/" || true)
+            # 200 — сторінка, 307 — редірект на /login. Обидва означають «живий».
+            case "$code" in
+              2??|3??) echo "https://$domain/ → $code"; exit 0 ;;
+            esac
+            echo "спроба $attempt: код $code — чекаю 15 с (на першому деплої Traefik ще бере сертифікат у Let's Encrypt)"
+            sleep 15
+          done
+          # Куди дивитись далі — словами, бо з пайплайна туди не дістатися:
+          # Traefik живе поза бандлом (/root/traefik, network_mode: host), його
+          # контейнер підняв не цей compose-проєкт, і deploy-користувач до
+          # `docker logs traefik` найімовірніше просто не має прав. Читати їх
+          # звідси — гарантована помилка доступу в кінці логу поверх справжньої
+          # причини. Стан самого стека дає крок «Діагностика при провалі» нижче.
+          echo "::error::https://$domain/ не відповів кодом 2xx/3xx за 6 спроб (останній: $code). Стек нижче в діагностиці; якщо він живий — причина зовні: перевір A-запис домену, відкриті 80/443 і на самому VPS — 'docker logs traefik' та роут /root/traefik/dynamic/ad-monitor.yml (джерело: deploy/traefik/ad-monitor.yml у репо)."
+          exit 1
+
+      - name: Діагностика при провалі
+        if: failure()
+        run: |
+          set -euo pipefail
+          # Той самий запобіжник, що й у кроці прибирання креденшелів нижче:
+          # якщо впало ДО налаштування SSH (не задані секрети), ssh не має куди
+          # йти, і крок додав би в кінець логу «Could not resolve hostname
+          # deploy-target» — тобто прикрив би справжню причину останньою
+          # помилкою, на яку людина дивиться першою.
+          [ -f ~/.ssh/config ] || exit 0
+          # shellcheck disable=SC2029
+          ssh "$REMOTE" "DEPLOY_DIR='$DEPLOY_DIR' bash -s" <<'REMOTE_SCRIPT'
+          # Без set -e: діагностика має домовити до кінця, навіть якщо частина
+          # команд не має на чому спрацювати.
+          set -u
+          cd "$DEPLOY_DIR" 2>/dev/null || {
+            echo "Каталог $DEPLOY_DIR не існує — впало ще до розгортання бандла"; exit 0; }
+
+          COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+
+          echo "════════════════ docker compose ps ════════════════"
+          $COMPOSE ps --all
+
+          # Логи ллємо для тих, хто НЕ running; якщо впала лише перевірка
+          # здоров'я і формально всі живі — беремо ланцюжок, через який іде
+          # запит. Ланцюжок тепер саме такий: Traefik на хості → web → api.
+          # Traefik у цей список не входить і входити не може — він поза
+          # compose-проєктом бандла (див. текст помилки зовнішньої перевірки).
+          running=$($COMPOSE ps --services --filter status=running 2>/dev/null)
+          broken=$($COMPOSE ps --all --services 2>/dev/null | grep -vxF -f <(printf '%s\n' "$running"))
+          [ -n "$broken" ] || broken="web api"
+
+          echo "════════════════ logs --tail=200 ════════════════"
+          # Без лапок навмисно: $broken — це список сервісів.
+          # shellcheck disable=SC2086
+          $COMPOSE logs --tail=200 --no-color $broken
+          REMOTE_SCRIPT
+
+      - name: Прибрати креденшели GHCR із сервера
+        if: always()
+        run: |
+          set -euo pipefail
+          # PAT із read:packages бачить УСІ приватні пакети власника — лишати
+          # його лежати в ~/.docker/config.json між деплоями зайве. Наслідок:
+          # щоб зробити `make prod-pull` руками, спершу треба свій docker login.
+          [ -f ~/.ssh/config ] || exit 0
+          ssh "$REMOTE" 'docker logout ghcr.io >/dev/null 2>&1 || true' || true
