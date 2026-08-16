@@ -11,12 +11,19 @@ uv run python scripts/refresh_olx_dictionaries.py --dry-run
 фронтенду OLX. Фонова задача в такому разі мовчки лишила б порожній снімок
 уночі; людина побачить помилку й вирішить, що з нею робити.
 
-Що робить: ходить в OLX за областями, районами й деревом категорій, звіряє
-результат із поточними снімками, друкує різницю й перезаписує файли. Міст у
-снімку немає навмисно (29 798 записів, ~2.8 МБ) — чому саме так, написано в
-докстрінгу `app/olx/snapshots.py`.
+Що робить: ходить в OLX за областями, районами, деревом категорій і описом
+фільтрів популярних категорій, звіряє результат із поточними снімками, друкує
+різницю й перезаписує файли. Міст у снімку немає навмисно (29 798 записів,
+~2.8 МБ) — чому саме так, написано в докстрінгу `app/olx/snapshots.py`.
 
-`--dry-run` показує різницю, нічого не записуючи.
+⚠️ **Фільтри знімаються не для всіх категорій**, а лише для
+`SNAPSHOT_CATEGORY_IDS` (15 із 2202). Повний довідник — це 2202 запити,
+~73 хвилини стуку в чужий продакшн і 7.9–12.3 МБ у git (`docs/olx-api/
+README.md`, §4.3.7). Обмеження живе в `app/olx/snapshots.py` поруч зі списком,
+щоб «а давайте всі» вимагало свідомої зміни константи, а не прапорця.
+
+`--dry-run` показує різницю, нічого не записуючи; `--only` обмежує одним
+снімком (`geo`, `categories`, `filters`).
 """
 
 from __future__ import annotations
@@ -37,8 +44,11 @@ from app.olx import OlxClient, OlxError
 from app.olx.dictionaries import CATEGORIES_PAGE_PATH
 from app.olx.snapshots import (
     CATEGORIES_SNAPSHOT_PATH,
+    CATEGORY_FILTERS_SNAPSHOT_PATH,
     GEO_SNAPSHOT_PATH,
+    SNAPSHOT_CATEGORY_IDS,
     load_categories,
+    load_category_filters,
     load_regions,
     write_snapshot,
 )
@@ -46,6 +56,8 @@ from app.olx.snapshots import (
 logger = logging.getLogger("refresh-dictionaries")
 
 GEO_SOURCE = "/api/v1/geo-encoder/"
+FILTERS_SOURCE = "/api/v1/offers/?category_id=<id>&limit=1&return_filters=true"
+SNAPSHOTS = ("geo", "categories", "filters")
 
 
 async def collect_geo(client: OlxClient) -> dict[str, Any]:
@@ -97,6 +109,63 @@ async def collect_categories(client: OlxClient) -> dict[str, Any]:
     }
 
 
+async def collect_category_filters(client: OlxClient) -> dict[str, Any]:
+    """Опис фільтрів для короткого списку категорій (`SNAPSHOT_CATEGORY_IDS`).
+
+    Один запит на категорію, з паузою самого клієнта — тобто ~30 секунд на 15
+    категорій. Цикл по всьому дереву тут не передбачений навмисно: див.
+    докстрінг модуля.
+    """
+    categories: dict[str, list[dict[str, Any]]] = {}
+    for category_id in SNAPSHOT_CATEGORY_IDS:
+        filters = await client.fetch_category_filters(category_id)
+        categories[str(category_id)] = [item.model_dump(mode="json") for item in filters]
+        logger.info("  %-6s фільтрів: %2s", category_id, len(filters))
+
+    logger.info(
+        "Категорій у снімку: %s, фільтрів разом: %s",
+        len(categories),
+        sum(len(items) for items in categories.values()),
+    )
+    return {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "source": FILTERS_SOURCE,
+        "note": (
+            "Не всі 2202 категорії, а лише SNAPSHOT_CATEGORY_IDS: повний довідник — "
+            "2202 запити (~73 хв) і 7.9–12.3 МБ. Див. app/olx/snapshots.py."
+        ),
+        "categories": categories,
+    }
+
+
+def report_filters_diff(after: dict[str, list[dict[str, Any]]]) -> None:
+    """Що змінилося в описі кожної категорії.
+
+    Різниця тут інформативніша, ніж у решті снімків: категорії ті самі завжди
+    (список зашитий), а от **фільтри всередині** якраз і живуть своїм життям.
+    Зникле поле означає, що чийсь збережений фільтр почав давати 400.
+    """
+    if not CATEGORY_FILTERS_SNAPSHOT_PATH.exists():
+        logger.info("Снімка фільтрів ще не було — усі %s категорій нові", len(after))
+        return
+
+    for category_id, items in after.items():
+        current = load_category_filters(int(category_id))
+        before = {item.name for item in current.items} if current else set()
+        names = {str(item["name"]) for item in items}
+        added, removed = sorted(names - before), sorted(before - names)
+        if not added and not removed:
+            continue
+        logger.info(
+            "  %-6s +%s / -%s%s%s",
+            category_id,
+            len(added),
+            len(removed),
+            f", додані: {added}" if added else "",
+            f", зниклі: {removed}" if removed else "",
+        )
+
+
 def report_diff(name: str, before: set[int], after: set[int]) -> None:
     """Що змінилося порівняно з поточним снімком.
 
@@ -124,19 +193,20 @@ async def main() -> int:
     )
     parser.add_argument(
         "--only",
-        choices=["geo", "categories"],
-        help="оновити лише один снімок (за замовчуванням — обидва)",
+        choices=SNAPSHOTS,
+        help="оновити лише один снімок (за замовчуванням — усі)",
     )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    wanted = {args.only} if args.only else set(SNAPSHOTS)
     current_regions = load_regions()
     current_categories = load_categories()
 
     try:
         async with OlxClient() as client:
-            if args.only != "categories":
+            if "geo" in wanted:
                 geo = await collect_geo(client)
                 report_diff(
                     "Області",
@@ -147,7 +217,7 @@ async def main() -> int:
                     write_snapshot(GEO_SNAPSHOT_PATH, geo)
                     logger.info("Записано %s", GEO_SNAPSHOT_PATH)
 
-            if args.only != "geo":
+            if "categories" in wanted:
                 categories = await collect_categories(client)
                 report_diff(
                     "Категорії",
@@ -157,6 +227,13 @@ async def main() -> int:
                 if not args.dry_run:
                     write_snapshot(CATEGORIES_SNAPSHOT_PATH, categories)
                     logger.info("Записано %s", CATEGORIES_SNAPSHOT_PATH)
+
+            if "filters" in wanted:
+                filters = await collect_category_filters(client)
+                report_filters_diff(filters["categories"])
+                if not args.dry_run:
+                    write_snapshot(CATEGORY_FILTERS_SNAPSHOT_PATH, filters)
+                    logger.info("Записано %s", CATEGORY_FILTERS_SNAPSHOT_PATH)
     except OlxError as exc:
         logger.error("OLX не віддав довідник (%s): %s", type(exc).__name__, exc)
         return 1

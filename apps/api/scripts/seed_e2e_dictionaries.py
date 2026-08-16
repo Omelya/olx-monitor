@@ -7,10 +7,10 @@
 по OLX. Тому перед тестами кеш заповнюється тут, з `fetched_at = зараз`: усі
 чотири довідники стають «свіжими», і до OLX справа не доходить взагалі.
 
-**Звідки дані.** Області, райони й категорії — із тих самих снімків, що вже
-лежать у репозиторії (`app/olx/data/`), тобто це справжні дані OLX, а не
-вигадані. Міст у снімку немає навмисно (29 798 записів, ~2.8 МБ — див.
-`app/olx/snapshots.py`), тому для них тут лежить маленький набір справжніх
+**Звідки дані.** Області, райони, категорії й фільтри категорій — із тих самих
+снімків, що вже лежать у репозиторії (`app/olx/data/`), тобто це справжні дані
+OLX, а не вигадані. Міст у снімку немає навмисно (29 798 записів, ~2.8 МБ —
+див. `app/olx/snapshots.py`), тому для них тут лежить маленький набір справжніх
 міст трьох областей: рівно стільки, скільки потрібно, щоб перевірити каскад
 «область → місто → район».
 
@@ -117,6 +117,18 @@ async def seed() -> None:
             items = districts.items if districts else ()
             await _write(f"districts:{city.id}", items, fetched_at=now)
             logger.info("Райони міста %s (%s): %s", city.id, city.name, len(items))
+
+    # Фільтри категорій — рівно ті, що є в снімку. Тут кеш обов'язковий з тієї
+    # ж причини, що й для решти: вибір категорії у формі веде за описом
+    # фільтрів, і на порожньому кеші це був би живий запит в OLX на кожен
+    # прогін. Категорій поза снімком e2e не чіпають.
+    for category_id in snapshot_files.SNAPSHOT_CATEGORY_IDS:
+        filters = snapshot_files.load_category_filters(category_id)
+        if filters is None:
+            logger.warning("Фільтрів категорії %s немає в снімку — пропускаю", category_id)
+            continue
+        await _write(f"category-filters:{category_id}", filters.items, fetched_at=now)
+        logger.info("Фільтри категорії %s: %s записів", category_id, len(filters.items))
 
 
 async def main() -> None:

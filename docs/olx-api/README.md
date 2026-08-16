@@ -637,6 +637,13 @@ category_id=1153 (Обмін)            -> те саме, vtc=16832
 📄 **Контракт ендпоінта, стратегія кешування, валідація значень, план форми й
 розбиття на задачі — у `docs/olx-api/category-filters-design.md`.**
 
+✅ **Реалізовано** (задача #464): `OlxClient.fetch_category_filters()` і
+нормалізація сирого опису в наш `kind` — `apps/api/app/olx/category_filters.py`;
+кеш, деградація й ендпоінт `GET /dictionaries/categories/{id}/filters` —
+`app/services/dictionaries.py`. Снімок у репозиторії — **15 категорій**
+(`SNAPSHOT_CATEGORY_IDS` у `app/olx/snapshots.py`, 183 КБ), решта категорій
+іде в OLX і кешується на льоту.
+
 ---
 
 ## 5. Запасний варіант: JSON у HTML

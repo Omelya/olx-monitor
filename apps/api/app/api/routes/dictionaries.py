@@ -19,14 +19,21 @@ from fastapi import APIRouter, Path, status
 
 from app.api.deps import CurrentUser, DictionaryServiceDep
 from app.core.errors import error_responses
-from app.schemas.dictionary import CategoryList, CityList, DistrictList, RegionList
+from app.schemas.dictionary import (
+    CategoryFilterList,
+    CategoryList,
+    CityList,
+    DistrictList,
+    RegionList,
+)
 
 router = APIRouter(prefix="/dictionaries", tags=["dictionaries"])
 
 RegionId = Path(description="Ідентифікатор області в OLX", ge=1, examples=[25])
 CityId = Path(description="Ідентифікатор міста в OLX", ge=1, examples=[268])
+CategoryId = Path(description="Ідентифікатор категорії в OLX", ge=1, examples=[1602])
 
-#: Однаковий для всіх чотирьох маршрутів, тому й винесений.
+#: Однаковий для всіх п'яти маршрутів, тому й винесений.
 _SOURCE_NOTE = (
     "\n\nПоле `source` каже, звідки саме приїхала ця відповідь: `olx` (щойно з OLX), "
     "`cache` (свіжий кеш), `stale_cache` (кеш протух, але OLX не відповідає) або "
@@ -105,3 +112,40 @@ async def list_districts(
 )
 async def list_categories(_user: CurrentUser, dictionaries: DictionaryServiceDep) -> CategoryList:
     return await dictionaries.categories()
+
+
+@router.get(
+    "/categories/{category_id}/filters",
+    response_model=CategoryFilterList,
+    summary="Фільтри категорії",
+    description=(
+        "Додаткові поля, які має саме ця категорія: загальна площа й опалення в "
+        "нерухомості, рік випуску, пробіг і об'єм двигуна в авто.\n\n"
+        "`kind` каже, який контрол малювати й **як передавати значення**: `range` — "
+        "`name:from=`/`name:to=`, `select`/`multiselect` — `name[0]=`, `bool` — `name=1` "
+        "(⚠️ знятий чекбокс має прибирати ключ, бо `=0` — це явне «ні»), `text` — пошук "
+        "за підрядком. Це **наш** тип, а не сирий `type` від OLX: сирий не описує спосіб "
+        "передачі однозначно.\n\n"
+        "**Порожній список — нормальна відповідь, а не 404**: у частини категорій "
+        "(«Оренда та прокат», «Обмін») фільтрів немає взагалі. 404 приходить лише на "
+        "категорію, якої в OLX не існує.\n\n"
+        "⚠️ Питати треба **кожну категорію окремо**. Набір фільтрів накопичується вниз "
+        "по дереву, але значення в сестринських категоріях різні (у BMW 32 моделі, у "
+        "Ford — 68), тож опис батька для дитини не годиться.\n\n"
+        "⚠️ Снімок-резерв тут є лише для 15 популярних категорій — повний коштував би "
+        "2202 запити в OLX і ~12 МБ у репозиторії. Для решти при недоступному OLX і "
+        "порожньому кеші відповідь буде 503." + _SOURCE_NOTE
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_404_NOT_FOUND,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ),
+)
+async def list_category_filters(
+    _user: CurrentUser,
+    dictionaries: DictionaryServiceDep,
+    category_id: int = CategoryId,
+) -> CategoryFilterList:
+    return await dictionaries.category_filters(category_id)
