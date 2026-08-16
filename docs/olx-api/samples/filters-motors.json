@@ -1,0 +1,1099 @@
+{
+ "_опис": "metadata.filters для авто (+ категорія 85 для порівняння з offers-return-filters.json)",
+ "_примітка": "Бренд авто — це окрема категорія 3-го рівня (973 = BMW). У бренда з'являється filter_enum_model, значення якого залежать від бренда: BMW 32 моделі, Ford 68.",
+ "categories": {
+  "1532": {
+   "name": "Авто",
+   "level": 1,
+   "parent_id": null,
+   "visible_total_count": 309292,
+   "filter_names": [
+    "filter_enum_sale_terms",
+    "filter_enum_price",
+    "filter_float_price",
+    "filter_enum_car_state_type",
+    "filter_enum_cleared_customs",
+    "filter_enum_car_from",
+    "filter_float_motor_year",
+    "filter_float_motor_mileage_thou",
+    "filter_enum_car_body",
+    "filter_enum_color",
+    "filter_enum_transmission_type",
+    "filter_enum_fuel_type",
+    "filter_enum_condition"
+   ],
+   "_коментар": "повні описи див. у 108; тут лише перелік імен"
+  },
+  "108": {
+   "name": "Легкові автомобілі",
+   "level": 2,
+   "parent_id": 1532,
+   "visible_total_count": 79334,
+   "filters": [
+    {
+     "name": "filter_enum_price",
+     "category": 108,
+     "type": "price",
+     "label": "Цена",
+     "values": [
+      {
+       "label": "Цена",
+       "value": "price"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      },
+      {
+       "label": "Обмен",
+       "value": "exchange"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       100000,
+       500000,
+       1000000,
+       1500000,
+       2000000,
+       2500000,
+       3000000,
+       4000000,
+       5000000
+      ],
+      "order": 1,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_price",
+     "category": 108,
+     "type": "price",
+     "label": "Цена",
+     "values": [
+      {
+       "label": "Цена",
+       "value": "price"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      },
+      {
+       "label": "Обмен",
+       "value": "exchange"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       100000,
+       500000,
+       1000000,
+       1500000,
+       2000000,
+       2500000,
+       3000000,
+       4000000,
+       5000000
+      ],
+      "order": 1,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_car_state_type",
+     "category": 108,
+     "type": "select",
+     "label": "Тип автомобіля",
+     "values": [
+      {
+       "label": "З пробігом",
+       "value": "with_mileage"
+      },
+      {
+       "label": "Новий",
+       "value": "new"
+      },
+      {
+       "label": "Під пригон (авто не в Україні)",
+       "value": "to_order"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 4,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_sale_terms",
+     "category": 108,
+     "type": "checkboxes",
+     "label": "Умови продажу",
+     "values": [
+      {
+       "label": "Звичайний продаж",
+       "value": "regular_sale"
+      },
+      {
+       "label": "Кредит",
+       "value": "credit"
+      },
+      {
+       "label": "Лізинг",
+       "value": "leasing"
+      },
+      {
+       "label": "Розстрочка",
+       "value": "installments"
+      },
+      {
+       "_обрізано": "ще 3 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 6,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_cleared_customs",
+     "category": 108,
+     "type": "select",
+     "label": "Растаможена",
+     "values": [
+      {
+       "label": "Да",
+       "value": "yes"
+      },
+      {
+       "label": "Нет",
+       "value": "no"
+      },
+      {
+       "label": "Растаможка \"под ключ\"",
+       "value": "in_future"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 8,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Растаможена",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_vin_number",
+     "category": 108,
+     "type": "input",
+     "label": "VIN номер",
+     "values": [],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 10,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "VIN номер",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_car_from",
+     "category": 108,
+     "type": "select",
+     "label": "Авто пригнано з",
+     "values": [
+      {
+       "label": "США",
+       "value": "usa"
+      },
+      {
+       "label": "Німеччина",
+       "value": "germany"
+      },
+      {
+       "label": "Литва",
+       "value": "lithuania"
+      },
+      {
+       "label": "Грузія",
+       "value": "georgia"
+      },
+      {
+       "_обрізано": "ще 10 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 14,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_modification",
+     "category": 108,
+     "type": "input",
+     "label": "Модификация",
+     "values": [],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 18,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Модификация",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_motor_year",
+     "category": 108,
+     "type": "input",
+     "label": "Год выпуска",
+     "values": [],
+     "constraints": {
+      "type": "integer"
+     },
+     "option": {
+      "ranges": [
+       1930,
+       1960,
+       1980,
+       1990,
+       1995,
+       2000,
+       2001,
+       2002,
+       2003,
+       2004,
+       2005,
+       2006,
+       2007,
+       2008,
+       2009,
+       2010,
+       2011,
+       2012,
+       2013,
+       2014,
+       2015,
+       2016,
+       2017,
+       2018,
+       2019,
+       2020,
+       2021,
+       2022,
+       2023,
+       2024
+      ],
+      "order": 20,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_motor_mileage_thou",
+     "category": 108,
+     "type": "input",
+     "label": "Пробіг",
+     "unit": "тис.км.",
+     "values": [],
+     "constraints": {
+      "type": "integer"
+     },
+     "option": {
+      "ranges": [
+       10,
+       50,
+       100,
+       200,
+       500
+      ],
+      "order": 23,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_car_body",
+     "category": 108,
+     "type": "select",
+     "label": "Тип кузова",
+     "values": [
+      {
+       "label": "Кабриолет",
+       "value": "cabriolet"
+      },
+      {
+       "label": "Пикап",
+       "value": "pickup"
+      },
+      {
+       "label": "Купе",
+       "value": "coupe"
+      },
+      {
+       "label": "Универсал",
+       "value": "estate-car"
+      },
+      {
+       "_обрізано": "ще 8 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 24,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_seats_num",
+     "category": 108,
+     "type": "select",
+     "label": "Кількість місць",
+     "values": [
+      {
+       "label": "2",
+       "value": "2"
+      },
+      {
+       "label": "3",
+       "value": "3"
+      },
+      {
+       "label": "4",
+       "value": "4"
+      },
+      {
+       "label": "5",
+       "value": "5"
+      },
+      {
+       "_обрізано": "ще 3 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 26,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_color",
+     "category": 108,
+     "type": "select",
+     "label": "Цвет",
+     "values": [
+      {
+       "label": "Белый",
+       "value": "1"
+      },
+      {
+       "label": "Черный",
+       "value": "2"
+      },
+      {
+       "label": "Синий",
+       "value": "3"
+      },
+      {
+       "label": "Серый",
+       "value": "4"
+      },
+      {
+       "_обрізано": "ще 20 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 28,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_transmission_type",
+     "category": 108,
+     "type": "select",
+     "label": "Коробка передач",
+     "values": [
+      {
+       "label": "Механическая",
+       "value": "545"
+      },
+      {
+       "label": "Автоматическая",
+       "value": "546"
+      },
+      {
+       "label": "Вариатор",
+       "value": "547"
+      },
+      {
+       "label": "Адаптивная",
+       "value": "adaptive"
+      },
+      {
+       "_обрізано": "ще 1 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 30,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_drive_type",
+     "category": 108,
+     "type": "select",
+     "label": "Тип приводу",
+     "values": [
+      {
+       "label": "Повний",
+       "value": "full"
+      },
+      {
+       "label": "Передній",
+       "value": "front"
+      },
+      {
+       "label": "Задній",
+       "value": "back"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 32,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_fuel_type",
+     "category": 108,
+     "type": "select",
+     "label": "Вид топлива",
+     "values": [
+      {
+       "label": "Бензин",
+       "value": "542"
+      },
+      {
+       "label": "Дизель",
+       "value": "543"
+      },
+      {
+       "label": "Газ / бензин",
+       "value": "gas"
+      },
+      {
+       "label": "Электро",
+       "value": "electro"
+      },
+      {
+       "_обрізано": "ще 2 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 34,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_power",
+     "category": 108,
+     "type": "input",
+     "label": "Потужність",
+     "unit": "к.с.",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [],
+      "order": 36,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_motor_engine_size_litre",
+     "category": 108,
+     "type": "input",
+     "label": "Об'єм двигуна",
+     "unit": "л.",
+     "values": [],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1,
+       2,
+       3,
+       5,
+       7
+      ],
+      "order": 39,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_exterior_condition",
+     "category": 108,
+     "type": "select",
+     "label": "Лакофарбове покриття",
+     "values": [
+      {
+       "label": "Як нове, без видимих ​​слідів експлуатації",
+       "value": "like_new"
+      },
+      {
+       "label": "Професійно відремонтовані сліди експлуатації",
+       "value": "professionally_fixed"
+      },
+      {
+       "label": "Незначні сліди експлуатації (дрібні подряпини, сколи)",
+       "value": "minor_scratches"
+      },
+      {
+       "label": "Не відремонтовані сліди експлуатації (подряпини, вм'ятини і т.д.)",
+       "value": "minor_fixes_needed"
+      },
+      {
+       "_обрізано": "ще 1 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 42,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_condition",
+     "category": 108,
+     "type": "checkboxes",
+     "label": "Техническое состояние",
+     "values": [
+      {
+       "label": "На ходу, технічно справна",
+       "value": "fine_condition"
+      },
+      {
+       "label": "Не бита",
+       "value": "not-bit"
+      },
+      {
+       "label": "Не фарбована",
+       "value": "not-colored"
+      },
+      {
+       "label": "Гаражне зберігання",
+       "value": "garage-storage"
+      },
+      {
+       "_обрізано": "ще 7 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 44,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_car_option",
+     "category": 108,
+     "type": "checkboxes",
+     "label": "Комфорт",
+     "values": [
+      {
+       "label": "Электропакет",
+       "value": "electric_mirrors"
+      },
+      {
+       "label": "Эл. стеклоподъемники",
+       "value": "electric_windows"
+      },
+      {
+       "label": "Кондиционер",
+       "value": "air_con"
+      },
+      {
+       "label": "Парктроник",
+       "value": "park_assist"
+      },
+      {
+       "_обрізано": "ще 21 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 46,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_multimedia",
+     "category": 108,
+     "type": "checkboxes",
+     "label": "Мультимедиа",
+     "values": [
+      {
+       "label": "CD",
+       "value": "cd"
+      },
+      {
+       "label": "AUX",
+       "value": "aux"
+      },
+      {
+       "label": "Bluetooth",
+       "value": "bluetooth"
+      },
+      {
+       "label": "USB",
+       "value": "usb"
+      },
+      {
+       "_обрізано": "ще 7 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 48,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Мультимедиа",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_safety",
+     "category": 108,
+     "type": "checkboxes",
+     "label": "Безопасность",
+     "values": [
+      {
+       "label": "ABD",
+       "value": "abd"
+      },
+      {
+       "label": "ABS",
+       "value": "abs"
+      },
+      {
+       "label": "ESP",
+       "value": "esp"
+      },
+      {
+       "label": "Бронированный автомобиль",
+       "value": "armored-car"
+      },
+      {
+       "_обрізано": "ще 14 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 50,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Безопасность",
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_other",
+     "category": 108,
+     "type": "checkboxes",
+     "label": "Прочее",
+     "values": [
+      {
+       "label": "Газовая установка (ГБО)",
+       "value": "gbo"
+      },
+      {
+       "label": "Правый руль",
+       "value": "right-hand-drive"
+      },
+      {
+       "label": "Тюнинг",
+       "value": "tuning"
+      },
+      {
+       "label": "Фаркоп",
+       "value": "tow-hook"
+      },
+      {
+       "_обрізано": "ще 7 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 52,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "searchLabel": "Прочее",
+     "source": "cmt"
+    }
+   ]
+  },
+  "973": {
+   "name": "BMW",
+   "level": 3,
+   "parent_id": 108,
+   "visible_total_count": 4064,
+   "filter_names": [
+    "filter_enum_price",
+    "filter_float_price",
+    "filter_enum_car_state_type",
+    "filter_float_motor_mileage_thou",
+    "filter_enum_sale_terms",
+    "filter_enum_cleared_customs",
+    "filter_enum_vin_number",
+    "filter_float_motor_engine_size_litre",
+    "filter_enum_car_from",
+    "filter_enum_model",
+    "filter_enum_modification",
+    "filter_float_motor_year",
+    "filter_enum_car_body",
+    "filter_enum_seats_num",
+    "filter_enum_color",
+    "filter_enum_transmission_type",
+    "filter_enum_drive_type",
+    "filter_enum_fuel_type",
+    "filter_float_power",
+    "filter_enum_exterior_condition",
+    "filter_enum_condition",
+    "filter_enum_car_option",
+    "filter_enum_multimedia",
+    "filter_enum_safety",
+    "filter_enum_other"
+   ],
+   "_коментар": "повні описи див. у 108; тут лише перелік імен"
+  },
+  "85": {
+   "name": "Смартфони / мобільні телефони",
+   "level": 3,
+   "parent_id": 44,
+   "visible_total_count": 74119,
+   "filters": [
+    {
+     "name": "filter_enum_mobile_phone_manufacturer",
+     "category": 85,
+     "type": "select",
+     "label": "Марка телефона",
+     "values": [
+      {
+       "label": "Acer",
+       "value": "2062"
+      },
+      {
+       "label": "Alcatel-Lucent",
+       "value": "2063"
+      },
+      {
+       "label": "Anydata",
+       "value": "2064"
+      },
+      {
+       "label": "Apple",
+       "value": "2065"
+      },
+      {
+       "_обрізано": "ще 55 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 1,
+      "orderForSearch": 1,
+      "fakeCategory": true
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_state",
+     "category": 85,
+     "type": "select",
+     "label": "Состояние",
+     "values": [
+      {
+       "label": "Б/у",
+       "value": "used"
+      },
+      {
+       "label": "Новое",
+       "value": "new"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 2,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_operating_system",
+     "category": 85,
+     "type": "select",
+     "label": "Операционная система",
+     "values": [
+      {
+       "label": "Android",
+       "value": "1"
+      },
+      {
+       "label": "iOS",
+       "value": "2"
+      },
+      {
+       "label": "Windows Phone",
+       "value": "3"
+      },
+      {
+       "label": "Другая",
+       "value": "4"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 4,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_mobile_phone_diagonal",
+     "category": 85,
+     "type": "select",
+     "label": "Диагональ экрана",
+     "values": [
+      {
+       "label": "До 4\"",
+       "value": "1"
+      },
+      {
+       "label": "4.1\"-4.5\"",
+       "value": "2"
+      },
+      {
+       "label": "4.5\"-5\"",
+       "value": "3"
+      },
+      {
+       "label": "5.1\"-5.5\"",
+       "value": "4"
+      },
+      {
+       "_обрізано": "ще 2 значень"
+      }
+     ],
+     "constraints": {
+      "type": "string"
+     },
+     "option": {
+      "ranges": [],
+      "order": 7,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_enum_price",
+     "category": 85,
+     "type": "price",
+     "label": "Цена за 1 шт.",
+     "values": [
+      {
+       "label": "Цена",
+       "value": "price"
+      },
+      {
+       "label": "Бесплатно",
+       "value": "free"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      },
+      {
+       "label": "Обмен",
+       "value": "exchange"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1000,
+       3000,
+       5000,
+       8000,
+       10000,
+       12000
+      ],
+      "order": 10,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    },
+    {
+     "name": "filter_float_price",
+     "category": 85,
+     "type": "price",
+     "label": "Цена за 1 шт.",
+     "values": [
+      {
+       "label": "Цена",
+       "value": "price"
+      },
+      {
+       "label": "Бесплатно",
+       "value": "free"
+      },
+      {
+       "label": "Договорная",
+       "value": "arranged"
+      },
+      {
+       "label": "Обмен",
+       "value": "exchange"
+      }
+     ],
+     "constraints": {
+      "type": "float"
+     },
+     "option": {
+      "ranges": [
+       1000,
+       3000,
+       5000,
+       8000,
+       10000,
+       12000
+      ],
+      "order": 10,
+      "orderForSearch": 0,
+      "fakeCategory": false
+     },
+     "source": "cmt"
+    }
+   ]
+  }
+ }
+}

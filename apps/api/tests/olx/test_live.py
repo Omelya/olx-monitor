@@ -12,7 +12,7 @@ docker compose run --rm api pytest -m live -v
 доводять, що ми **правильно розбираємо** збережений JSON, і нічого не кажуть
 про те, чи клієнт узагалі живий. Схема OLX неофіційна й може змінитися будь-коли
 без попередження — ось цей файл і є тим детектором. Тестів свідомо мало
-(три запити з паузами), щоб перевірка була дешевою для OLX.
+(близько десятка запитів із паузами), щоб перевірка була дешевою для OLX.
 
 ⚠️ Очікувано крихкі: конкретні id колись зникнуть, а WAF може відповісти 403 з
 іншої країни (розвідка робилася з українського IP; чи ріже CloudFront
@@ -24,6 +24,7 @@ from __future__ import annotations
 import pytest
 
 from app.olx import OfferLiveness, OlxClient
+from app.olx.errors import OlxBadRequestError
 from app.schemas.filter import FilterParams, SortBy
 
 pytestmark = pytest.mark.live
@@ -35,6 +36,11 @@ SMARTPHONES_CATEGORY = 85
 #: Одне зникло (410), сусіднього не існувало ніколи (404).
 GONE_OFFER_ID = 893603830
 NEVER_EXISTED_OFFER_ID = 1
+
+#: Категорії з перевіреними категорійними фільтрами (§4.3). «Продаж будинків» —
+#: житлова площа, «Легкові автомобілі» — рік випуску, пробіг, об'єм двигуна.
+HOUSES_FOR_SALE_CATEGORY = 1602
+CARS_CATEGORY = 108
 
 #: Київська область і Київ — найстабільніші id гео-довідника (§4.1).
 KYIV_REGION = 25
@@ -125,3 +131,117 @@ async def test_live_category_tree_is_still_in_the_html() -> None:
     assert len(top_level) == 16, "категорій верхнього рівня в OLX 16"
     # Назви саме українською — заради цього дерево й береться з HTML (§2.3).
     assert "Нерухомість" in {category.name for category in top_level}
+
+
+# ─────────────────────── категорійні фільтри (§4.3) ───────────────────────
+# Розвідка #462 встановила три речі, на яких стоятиме динамічна форма фільтрів.
+# Кожна може зникнути з релізом OLX, і жодну не видно з офлайн-зразків — тому
+# вони тут, а не в `test_parsing.py`.
+
+
+async def test_live_category_filters_are_still_described() -> None:
+    """`return_filters=true` усе ще віддає `metadata.filters` (§4.3.2).
+
+    Разом із формою відповіді перевіряється й пастка `filter_enum_price`:
+    OLX оголошує два фільтри ціни з однаковим лейблом, а фільтрує лише
+    `filter_float_price` — форма мусить відкидати enum-двійника.
+
+    ⚠️ Тест лізе у приватний `_get_json` навмисно, і це тимчасово: `SearchPage`
+    свідомо не тягне `metadata.filters` (моделі описують оголошення, а не опис
+    форми). Публічний спосіб — `fetch_category_filters()` — з'явиться разом із
+    ендпоінтом `/dictionaries/categories/{id}/filters`; тоді тест перепишеться
+    на нього. До того моменту єдина альтернатива — не перевіряти це наживо
+    взагалі, що для неофіційного API гірше.
+    """
+    params = FilterParams(category_id=HOUSES_FOR_SALE_CATEGORY)
+
+    async with OlxClient() as olx:
+        payload = await olx._get_json(
+            "/api/v1/offers/",
+            {"category_id": str(HOUSES_FOR_SALE_CATEGORY), "limit": "1", "return_filters": "true"},
+        )
+
+    filters = payload["metadata"]["filters"]
+    assert len(filters) > 10, f"опис фільтрів схуд до {len(filters)} — набір категорії змінився?"
+
+    by_name = {item["name"]: item for item in filters}
+    # Три префікси й типи, на які спирається мапінг у query-параметри (§4.3.2).
+    assert by_name["filter_float_total_area"]["type"] == "input"
+    assert by_name["filter_enum_heating"]["type"] == "select"
+    assert by_name["filter_bool_commission"]["type"] == "checkbox"
+    # Пустишка все ще на місці — саме тому її не можна просто взяти з опису.
+    assert "filter_enum_price" in by_name and "filter_float_price" in by_name
+
+    assert params.category_id == HOUSES_FOR_SALE_CATEGORY
+
+
+async def test_live_category_filters_actually_narrow_the_search() -> None:
+    """Описаний фільтр справді фільтрує — критерій §3.1, а не код 200 (§4.3.4).
+
+    Саме та перевірка, яку неможливо замінити офлайн-зразком: опис фільтра — це
+    обіцянка OLX, а не гарантія. Числа не фіксуються (видача живе), фіксується
+    напрямок: звуження має зменшувати `visible_total_count`.
+    """
+    base = FilterParams(category_id=HOUSES_FOR_SALE_CATEGORY)
+    # Ключі з `:` і `[]` не можна передати як kwargs — лише через модель.
+    large = FilterParams.model_validate(
+        {"category_id": HOUSES_FOR_SALE_CATEGORY, "filter_float_total_area:from": 200}
+    )
+    recent_cars = FilterParams.model_validate(
+        {"category_id": CARS_CATEGORY, "filter_float_motor_year:from": 2020}
+    )
+
+    async with OlxClient() as olx:
+        base_page = await olx.search(base, limit=1)
+        large_page = await olx.search(large, limit=1)
+        cars_base = await olx.search(FilterParams(category_id=CARS_CATEGORY), limit=1)
+        cars_page = await olx.search(recent_cars, limit=1)
+
+    assert base_page.visible_total_count and large_page.visible_total_count
+    assert large_page.visible_total_count < base_page.visible_total_count, (
+        "filter_float_total_area:from перестав фільтрувати — параметр ігнорується?"
+    )
+    assert cars_base.visible_total_count and cars_page.visible_total_count
+    assert cars_page.visible_total_count < cars_base.visible_total_count, (
+        "filter_float_motor_year:from перестав фільтрувати"
+    )
+
+
+async def test_live_unknown_filter_name_is_rejected_loudly() -> None:
+    """Одруківка в імені категорійного фільтра дає 400, а не тишу (§4.3.1).
+
+    Це виняток із §3.2, і на ньому тримається вся стратегія валідації: імена
+    можна не звіряти самим, бо їх звіряє OLX. Якщо цей тест колись почне
+    падати з «несподівано 200» — валідацію імен доведеться переносити до нас.
+    """
+    typo = FilterParams.model_validate(
+        {"category_id": HOUSES_FOR_SALE_CATEGORY, "filter_float_total_are:from": 200}
+    )
+    # Фільтр існує, але належить іншій категорії — теж 400.
+    foreign = FilterParams.model_validate(
+        {"category_id": SMARTPHONES_CATEGORY, "filter_float_total_area:from": 100}
+    )
+
+    async with OlxClient() as olx:
+        with pytest.raises(OlxBadRequestError, match="Dynamic filters not applicable"):
+            await olx.search(typo, limit=1)
+        with pytest.raises(OlxBadRequestError, match="Dynamic filters not applicable"):
+            await olx.search(foreign, limit=1)
+
+
+async def test_live_unknown_filter_value_stays_silent() -> None:
+    """А от невідоме **значення** — це 200 і порожня видача (§4.3.1).
+
+    Зворотний бік попереднього тесту й головна причина звіряти значення
+    `filter_enum_*` зі списком на нашому боці: користувач не побачить помилки,
+    він побачить фільтр, який ніколи нічого не знаходить.
+    """
+    bogus = FilterParams.model_validate(
+        {"category_id": CARS_CATEGORY, "filter_enum_fuel_type": "999999"}
+    )
+
+    async with OlxClient() as olx:
+        page = await olx.search(bogus, limit=1)
+
+    assert page.offers == ()
+    assert page.visible_total_count == 0
