@@ -6,7 +6,7 @@ name: Deploy
 # Три стадії, зчеплені `needs:`:
 #   ci      — той самий workflow, що ходить по PR (`uses:`), гейт для всього нижче;
 #   build   — api і web паралельно, buildx + GHA-кеш, push у GHCR під SHA коміта;
-#   deploy  — бандл із п'яти файлів по SSH, pull → migrate → up → health.
+#   deploy  — бандл із чотирьох файлів по SSH, pull → migrate → up → health.
 #
 # Гейт саме через `uses:` + `needs:`, а не через `on.workflow_run` — пояснення
 # чому лежить у шапці .github/workflows/ci.yml.
@@ -244,7 +244,7 @@ jobs:
           echo "docker $(docker version --format '{{.Server.Version}}'), compose $version — ок"
           REMOTE_SCRIPT
 
-      - name: Зібрати бандл (5 файлів)
+      - name: Зібрати бандл (4 файли)
         env:
           PROD_ENV: ${{ secrets.PROD_ENV }}
           IMAGE_REGISTRY: ${{ needs.meta.outputs.registry }}
@@ -255,11 +255,16 @@ jobs:
 
           bundle="$RUNNER_TEMP/bundle"
           rm -rf "$bundle"
-          mkdir -p "$bundle/docker"
+          mkdir -p "$bundle"
           # Рівно те, що читає прод-контур на сервері, і нічого більше:
-          # вихідників, apps/ і docker/Dockerfile.* там бути не має.
+          # вихідників, apps/ і docker/Dockerfile.* там бути не має. Разом із
+          # .env, що збирається нижче, у бандлі рівно 4 файли.
+          #
+          # Каталогу docker/ у бандлі більше немає: конфіг реверс-проксі туди
+          # їхав під власний Caddy, а тепер TLS і маршрутизацію робить спільний
+          # Traefik на хості VPS. Його роут лежить у deploy/traefik/ і
+          # розкладається на сервер окремо — цей деплой його не чіпає.
           cp docker-compose.yml docker-compose.prod.yml Makefile "$bundle/"
-          cp docker/Caddyfile "$bundle/docker/"
 
           # ⚠️ IMAGE_TAG не може приїхати з PROD_ENV: секрет людина пише один раз,
           # а тег міняється щопуша. IMAGE_REGISTRY туди теж не потрібен — він
@@ -297,7 +302,7 @@ jobs:
           # архіву — нікуди не пишеться проміжним файлом і не світиться в `ps`.
           # $DEPLOY_DIR розкривається на раннері — саме цього й хочемо.
           # shellcheck disable=SC2029
-          ssh "$REMOTE" "umask 077 && mkdir -p '$DEPLOY_DIR' && tar -xzf - -C '$DEPLOY_DIR' && chmod 600 '$DEPLOY_DIR/.env' && ls -la '$DEPLOY_DIR' '$DEPLOY_DIR/docker'" \
+          ssh "$REMOTE" "umask 077 && mkdir -p '$DEPLOY_DIR' && tar -xzf - -C '$DEPLOY_DIR' && chmod 600 '$DEPLOY_DIR/.env' && ls -la '$DEPLOY_DIR'" \
             < "$RUNNER_TEMP/bundle.tgz"
 
       - name: Логін у GHCR на сервері
@@ -341,7 +346,13 @@ jobs:
           echo "▸ up"
           make prod-up
 
-          echo "▸ health (зсередини мережі)"
+          echo "▸ health (по loopback, із самого VPS)"
+          # Перевірку не дублюємо: `make prod-health` уже б'є рівно в ті адреси,
+          # на яких прод-оверлей публікує api і web (127.0.0.1:8010 і
+          # 127.0.0.1:3030 — див. PROD_API_ADDR/PROD_WEB_ADDR у Makefile). Своя
+          # копія з власними портами розійшлася б з оверлеєм при першій же
+          # правці; тут — рівно виклик цілі й петля очікування навколо неї.
+          #
           # `up -d` повертається, щойно контейнери СТАРТУВАЛИ, — а uvicorn після
           # цього піднімається ще секунд десять (в api healthcheck недарма стоїть
           # start_period: 20s). Без петлі деплой червонів би через раз на
@@ -472,10 +483,16 @@ jobs:
             case "$code" in
               2??|3??) echo "https://$domain/ → $code"; exit 0 ;;
             esac
-            echo "спроба $attempt: код $code — чекаю 15 с (на першому деплої Caddy ще бере сертифікат у Let's Encrypt)"
+            echo "спроба $attempt: код $code — чекаю 15 с (на першому деплої Traefik ще бере сертифікат у Let's Encrypt)"
             sleep 15
           done
-          echo "::error::https://$domain/ не відповів кодом 2xx/3xx за 6 спроб (останній: $code). Перевір A-запис домену, відкриті 80/443 і логи caddy нижче."
+          # Куди дивитись далі — словами, бо з пайплайна туди не дістатися:
+          # Traefik живе поза бандлом (/root/traefik, network_mode: host), його
+          # контейнер підняв не цей compose-проєкт, і deploy-користувач до
+          # `docker logs traefik` найімовірніше просто не має прав. Читати їх
+          # звідси — гарантована помилка доступу в кінці логу поверх справжньої
+          # причини. Стан самого стека дає крок «Діагностика при провалі» нижче.
+          echo "::error::https://$domain/ не відповів кодом 2xx/3xx за 6 спроб (останній: $code). Стек нижче в діагностиці; якщо він живий — причина зовні: перевір A-запис домену, відкриті 80/443 і на самому VPS — 'docker logs traefik' та роут /root/traefik/dynamic/ad-monitor.yml (джерело: deploy/traefik/ad-monitor.yml у репо)."
           exit 1
 
       - name: Діагностика при провалі
@@ -502,10 +519,13 @@ jobs:
           $COMPOSE ps --all
 
           # Логи ллємо для тих, хто НЕ running; якщо впала лише перевірка
-          # здоров'я і формально всі живі — беремо ланцюжок, через який іде запит.
+          # здоров'я і формально всі живі — беремо ланцюжок, через який іде
+          # запит. Ланцюжок тепер саме такий: Traefik на хості → web → api.
+          # Traefik у цей список не входить і входити не може — він поза
+          # compose-проєктом бандла (див. текст помилки зовнішньої перевірки).
           running=$($COMPOSE ps --services --filter status=running 2>/dev/null)
           broken=$($COMPOSE ps --all --services 2>/dev/null | grep -vxF -f <(printf '%s\n' "$running"))
-          [ -n "$broken" ] || broken="caddy web api"
+          [ -n "$broken" ] || broken="web api"
 
           echo "════════════════ logs --tail=200 ════════════════"
           # Без лапок навмисно: $broken — це список сервісів.
