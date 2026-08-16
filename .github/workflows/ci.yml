@@ -153,6 +153,91 @@ jobs:
       - name: tsc --noEmit
         run: pnpm typecheck
 
+  lint-e2e:
+    name: lint-e2e
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/e2e
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/e2e/package.json
+
+      - name: Встановити Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: apps/e2e/pnpm-lock.yaml
+
+      - name: Встановити залежності
+        run: pnpm install --frozen-lockfile
+
+      - name: prettier --check
+        run: pnpm format:check
+
+      - name: tsc --noEmit
+        run: pnpm typecheck
+
+  # ──────────────────────────────── test-e2e ─────────────────────────────
+  # Хвіст задачі #447 (Playwright у контейнері) ніколи не потрапляв у ci.yml —
+  # той з'явився вже після розходження гілок (#450), тому набір e2e існував,
+  # але зелений CI його не запускав узагалі: PR міг зламати вхід/канали/фільтри
+  # у браузері, і жодна джоба цього не помітила б.
+  #
+  # Піднімаємо рівно те, що локально піднімає `make test-e2e`: dev-стек
+  # (docker-compose.yml + override) плюс сервіс e2e з підвищеними стелями
+  # rate-limit (docker-compose.e2e.yml). Playwright-браузери вже в образі
+  # mcr.microsoft.com/playwright — окремого кроку встановлення браузера в
+  # runner не треба.
+  test-e2e:
+    name: test-e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: .env (потрібен для make env → JWT_SECRET_KEY)
+        run: make env
+
+      - name: Підняти постгрес/redis/api/web
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
+            up -d --wait postgres redis api web
+
+      - name: Застосувати міграції
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
+            exec -T api alembic upgrade head
+
+      - name: Наповнити кеш довідників (без живого OLX)
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
+            exec -T api python scripts/seed_e2e_dictionaries.py
+
+      - name: Playwright
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
+            run --rm --build e2e
+
+      - name: HTML-звіт (лишається, навіть якщо тести впали)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/e2e/playwright-report
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Логи стека (для діагностики впалого прогону)
+        if: failure()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
+            logs api worker beat web
+
   # ──────────────────────────── compose-config ────────────────────────────
   # Прод-оверлей знімає `build:` і перевизначає `ports:` ПОСЕРВІСНО —
   # автоматично це не працює. Додав хтось у docker-compose.yml новий сервіс із
