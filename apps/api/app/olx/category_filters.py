@@ -67,6 +67,12 @@ HTML-варіант (`__PRERENDERED_STATE__.listing.listing.metaData.filters`,
 
 Тобто після нормалізації поле ціни лишається рівно одне, і воно позначене.
 
+⚠️ **Стан товару — та сама історія, але без дубліката.** `filter_enum_state`
+OLX не дублює, проте форма (задача #475) отримала власне поле — мультивибір
+над `state` у `FilterParams`. Тому `filter_enum_state` теж позначається
+`form_provided=True`: опис (лейбл, значення) лишається придатним для інших
+споживачів довідника, а динамічна секція його не малює.
+
 ⚠️ **У `bool` немає значень, і це навмисно.** OLX описує `filter_bool_*`
 одним значенням, але воно — лейбл, а не те, що треба передати: у
 `filter_bool_accommodation` значення `yes`, а живою перевіркою фільтрує
@@ -149,6 +155,17 @@ _MULTIPLE_PREFIXES: Final = frozenset({ENUM_PREFIX})
 #: (лейбл, `option.ranges`) форма скористатися може, а от малювати з нього ще
 #: одну пару полів — ні. Пор. `DEAD_PRICE_FILTER`, який саме відкидається.
 PRICE_FILTER: Final = "filter_float_price"
+
+#: Так само і стан товару: `state` у `FilterParams` (задача #475) — власне
+#: поле форми (мультивибір), тож `filter_enum_state` тут позначається, а не
+#: віддається як категорійний. Без цього прапорця динамічна секція
+#: (`CategoryFilterFields`) намалювала б стан удруге.
+STATE_FILTER: Final = "filter_enum_state"
+
+#: Поля, які OLX оголошує як категорійні фільтри, але форма вже показує їх
+#: власними полями. Порівняно з `PRICE_FILTER` окремо: `form_provided`
+#: перевіряється проти всієї множини, а не лише проти ціни.
+_FORM_PROVIDED_FILTERS: Final = frozenset({PRICE_FILTER, STATE_FILTER})
 
 #: `constraints.type` → наш `value_type`.
 _VALUE_TYPES: Final[dict[str, CategoryFilterValueType]] = {
@@ -284,7 +301,7 @@ def _normalize(raw: Mapping[str, Any], *, where: str) -> OlxCategoryFilter | Non
         values=values,
         suggested_ranges=_ranges(raw.get("option")),
         multiple=prefix in _MULTIPLE_PREFIXES,
-        form_provided=name == PRICE_FILTER,
+        form_provided=name in _FORM_PROVIDED_FILTERS,
     )
 
 

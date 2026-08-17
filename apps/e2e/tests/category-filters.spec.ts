@@ -13,7 +13,8 @@ import { pickCombobox } from "../src/ui";
  *    вписувати в JSON руками);
  * 2. **редагування не стирає чуже** — `PUT /filters/{id}` замінює `params`
  *    цілком, і форма, яка збирала б їх зі своїх полів, тихо викидала б
- *    `state`, `owner_type` і категорійні фільтри;
+ *    `sort_by` і категорійні фільтри (`state`/`owner_type` із задачі #475 уже
+ *    власні поля форми — див. окремий тест нижче);
  * 3. порожнє поле **прибирає ключ**, а не шле порожній рядок чи `0`: для OLX
  *    `filter_bool_*=0` — це явне «ні», а не «без фільтра»;
  * 4. зміна категорії прибирає несумісні фільтри — з чужим ключем OLX
@@ -125,9 +126,9 @@ test.describe("Додаткові фільтри категорії", () => {
       category_id: 1602,
       "filter_float_total_area:from": 90,
       filter_enum_heating: ["individual_gas"],
-      // Параметрів нижче у формі немає взагалі — вони мають переїхати як є.
       state: ["used"],
       owner_type: "private",
+      // `sort_by` у формі немає взагалі — має переїхати як є.
       sort_by: "created_at:desc",
     });
 
@@ -136,6 +137,10 @@ test.describe("Додаткові фільтри категорії", () => {
     // знає про категорійні поля, і тест перевіряв би не те.
     await expect(page.getByLabel(AREA_FROM, { exact: true })).toHaveValue("90");
     await expect(page.getByLabel("Опалення", { exact: true })).toHaveText(/Індивідуальне газове/);
+    // `state`/`owner_type` — уже власні поля форми (задача #475), і форма
+    // мала прочитати збережені значення, а не тільки не стерти їх.
+    await expect(page.getByText("вживані")).toBeVisible();
+    await expect(page.getByLabel("Тип продавця", { exact: true })).toHaveText(/приватні/);
 
     await page.getByLabel("Назва фільтра").fill("Нове ім'я");
     await page.getByRole("button", { name: "Зберегти зміни" }).click();
