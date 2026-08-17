@@ -36,21 +36,36 @@ HTML-варіант (`__PRERENDERED_STATE__.listing.listing.metaData.filters`,
 «тип + префікс імені», і таблиця цього зіставлення — знання про OLX, тож їй
 місце тут, поруч із `params.py`, а не в кожному споживачі API окремо.
 
-| Сире від OLX | Наш `kind` | Як передається в запиті |
-|---|---|---|
-| `type=input` + `filter_float_*` | `range` | `name:from=` / `name:to=` |
-| `type=price` + `filter_float_*` | `range` | те саме |
-| `type=salary` + `filter_float_*` | `range` | те саме |
-| `type=input` + `filter_enum_*` | `text` | `name=<підрядок>` |
-| `type=select` + `filter_enum_*` | `select` | `name[0]=<значення>` |
-| `type=checkboxes` + `filter_enum_*` | `multiselect` | `name[0]=`, `name[1]=`, … (АБО) |
-| `type=checkbox` + `filter_bool_*` | `bool` | `name=1`, індекс **заборонений** |
-| `type=price` + `filter_enum_*` | — | **відкидається**, див. нижче |
+| Сире від OLX | Наш `kind` | Як передається в запиті | `multiple` |
+|---|---|---|---|
+| `type=input` + `filter_float_*` | `range` | `name:from=` / `name:to=` | ні |
+| `type=price` + `filter_float_*` | `range` | те саме | ні |
+| `type=salary` + `filter_float_*` | `range` | те саме | ні |
+| `type=input` + `filter_enum_*` | `text` | `name=<підрядок>` | так |
+| `type=select` + `filter_enum_*` | `select` | `name[0]=<значення>` | так |
+| `type=checkboxes` + `filter_enum_*` | `multiselect` | `name[0]=`, `name[1]=`, … (АБО) | так |
+| `type=checkbox` + `filter_bool_*` | `bool` | `name=1`, індекс **заборонений** | ні |
+| `type=price` + `filter_enum_*` | — | **відкидається**, див. нижче | — |
 
-⚠️ **`filter_enum_price` відкидається.** OLX оголошує два фільтри ціни з
-однаковим лейблом («Цена»), а фільтрує лише `filter_float_price`:
-`filter_enum_price:from=500000` дає рівно 0 результатів (§4.3.2). Показати
-його у формі означає намалювати поле, яке завжди дає порожню видачу.
+⚠️ **`multiple` йде за префіксом імені, а не за `kind`** — це окрема ознака, і
+вона з `kind` не виводиться: OLX типізує `filter_enum_state` як `select`, але
+масив із нього приймає (§3.5.3). Деталі — біля `_MULTIPLE_PREFIXES`.
+
+⚠️ **Ціна приходить двічі, і це розв'язується у два кроки.** OLX оголошує
+`filter_enum_price` і `filter_float_price` з однаковим лейблом («Цена за 1 шт.»
+у категорії 85, зразок `offers-return-filters.json`) — тобто дублікат, і
+намалювати з нього два однакові поля було б помилкою. Дублікат знімається
+несиметрично, бо ці два записи різні за суттю:
+
+1. `filter_enum_price` **відкидається зовсім**: OLX його оголошує, але не
+   застосовує — `filter_enum_price:from=500000` дає рівно 0 результатів
+   (§4.3.2). Поле, яке завжди повертає порожню видачу, показувати нема сенсу.
+2. `filter_float_price` **лишається, але з `form_provided=True`**: він
+   робочий, проте це ті самі `price_from`/`price_to`, які у формі вже є
+   власними полями. Прапорець каже UI «не малюй мене вдруге», не приховуючи
+   від нього самого опису (лейбл, `option.ranges` — придатні як підказки).
+
+Тобто після нормалізації поле ціни лишається рівно одне, і воно позначене.
 
 ⚠️ **У `bool` немає значень, і це навмисно.** OLX описує `filter_bool_*`
 одним значенням, але воно — лейбл, а не те, що треба передати: у
@@ -113,6 +128,28 @@ _KINDS_WITH_VALUES: Final = frozenset({CategoryFilterKind.SELECT, CategoryFilter
 #: Якщо OLX колись перепозначить йому `type`, друга перевірка втримає.
 DEAD_PRICE_FILTER: Final = "filter_enum_price"
 
+#: Хто приймає **масив** значень (§3.5, задача #470, проби `probe.py multivalue`).
+#:
+#: Розвідка міряла не HTTP-код, а `visible_total_count` і вміст `data[]`, і
+#: вердикт вийшов рівно за родиною імені, а не за `type`: масив приймає
+#: **лише** `filter_enum_*`. `filter_float_*` (у т.ч. `filter_float_price`) на
+#: індексовану форму відповідає 400 `array given`, `filter_bool_x[0]=1` — теж
+#: 400 (§3.5.5), і для прапорця «масив» не має сенсу й логічно.
+#:
+#: ⚠️ Ознака навмисно не виводиться з `kind`. OLX типізує `filter_enum_state`
+#: як `select` (тобто в нас `kind=select`), але живою пробою він приймає
+#: `[0]=new&[1]=used` і дає рівно суму — 7038 + 66871 = 73909 (§3.5.3).
+#: Тобто «select» у OLX означає вигляд контролу, а не арність параметра, і
+#: прив'язати мультивибір до `kind` означало б відібрати в форми чекбокси там,
+#: де OLX їх дозволяє.
+_MULTIPLE_PREFIXES: Final = frozenset({ENUM_PREFIX})
+
+#: Ціна вже є окремими полями форми (`price_from`/`price_to` у `FilterParams`),
+#: тому `filter_float_price` позначається, а не відкидається: описом OLX
+#: (лейбл, `option.ranges`) форма скористатися може, а от малювати з нього ще
+#: одну пару полів — ні. Пор. `DEAD_PRICE_FILTER`, який саме відкидається.
+PRICE_FILTER: Final = "filter_float_price"
+
 #: `constraints.type` → наш `value_type`.
 _VALUE_TYPES: Final[dict[str, CategoryFilterValueType]] = {
     "float": CategoryFilterValueType.FLOAT,
@@ -149,6 +186,10 @@ class OlxCategoryFilter(OlxDictionaryModel):
     #: значення поза цим переліком. `int | float`, щоб роки лишалися роками:
     #: `float` перетворив би 1930 на «1930.0».
     suggested_ranges: tuple[int | float, ...] = ()
+    #: Чи приймає OLX кілька значень (§3.5) — див. `_MULTIPLE_PREFIXES`.
+    multiple: bool = False
+    #: Ціна: форма показує її власними полями, тож удруге малювати не треба.
+    form_provided: bool = False
 
 
 def parse_category_filters(
@@ -242,6 +283,8 @@ def _normalize(raw: Mapping[str, Any], *, where: str) -> OlxCategoryFilter | Non
         unit=_text(raw.get("unit")),
         values=values,
         suggested_ranges=_ranges(raw.get("option")),
+        multiple=prefix in _MULTIPLE_PREFIXES,
+        form_provided=name == PRICE_FILTER,
     )
 
 
