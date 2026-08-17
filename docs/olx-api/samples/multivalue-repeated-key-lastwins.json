@@ -1,0 +1,464 @@
+{
+  "_source": "the same two brands as a REPEATED key: filter_enum_mobile_phone_manufacturer=2065&…=2075 (limit=25)",
+  "_note": "The trap. 200 OK, but vtc=1332 — exactly Google alone, and data[] holds Google only: the last value overwrote the first. A repeated key is NOT an array form on this API.",
+  "data": [
+    {
+      "id": 922856666,
+      "url": "https://www.olx.ua/d/uk/obyavlenie/google-pixel-10-pro-xl-16-256gb-obsidian-fzichna-sm-ta-esim-vropeyska-versya-ID10sdaV.html",
+      "title": "Google Pixel 10 PRO XL 16/256GB Obsidian. Фізична сім та eSIM. Європейська версія",
+      "last_refresh_time": "2026-08-16T09:53:14+03:00",
+      "created_time": "2026-05-09T10:54:47+03:00",
+      "valid_to_time": "2026-09-06T10:55:24+03:00",
+      "pushup_time": "2026-08-16T09:53:14+03:00",
+      "omnibus_pushup_time": "2026-08-16T09:53:14+03:00",
+      "description": "Google Pixel 10 PRO XL 16/256GB Obsidian. <strong>Фізична сім та eSIM. Не американець, НЕ демо версія, НЕ soft unlock! Повноцінна європейська версія</strong>. Скидується до заводських налаштувань та оновлюється по повітрю. <strong>Телефон новий, неактивований!!</strong> В комплекті кабель. На телефон надається гарантія 12 місяців!<br />\n<br />\nВідправлення товару <strong>протягом 30 хв після замовлення. </strong> Відправляємо: <br />\n- накладеним платижем Новою поштою <strong>з передоплатою 450 грн.</strong> <br />\n-олх доставкою <strong>без додаткових комісій та відсотків!!!</strong><br />\nМожлива оплата товару на ФОП рахунок.<br />\n<br />\nСамовивіз за адресою магазину:<br />\n <strong>м.Чернівці, вул.Небесної сотні, 23.</strong><br />\nТелеграм-канал:<br />\n<strong>telegram.me/SuperNovaPhone</strong><br />\n<br />\nНа дзвінки відповідаємо до 17.00.<br />\n<br />\n<strong>Телефонуйте, будемо раді підсказати та допомогти з вибором потрібного вам телефону!</strong>",
+      "promotion": {
+        "highlighted": true,
+        "urgent": false,
+        "top_ad": true,
+        "options": [
+          "bundle_premium"
+        ],
+        "b2c_ad_page": false,
+        "premium_ad_page": false
+      },
+      "params": [
+        {
+          "key": "mobile_phone_manufacturer",
+          "name": "Марка телефону",
+          "type": "select",
+          "value": {
+            "key": "2075",
+            "label": "Google"
+          }
+        },
+        {
+          "key": "state",
+          "name": "Стан",
+          "type": "select",
+          "value": {
+            "key": "new",
+            "label": "Нове"
+          }
+        },
+        {
+          "key": "operating_system",
+          "name": "Операційна система",
+          "type": "select",
+          "value": {
+            "key": "1",
+            "label": "Android"
+          }
+        },
+        {
+          "key": "mobile_phone_diagonal",
+          "name": "Діагональ екрану",
+          "type": "select",
+          "value": {
+            "key": "6",
+            "label": "Більше 6\""
+          }
+        },
+        {
+          "key": "price",
+          "name": "Ціна за 1 шт.",
+          "type": "price",
+          "value": {
+            "value": 41950,
+            "type": "price",
+            "arranged": false,
+            "budget": false,
+            "currency": "UAH",
+            "negotiable": false,
+            "converted_value": null,
+            "previous_value": null,
+            "converted_previous_value": null,
+            "converted_currency": null,
+            "label": "41 950 грн.",
+            "previous_label": null
+          }
+        }
+      ],
+      "key_params": [],
+      "business": true,
+      "user": {
+        "id": 29889857,
+        "created": "2015-01-20T16:59:16+02:00",
+        "other_ads_enabled": true,
+        "name": "ІМ ''SuperNova''",
+        "logo": null,
+        "logo_ad_page": null,
+        "social_network_account_type": null,
+        "photo": null,
+        "banner_mobile": "https://img-resizer.prd.01.eu-west-1.eu.olx.org/img-eu-olxua-production/1041119145_1_0x0_rev010.jpg",
+        "banner_desktop": "https://img-resizer.prd.01.eu-west-1.eu.olx.org/img-eu-olxua-production/1041119073_1_1366x210_rev016.jpg",
+        "company_name": "Магазин цифрової техніки SuperNova Phones",
+        "about": "Інтернет-магазин цифрової техніки \"SuperNova Phones\" пропонує вашій увазі асортимент смартфонів найпопулярніших брендів та займається реалізацією тільки якісних мобільних телефонів з країн Європи та США.",
+        "b2c_business_page": true,
+        "is_online": false,
+        "last_seen": "2026-08-13T18:56:05+03:00",
+        "seller_type": null,
+        "uuid": "6fd14146-275f-4593-9046-ea380aefe662"
+      },
+      "status": "active",
+      "contact": {
+        "name": "ІМ ''SuperNova''",
+        "phone": true,
+        "chat": true,
+        "negotiation": false,
+        "courier": true
+      },
+      "map": {
+        "zoom": 12,
+        "lat": 48.3,
+        "lon": 25.93,
+        "radius": 7,
+        "show_detailed": false
+      },
+      "location": {
+        "city": {
+          "id": 369,
+          "name": "Чернівці",
+          "normalized_name": "chernovtsy"
+        },
+        "region": {
+          "id": 18,
+          "name": "Чернівецька область",
+          "normalized_name": "chv"
+        }
+      },
+      "photos": [
+        {
+          "id": 4975237442,
+          "filename": "f7oq04w69eh51-UA",
+          "rotation": 0,
+          "width": 1320,
+          "height": 1800,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/f7oq04w69eh51-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 4975237443,
+          "filename": "7wbtebqmbp5u3-UA",
+          "rotation": 0,
+          "width": 1350,
+          "height": 1800,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/7wbtebqmbp5u3-UA/image;s={width}x{height}"
+        }
+      ],
+      "partner": null,
+      "category": {
+        "id": 85,
+        "type": "electronics"
+      },
+      "delivery": {
+        "rock": {
+          "offer_id": null,
+          "active": false,
+          "mode": null
+        }
+      },
+      "safedeal": {
+        "weight": 1,
+        "weight_grams": 500,
+        "status": "active",
+        "safedeal_blocked": false,
+        "allowed_quantity": []
+      },
+      "shop": {
+        "subdomain": "SuperNovaPhones"
+      },
+      "isGpsrAvailable": false,
+      "offer_type": "offer",
+      "protect_phone": false
+    },
+    {
+      "id": 931758995,
+      "url": "https://www.olx.ua/d/uk/obyavlenie/google-pixel-9-pro-128-gb-ID113z4T.html",
+      "title": "Google Pixel 9 Pro 128 Gb",
+      "last_refresh_time": "2026-08-16T14:19:13+03:00",
+      "created_time": "2026-08-14T14:15:20+03:00",
+      "valid_to_time": "2026-09-13T14:15:21+03:00",
+      "pushup_time": "2026-08-16T14:19:13+03:00",
+      "omnibus_pushup_time": "2026-08-16T14:19:13+03:00",
+      "description": "Продам свой телефон Google Pixel 9 Pro 128 Gb состояние практически идеальное. Полный комплект. Абсолютно рабочий, без посторонних вмешательств",
+      "promotion": {
+        "highlighted": true,
+        "urgent": false,
+        "top_ad": true,
+        "options": [
+          "bundle_optimum"
+        ],
+        "b2c_ad_page": false,
+        "premium_ad_page": false
+      },
+      "params": [
+        {
+          "key": "mobile_phone_manufacturer",
+          "name": "Марка телефону",
+          "type": "select",
+          "value": {
+            "key": "2075",
+            "label": "Google"
+          }
+        },
+        {
+          "key": "state",
+          "name": "Стан",
+          "type": "select",
+          "value": {
+            "key": "used",
+            "label": "Вживане"
+          }
+        },
+        {
+          "key": "operating_system",
+          "name": "Операційна система",
+          "type": "select",
+          "value": {
+            "key": "1",
+            "label": "Android"
+          }
+        },
+        {
+          "key": "mobile_phone_diagonal",
+          "name": "Діагональ екрану",
+          "type": "select",
+          "value": {
+            "key": "6",
+            "label": "Більше 6\""
+          }
+        },
+        {
+          "key": "price",
+          "name": "Ціна за 1 шт.",
+          "type": "price",
+          "value": {
+            "value": 23000,
+            "type": "price",
+            "arranged": false,
+            "budget": false,
+            "currency": "UAH",
+            "negotiable": false,
+            "converted_value": null,
+            "previous_value": null,
+            "converted_previous_value": null,
+            "converted_currency": null,
+            "label": "23 000 грн.",
+            "previous_label": null
+          }
+        }
+      ],
+      "key_params": [],
+      "business": false,
+      "user": {
+        "id": 1977846924,
+        "created": "2024-10-01T09:35:31+03:00",
+        "other_ads_enabled": true,
+        "name": "Emin",
+        "logo": null,
+        "logo_ad_page": null,
+        "social_network_account_type": null,
+        "photo": null,
+        "banner_mobile": "",
+        "banner_desktop": "",
+        "company_name": "",
+        "about": "",
+        "b2c_business_page": false,
+        "is_online": false,
+        "last_seen": "2026-08-14T14:15:21+03:00",
+        "seller_type": null,
+        "uuid": "2a1e0eb8-bf61-4f4a-95b1-eeeac9867665"
+      },
+      "status": "active",
+      "contact": {
+        "name": "Emin",
+        "phone": false,
+        "chat": true,
+        "negotiation": false,
+        "courier": true
+      },
+      "map": {
+        "zoom": 13,
+        "lat": 46.467,
+        "lon": 30.745,
+        "radius": 1,
+        "show_detailed": false
+      },
+      "location": {
+        "city": {
+          "id": 62,
+          "name": "Одеса",
+          "normalized_name": "odessa"
+        },
+        "district": {
+          "id": 89,
+          "name": "Приморський"
+        },
+        "region": {
+          "id": 9,
+          "name": "Одеська область",
+          "normalized_name": "od"
+        }
+      },
+      "photos": [
+        {
+          "id": 5007102498,
+          "filename": "a90jh1bfhtzz2-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/a90jh1bfhtzz2-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 5007102499,
+          "filename": "11wdg1kpbi4a2-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/11wdg1kpbi4a2-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 5007102500,
+          "filename": "7vca14iasdto3-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/7vca14iasdto3-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 5007102501,
+          "filename": "uo04uc3biu953-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/uo04uc3biu953-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 5007102502,
+          "filename": "8znxy2emhui73-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/8znxy2emhui73-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 5007102503,
+          "filename": "1abi7mwc0uce-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/1abi7mwc0uce-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 5007102504,
+          "filename": "3d2nu55ee2xa1-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/3d2nu55ee2xa1-UA/image;s={width}x{height}"
+        },
+        {
+          "id": 5007102505,
+          "filename": "nq5jluuyy0wo1-UA",
+          "rotation": 0,
+          "width": 765,
+          "height": 1020,
+          "link": "https://ireland.apollo.olxcdn.com:443/v1/files/nq5jluuyy0wo1-UA/image;s={width}x{height}"
+        }
+      ],
+      "partner": null,
+      "category": {
+        "id": 85,
+        "type": "electronics"
+      },
+      "delivery": {
+        "rock": {
+          "offer_id": null,
+          "active": false,
+          "mode": null
+        }
+      },
+      "safedeal": {
+        "weight": 1,
+        "weight_grams": 500,
+        "status": "active",
+        "safedeal_blocked": false,
+        "allowed_quantity": []
+      },
+      "shop": {
+        "subdomain": null
+      },
+      "isGpsrAvailable": false,
+      "offer_type": "offer",
+      "protect_phone": true
+    }
+  ],
+  "metadata": {
+    "total_elements": 1000,
+    "visible_total_count": 1332,
+    "promoted": [
+      0,
+      1,
+      2,
+      13,
+      14,
+      15,
+      26,
+      27,
+      28
+    ],
+    "search_id": "4B30041D966D4DE132C5561F68B3DE58",
+    "adverts": "<stripped by probe.py>",
+    "source": {
+      "promoted": [
+        0,
+        1,
+        2,
+        13,
+        14,
+        15,
+        26,
+        27,
+        28
+      ],
+      "organic": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        29,
+        30,
+        31,
+        32,
+        33
+      ]
+    }
+  },
+  "links": {
+    "self": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&limit=25&filter_enum_mobile_phone_manufacturer=2075"
+    },
+    "next": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&limit=25&filter_enum_mobile_phone_manufacturer=2075&offset=25"
+    },
+    "first": {
+      "href": "https://www.olx.ua/api/v1/offers?category_id=85&limit=25&filter_enum_mobile_phone_manufacturer=2075&offset=0"
+    }
+  }
+}
