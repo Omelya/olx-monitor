@@ -298,9 +298,25 @@ def test_surviving_price_tells_the_form_it_already_has_this_field() -> None:
     filters = phones()
 
     assert filters["filter_float_price"].form_provided is True
-    # Рівно одне поле на всю категорію — це ознака «намальовано окремо», а не
-    # загальний прапорець «сховати».
-    assert [name for name, item in filters.items() if item.form_provided] == ["filter_float_price"]
+    # Ціна й стан — обидва вже власні поля форми (§475), решта — ні: це
+    # ознака «намальовано окремо», а не загальний прапорець «сховати».
+    assert sorted(name for name, item in filters.items() if item.form_provided) == [
+        "filter_enum_state",
+        "filter_float_price",
+    ]
+
+
+def test_state_is_form_provided_too() -> None:
+    """`filter_enum_state` — теж власне поле форми (мультивибір стану, задача #475).
+
+    На відміну від ціни, дубліката тут немає: OLX оголошує стан один раз.
+    Прапорець потрібен лише для того, щоб динамічна секція не намалювала
+    його вдруге поруч із власним полем форми.
+    """
+    filters = phones()
+
+    assert filters["filter_enum_state"].form_provided is True
+    assert filters["filter_enum_state"].kind is CategoryFilterKind.SELECT
 
 
 def test_multiple_follows_the_enum_family_not_the_widget_type() -> None:
