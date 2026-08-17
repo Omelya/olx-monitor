@@ -21,8 +21,9 @@
 2. `olx` — сходили в OLX і поклали в кеш;
 3. `stale_cache` — OLX не відповів, віддаємо протухле;
 4. `snapshot` — і кешу немає: закомічений файл (`app/olx/snapshots.py`);
-5. 503 — не спрацювало нічого. Реально лишається тільки для міст: їх у снімку
-   немає (29 798 записів — не файл для git).
+5. 503 — не спрацювало нічого. Реально лишається для міст (їх у снімку немає:
+   29 798 записів — не файл для git) і для фільтрів категорій поза коротким
+   списком `SNAPSHOT_CATEGORY_IDS`.
 
 **Замок на оновлення.** Одна сторінка категорій — 3.3 МБ і кілька секунд
 розбору. Без замка десять користувачів, що відкрили форму одночасно на
@@ -45,12 +46,25 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.core.config import settings
-from app.core.errors import ServiceUnavailableError
-from app.olx import OlxCategory, OlxCity, OlxClient, OlxDistrict, OlxError, OlxRegion
+from app.core.errors import NotFoundError, ServiceUnavailableError
+from app.olx import (
+    OlxCategory,
+    OlxCategoryFilter,
+    OlxCity,
+    OlxClient,
+    OlxDistrict,
+    OlxError,
+    OlxRegion,
+)
 from app.olx import snapshots as snapshot_files
 from app.olx.dictionaries import OlxDictionaryModel
+from app.olx.errors import OlxBadRequestError
+from app.olx.labels import LabelDictionary, load_labels
 from app.olx.snapshots import Snapshot
 from app.schemas.dictionary import (
+    CategoryFilterList,
+    CategoryFilterRead,
+    CategoryFilterValueRead,
     CategoryList,
     CategoryRead,
     CityList,
@@ -169,6 +183,39 @@ class DictionaryService:
         items = [CategoryRead.model_validate(category) for category in ordered]
         return CategoryList(items=items, source=resolved.source, fetched_at=resolved.fetched_at)
 
+    async def category_filters(self, category_id: int) -> CategoryFilterList:
+        """Опис фільтрів **однієї** категорії — те, з чого форма будує додаткові поля.
+
+        ⚠️ **Ключ кешу параметризований, і піддерева тут немає.** Набір фільтрів
+        накопичується вниз по дереву, але значення в сестринських категоріях
+        різні: у BMW 32 моделі, у Ford — 68 (§4.3.6). Тобто «узяти набір
+        батька для всіх дітей» дало б форму з чужими значеннями — саме тому
+        кожен вузол питається й кешується окремо. Записів у Redis стане
+        стільки, скільки категорій реально відкривали; це природний LRU за
+        попитом, і він робить те, чого не може обмежений снімок.
+
+        Порожній список — нормальна відповідь: у частини категорій фільтрів
+        немає взагалі (§4.3.6). Неіснуюча категорія — 404, а не 503: OLX
+        валідує `category_id` строго, і вигадувати власну перевірку не треба.
+        """
+        resolved = await self._resolve(
+            key=f"category-filters:{category_id}",
+            model=OlxCategoryFilter,
+            fetch=lambda client: _fetch_category_filters(client, category_id),
+            snapshot=lambda: snapshot_files.load_category_filters(category_id),
+        )
+        # Порядок — як віддав OLX: він же й порядок полів у формі самого OLX
+        # (`option.order`). Абетка тут була б гіршою за будь-який осмислений
+        # порядок: «Ціна» має стояти першою, а не між «Опаленням» і «Поверхом».
+        labels = load_labels()
+        items = [_translated(item, labels) for item in resolved.items]
+        return CategoryFilterList(
+            category_id=category_id,
+            items=items,
+            source=resolved.source,
+            fetched_at=resolved.fetched_at,
+        )
+
     # ────────────────────────────── механіка ──────────────────────────────
 
     async def _resolve[T: OlxDictionaryModel](
@@ -285,6 +332,53 @@ class DictionaryService:
 
 
 # ──────────────────────────── допоміжне ────────────────────────────
+
+
+async def _fetch_category_filters(
+    client: OlxClient, category_id: int
+) -> tuple[OlxCategoryFilter, ...]:
+    """Фільтри категорії з OLX; 400 від OLX → наш 404.
+
+    `category_id` — єдиний параметр, який OLX валідує строго (§3.2), і в цьому
+    запиті він єдиний змістовний. Тобто 400 тут означає рівно одне: такої
+    категорії немає. Віддати замість цього 503 («сервіс недоступний») було б
+    неправдою — сервіс якраз відповів, і відповів осмислено.
+
+    `NotFoundError` — не `OlxError`, тому `_resolve` його не перехоплює й не
+    підмінює резервом: показувати снімок для неіснуючої категорії нема сенсу.
+    """
+    try:
+        return await client.fetch_category_filters(category_id)
+    except OlxBadRequestError as exc:
+        raise NotFoundError(f"Категорії {category_id} немає в OLX") from exc
+
+
+def _translated(item: OlxCategoryFilter, labels: LabelDictionary) -> CategoryFilterRead:
+    """Опис фільтра плюс `label_uk` зі словника.
+
+    ⚠️ Переклад **додається, а не замінює**: `label` лишається таким, як його
+    віддав OLX. Форма показує `label_uk ?? label`, тобто дірка в словнику
+    коштує рівно одного російського рядка, а не порожнього поля. Українських
+    лейблів від самого OLX не існує — доведено 13 способами (§4.3.5,
+    `app/olx/labels.py`).
+    """
+    return CategoryFilterRead(
+        name=item.name,
+        label=item.label,
+        label_uk=labels.filter_label(item.name),
+        kind=item.kind,
+        value_type=item.value_type,
+        unit=item.unit,
+        values=[
+            CategoryFilterValueRead(
+                value=value.value,
+                label=value.label,
+                label_uk=labels.value_label(item.name, value.value),
+            )
+            for value in item.values
+        ],
+        suggested_ranges=list(item.suggested_ranges),
+    )
 
 
 def _fallback[T: OlxDictionaryModel](

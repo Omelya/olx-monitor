@@ -18,6 +18,11 @@ from app.schemas.channel import (
     TelegramLinkRead,
 )
 from app.schemas.dictionary import (
+    CategoryFilterKind,
+    CategoryFilterList,
+    CategoryFilterRead,
+    CategoryFilterValueRead,
+    CategoryFilterValueType,
     CategoryList,
     CategoryRead,
     CityList,
@@ -49,6 +54,11 @@ from app.schemas.notification import (
 from app.schemas.user import UserRead
 
 __all__ = [
+    "CategoryFilterKind",
+    "CategoryFilterList",
+    "CategoryFilterRead",
+    "CategoryFilterValueRead",
+    "CategoryFilterValueType",
     "CategoryList",
     "CategoryRead",
     "ChannelTestResult",

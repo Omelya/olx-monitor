@@ -38,6 +38,26 @@ export interface FilterParams {
   price_from?: number;
   price_to?: number;
   currency?: string;
+  state?: string[];
+  owner_type?: string;
+  sort_by?: string;
+  /**
+   * Категорійні фільтри OLX (`filter_float_total_area:from`,
+   * `filter_enum_heating`, …). Перелічити їх неможливо: набір залежить від
+   * категорії, а імена містять `:` — саме так їх розуміє OLX.
+   */
+  [key: string]: unknown;
+}
+
+/**
+ * Розходження збереженого фільтра з поточним станом OLX — обчислюється при
+ * читанні, у БД не зберігається (`app/schemas/filter.py::FilterWarning`).
+ */
+export interface FilterWarning {
+  param: string;
+  value: string;
+  reason: "value_gone";
+  message: string;
 }
 
 export interface FilterRecord {
@@ -46,6 +66,7 @@ export interface FilterRecord {
   is_active: boolean;
   params: FilterParams;
   check_interval_seconds: number;
+  warnings: FilterWarning[];
 }
 
 /**

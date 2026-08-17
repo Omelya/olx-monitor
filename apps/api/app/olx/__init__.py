@@ -2,7 +2,8 @@
 
 Чистий рівень доступу до даних: HTTP-клієнт (`client.py`), мапінг фільтрів у
 параметри OLX (`params.py`), типізовані моделі відповіді (`models.py`) і
-довідники — гео та дерево категорій (`dictionaries.py`).
+довідники — гео та дерево категорій (`dictionaries.py`), опис фільтрів
+категорії (`category_filters.py`).
 Ані Celery, ані запису в БД тут немає — цим пакетом користуються як бібліотекою.
 
 ```python
@@ -18,12 +19,18 @@ async with OlxClient() as olx:
     regions = await olx.fetch_regions()  # 25 областей
     cities = await olx.fetch_cities(region_id=25)  # усі, а не перші 30
     categories = await olx.fetch_categories()  # 2202 вузли з HTML
+    fields = await olx.fetch_category_filters(1602)  # площа, поверховість, опалення…
 ```
 
 Усе, що тут закодовано, спирається на розвідку `docs/olx-api/README.md` —
 посилання на конкретні параграфи є в докстрінгах модулів.
 """
 
+from app.olx.category_filters import (
+    OlxCategoryFilter,
+    OlxFilterValue,
+    parse_category_filters,
+)
 from app.olx.client import DEFAULT_MAX_PAGES, MAX_LIMIT, MAX_OFFSET, OlxClient, ShouldContinue
 from app.olx.dictionaries import (
     CITIES_MAX_PAGE_SIZE,
@@ -85,10 +92,12 @@ __all__ = [
     "OlxBadRequestError",
     "OlxBlockedError",
     "OlxCategory",
+    "OlxCategoryFilter",
     "OlxCity",
     "OlxClient",
     "OlxDistrict",
     "OlxError",
+    "OlxFilterValue",
     "OlxHTTPError",
     "OlxParseError",
     "OlxRateLimitError",
@@ -101,6 +110,7 @@ __all__ = [
     "build_ssl_context",
     "extract_prerendered_state",
     "parse_categories",
+    "parse_category_filters",
     "parse_cities",
     "parse_districts",
     "parse_price",

@@ -25,6 +25,7 @@ import pytest
 
 from app.olx import OfferLiveness, OlxClient
 from app.olx.errors import OlxBadRequestError
+from app.schemas.dictionary import CategoryFilterKind, CategoryFilterValueType
 from app.schemas.filter import FilterParams, SortBy
 
 pytestmark = pytest.mark.live
@@ -41,6 +42,8 @@ NEVER_EXISTED_OFFER_ID = 1
 #: житлова площа, «Легкові автомобілі» — рік випуску, пробіг, об'єм двигуна.
 HOUSES_FOR_SALE_CATEGORY = 1602
 CARS_CATEGORY = 108
+#: «Оренда та прокат» — категорія, у якої `metadata.filters` немає взагалі.
+RENT_AND_HIRE_CATEGORY = 3428
 
 #: Київська область і Київ — найстабільніші id гео-довідника (§4.1).
 KYIV_REGION = 25
@@ -140,39 +143,41 @@ async def test_live_category_tree_is_still_in_the_html() -> None:
 
 
 async def test_live_category_filters_are_still_described() -> None:
-    """`return_filters=true` усе ще віддає `metadata.filters` (§4.3.2).
+    """`return_filters=true` усе ще віддає опис, який розбирається в наш `kind` (§4.3.2).
 
-    Разом із формою відповіді перевіряється й пастка `filter_enum_price`:
-    OLX оголошує два фільтри ціни з однаковим лейблом, а фільтрує лише
-    `filter_float_price` — форма мусить відкидати enum-двійника.
-
-    ⚠️ Тест лізе у приватний `_get_json` навмисно, і це тимчасово: `SearchPage`
-    свідомо не тягне `metadata.filters` (моделі описують оголошення, а не опис
-    форми). Публічний спосіб — `fetch_category_filters()` — з'явиться разом із
-    ендпоінтом `/dictionaries/categories/{id}/filters`; тоді тест перепишеться
-    на нього. До того моменту єдина альтернатива — не перевіряти це наживо
-    взагалі, що для неофіційного API гірше.
+    Перевіряються три префікси імені разом із трьома різними сирими типами —
+    саме їхнє поєднання й дає `kind`, тобто це тест на всю таблицю
+    нормалізації одразу. Плюс пастка `filter_enum_price`: OLX оголошує два
+    фільтри ціни з однаковим лейблом, а фільтрує лише `filter_float_price`.
     """
-    params = FilterParams(category_id=HOUSES_FOR_SALE_CATEGORY)
-
     async with OlxClient() as olx:
-        payload = await olx._get_json(
-            "/api/v1/offers/",
-            {"category_id": str(HOUSES_FOR_SALE_CATEGORY), "limit": "1", "return_filters": "true"},
-        )
+        filters = await olx.fetch_category_filters(HOUSES_FOR_SALE_CATEGORY)
 
-    filters = payload["metadata"]["filters"]
     assert len(filters) > 10, f"опис фільтрів схуд до {len(filters)} — набір категорії змінився?"
 
-    by_name = {item["name"]: item for item in filters}
-    # Три префікси й типи, на які спирається мапінг у query-параметри (§4.3.2).
-    assert by_name["filter_float_total_area"]["type"] == "input"
-    assert by_name["filter_enum_heating"]["type"] == "select"
-    assert by_name["filter_bool_commission"]["type"] == "checkbox"
-    # Пустишка все ще на місці — саме тому її не можна просто взяти з опису.
-    assert "filter_enum_price" in by_name and "filter_float_price" in by_name
+    by_name = {item.name: item for item in filters}
+    assert by_name["filter_float_total_area"].kind is CategoryFilterKind.RANGE
+    assert by_name["filter_float_total_area"].value_type is CategoryFilterValueType.FLOAT
+    assert by_name["filter_enum_heating"].kind is CategoryFilterKind.SELECT
+    assert by_name["filter_enum_heating"].values, "у select мають бути допустимі значення"
+    assert by_name["filter_bool_commission"].kind is CategoryFilterKind.BOOL
+    # Робочий фільтр ціни лишається, оголошена пустишка — ні.
+    assert "filter_float_price" in by_name
+    assert "filter_enum_price" not in by_name
 
-    assert params.category_id == HOUSES_FOR_SALE_CATEGORY
+
+async def test_live_category_without_filters_is_not_an_error() -> None:
+    """Категорія без `metadata.filters` — усе ще нормальна відповідь, а не збій (§4.3.6).
+
+    Наївний `metadata["filters"]` тут падав би з `KeyError`, і саме цей стан
+    неможливо побачити з офлайн-зразка: якщо OLX почне віддавати таким
+    категоріям порожній список — нічого не зміниться, а якщо перестане
+    віддавати опис усім — це помітить попередній тест.
+    """
+    async with OlxClient() as olx:
+        filters = await olx.fetch_category_filters(RENT_AND_HIRE_CATEGORY)
+
+    assert filters == ()
 
 
 async def test_live_category_filters_actually_narrow_the_search() -> None:

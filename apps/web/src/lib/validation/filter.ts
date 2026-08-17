@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { Currency } from "@/lib/api/types";
+import { isRangeKey, RANGE_FROM, RANGE_TO } from "@/lib/filters/category-params";
 
 /**
  * Валідація форми фільтра.
@@ -64,6 +65,61 @@ function optionalPrice(label: string) {
     .transform((value) => (value === "" ? null : Number(value.replace(",", "."))));
 }
 
+/** Межа для числових категорійних фільтрів (площа, рік, пробіг). */
+export const MAX_EXTRA_NUMBER = 1_000_000_000;
+
+const NUMBER_PATTERN = /^\d+([.,]\d{1,3})?$/;
+
+function toNumber(value: unknown): number | null {
+  if (typeof value !== "string" || value.trim() === "" || !NUMBER_PATTERN.test(value.trim())) {
+    return null;
+  }
+  return Number(value.trim().replace(",", "."));
+}
+
+/**
+ * Динамічні поля категорії: ключ у `params` → значення.
+ *
+ * Схема навмисно **не знає довідника**: набір фільтрів залежить від категорії,
+ * і повторювати його тут означало б тримати другий, завжди відсталий довідник.
+ * Тому перевіряється лише те, що видно з самого ключа: межі діапазону
+ * (`:from` / `:to`) мусять бути числами, і «від» не може бути більшим за «до».
+ * Решту — існування фільтра в категорії й допустимість значення enum —
+ * перевіряють OLX і бекенд (`app/services/filter_values.py`).
+ */
+const extrasSchema = z
+  .record(z.string(), z.union([z.string(), z.array(z.string()), z.boolean()]))
+  .superRefine((extras, ctx) => {
+    for (const [key, value] of Object.entries(extras)) {
+      if (!isRangeKey(key) || typeof value !== "string" || value.trim() === "") {
+        continue;
+      }
+      const parsed = toNumber(value);
+      if (parsed === null) {
+        ctx.addIssue({ code: "custom", path: [key], message: "Введіть число, наприклад 100" });
+      } else if (parsed > MAX_EXTRA_NUMBER) {
+        ctx.addIssue({ code: "custom", path: [key], message: "Завелике значення" });
+      }
+    }
+
+    for (const key of Object.keys(extras)) {
+      if (!key.endsWith(RANGE_FROM)) {
+        continue;
+      }
+      const name = key.slice(0, -RANGE_FROM.length);
+      const from = toNumber(extras[key]);
+      const to = toNumber(extras[`${name}${RANGE_TO}`]);
+      if (from !== null && to !== null && from > to) {
+        ctx.addIssue({
+          code: "custom",
+          path: [`${name}${RANGE_TO}`],
+          message: "Значення «від» більше за «до»",
+        });
+      }
+    }
+  })
+  .default({});
+
 export const filterFormSchema = z
   .object({
     name: z
@@ -94,6 +150,7 @@ export const filterFormSchema = z
       )
       .transform(Number),
     is_active: z.boolean(),
+    extras: extrasSchema,
   })
   .refine(
     (values) =>

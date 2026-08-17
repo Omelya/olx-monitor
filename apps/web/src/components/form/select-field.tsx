@@ -31,12 +31,23 @@ export function SelectField({
   options,
   description,
   placeholder,
+  asList = false,
 }: {
   name: string;
   label: string;
   options: readonly SelectFieldOption[];
   description?: ReactNode;
   placeholder?: string;
+  /**
+   * Тримати значення списком із 0–1 елемента замість рядка.
+   *
+   * Потрібно категорійним фільтрам OLX: одиночний `select` передається як
+   * `name[0]=значення` — тим самим масивом, що й множинний вибір
+   * (`docs/olx-api/category-filters-design.md`, §1.1). Індекс додає бекенд, і
+   * лише спискам (`app/olx/params.py::_indexed`), тому скаляр із форми поїхав
+   * би в OLX без нього.
+   */
+  asList?: boolean;
 }) {
   const { control, formState } = useFormContext();
   const error = fieldErrorMessage(formState.errors, name);
@@ -55,8 +66,10 @@ export function SelectField({
             // `items` дає SelectValue готову підпис-мапу — інакше в тригері
             // світилося б сире значення на кшталт `600`.
             items={options}
-            value={String(field.value ?? "")}
-            onValueChange={(value) => field.onChange(value)}
+            value={asList ? String(asFirst(field.value)) : String(field.value ?? "")}
+            onValueChange={(value) =>
+              field.onChange(asList ? (value === "" ? [] : [value]) : value)
+            }
           >
             <SelectTrigger
               id={id}
@@ -86,4 +99,9 @@ export function SelectField({
       <FieldError id={errorId}>{error}</FieldError>
     </Field>
   );
+}
+
+/** Перше значення списку або порожній рядок — для `asList`. */
+function asFirst(value: unknown): string {
+  return (Array.isArray(value) ? (value[0] ?? "") : "") as string;
 }
