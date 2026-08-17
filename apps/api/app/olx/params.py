@@ -120,7 +120,8 @@ def _apply_extra(query: dict[str, str], extra: dict[str, Any]) -> None:
     явне «ні» (кат. 6: `=1` → 6839, `=0` → 25300 з бази 61913). «Без фільтра»
     для чекбокса — це **відсутність ключа**, а не `filter_bool_x=0`; знятий
     чекбокс у формі мусить видаляти ключ із `params`, а не слати `false`/`0`
-    (це робить сама форма — задача наступної хвилі; тут лише контракт).
+    (це робить сама форма — `apps/web/src/lib/filters/category-params.ts`,
+    `applyExtraParam`; тут лише контракт).
     """
     for key, value in extra.items():
         # Список — це масив OLX (`filter_enum_*`/`filter_float_*`); для

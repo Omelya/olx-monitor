@@ -83,12 +83,27 @@ function isFormField(value: string): value is FormField {
  * (`params.filter_enum_heating` → після `mapFieldErrors` просто
  * `filter_enum_heating`), а у формі вони живуть у `extras`. Без цього перекладу
  * помилка «невідоме значення» осідала б угорі форми, а не під самим полем.
+ *
+ * ⚠️ Перекладаємо лише ті ключі, які секція **справді показує** (`shown`).
+ * Ключ, якого серед її полів немає, буває двох видів, і обидва реальні:
+ * індексована форма від іншого клієнта (`filter_enum_heating[0]` —
+ * `app/olx/params.py::_indexed` генерує саме її, і бекенд віддає помилку рівно
+ * з таким ключем) та фільтр, поля для якого немає, бо довідник категорії не
+ * приїхав. Для них `extras.<ключ>` — шлях у нікуди: `setError` розбирає його
+ * так само, як імена своїх полів, і `[0]` для нього — індекс масиву, тож
+ * повідомлення лягло б у `errors.extras.filter_enum_heating[0]`, якого не читає
+ * жодне поле. Помилка зникла б з екрана взагалі — тиха відмова замість
+ * підказки. Тому такі ключі повертають `null` і їдуть у банер угорі: банер
+ * гірший за підпис під полем, але незрівнянно кращий за тишу.
  */
-function toFormPath(field: string): `extras.${string}` | FormField | null {
+function toFormPath(
+  field: string,
+  shown: ReadonlySet<string>,
+): `extras.${string}` | FormField | null {
   if (isFormField(field)) {
     return field;
   }
-  return field.startsWith("filter_") ? `extras.${field}` : null;
+  return shown.has(field) ? `extras.${field}` : null;
 }
 
 /** `"1602"` → `1602`; порожнє поле чи сміття → `null` («категорію ще не обрано»). */
@@ -174,9 +189,12 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
       return;
     }
 
+    // Ключі, які секція додаткових фільтрів зараз показує власними полями —
+    // тільки під ними помилку видно.
+    const shownExtras = new Set(Object.keys(form.getValues("extras") ?? {}));
     let anchored = false;
     for (const [field, message] of Object.entries(result.fieldErrors)) {
-      const path = toFormPath(field);
+      const path = toFormPath(field, shownExtras);
       if (path !== null) {
         form.setError(path, { message });
         anchored = true;

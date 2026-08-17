@@ -1,4 +1,4 @@
-import { createFilter, listFilters, supportsBoolFilters } from "../src/backend";
+import { createFilter, listFilters } from "../src/backend";
 import { expect, test } from "../src/fixtures";
 import { pickCombobox } from "../src/ui";
 
@@ -175,11 +175,6 @@ test.describe("Додаткові фільтри категорії", () => {
   });
 
   test("знятий чекбокс прибирає ключ, а не надсилає «ні»", async ({ signedIn: page, account }) => {
-    test.skip(
-      !(await supportsBoolFilters(account)),
-      "Бекенд ще не приймає filter_bool_* — див. supportsBoolFilters() і задачу #463",
-    );
-
     const filter = await createFilter(account, "Без комісії", {
       category_id: 1602,
       filter_bool_commission: 1,
