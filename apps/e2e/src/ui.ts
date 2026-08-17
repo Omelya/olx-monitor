@@ -22,6 +22,29 @@ export async function pickCombobox(page: Page, label: string, option: string): P
   await expect(input).toHaveValue(new RegExp(escapeRegExp(option)));
 }
 
+/**
+ * Мультиселект (стан товару, категорійні `filter_enum_*`): додати одне значення.
+ *
+ * Від `pickCombobox` відрізняється кінцевою перевіркою: обране тут осідає не в
+ * самому інпуті, а окремими чипами поруч — інпут лишається порожнім, щоб у
+ * нього можна було одразу набирати наступне значення. Викликати кілька разів
+ * поспіль — нормальний спосіб обрати кілька.
+ */
+export async function pickMultiSelect(page: Page, label: string, option: string): Promise<void> {
+  const input = page.getByLabel(label, { exact: true });
+  await input.click();
+  // Посимвольно, а не `fill`: список фільтрується на кожному натисканні, і
+  // миттєва підстановка всього рядка встигає розминутися з перемальовуванням —
+  // тоді варіант, який уже підходить, ще не встиг з'явитися.
+  await input.pressSequentially(option);
+  const item = page.getByRole("option", { name: option, exact: false }).first();
+  await expect(item).toBeVisible();
+  await item.click();
+  // Чип із назвою — єдина ознака, що форма прийняла вибір. Без цього очікування
+  // наступний крок міг би читати ще не оновлений стан.
+  await expect(page.getByText(option, { exact: true }).first()).toBeVisible();
+}
+
 /** Очистити комбобокс хрестиком. */
 export async function clearCombobox(page: Page, label: string): Promise<void> {
   const input = page.getByLabel(label, { exact: true });

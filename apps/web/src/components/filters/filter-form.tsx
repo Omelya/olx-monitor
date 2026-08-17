@@ -12,6 +12,7 @@ import { CategoryFilterFields } from "@/components/filters/category-filter-field
 import { FilterWarnings } from "@/components/filters/filter-warnings";
 import { LocationFields } from "@/components/filters/location-fields";
 import { FormAlert } from "@/components/form-alert";
+import { MultiSelectField } from "@/components/form/multi-select-field";
 import { SelectField } from "@/components/form/select-field";
 import { TextField } from "@/components/form/text-field";
 import { InfoNote } from "@/components/info-note";
@@ -43,6 +44,8 @@ import {
   CHECK_INTERVAL_OPTIONS,
   CURRENCIES,
   filterFormSchema,
+  ITEM_STATES,
+  OWNER_TYPES,
   type FilterFormInput,
   type FilterFormValues,
 } from "@/lib/validation/filter";
@@ -52,6 +55,21 @@ const DEFAULT_CHECK_INTERVAL = "300";
 const CURRENCY_OPTIONS = [
   { value: "", label: "будь-яка" },
   ...CURRENCIES.map((currency) => ({ value: currency, label: currency })),
+];
+
+const STATE_LABELS: Record<(typeof ITEM_STATES)[number], string> = {
+  new: "нові",
+  used: "вживані",
+};
+const STATE_OPTIONS = ITEM_STATES.map((state) => ({ value: state, label: STATE_LABELS[state] }));
+
+const OWNER_TYPE_LABELS: Record<(typeof OWNER_TYPES)[number], string> = {
+  private: "приватні",
+  business: "магазини",
+};
+const OWNER_TYPE_OPTIONS = [
+  { value: "", label: "будь-хто" },
+  ...OWNER_TYPES.map((ownerType) => ({ value: ownerType, label: OWNER_TYPE_LABELS[ownerType] })),
 ];
 
 const INTERVAL_OPTIONS = CHECK_INTERVAL_OPTIONS.map(({ value, label }) => ({
@@ -69,6 +87,8 @@ const FORM_FIELDS = [
   "price_from",
   "price_to",
   "currency",
+  "state",
+  "owner_type",
   "check_interval_seconds",
   "is_active",
 ] as const;
@@ -267,6 +287,36 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
               label="Валюта"
               options={CURRENCY_OPTIONS}
               placeholder="будь-яка"
+            />
+          </FieldGroup>
+        </FieldSet>
+
+        <FilterWarnings warnings={warnings} filters={shownFilters} onClear={clearWarned} />
+
+        <CategoryFilterFields
+          categoryId={categoryValue}
+          filters={shownFilters}
+          isLoading={categoryFilters.isLoading}
+          error={categoryFilters.error}
+          initialParams={filter?.params}
+          warnings={warnings}
+        />
+
+        <FieldSet>
+          <FieldLegend>Стан і продавець</FieldLegend>
+          <FieldGroup>
+            <MultiSelectField
+              name="state"
+              label="Стан товару"
+              options={STATE_OPTIONS}
+              placeholder="будь-який"
+              description="Нічого не обрано — без обмеження за станом."
+            />
+            <SelectField
+              name="owner_type"
+              label="Тип продавця"
+              options={OWNER_TYPE_OPTIONS}
+              placeholder="будь-хто"
             />
           </FieldGroup>
         </FieldSet>

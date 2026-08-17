@@ -41,18 +41,17 @@ export type ExtraValues = Record<string, ExtraValue>;
 const CATEGORY_PARAM_KEY = /^filter_(enum|float|bool)_[a-z0-9_]+(:(from|to)|\[\d+\])?$/;
 
 /**
- * Фільтри, які форма вже показує **своїми** полями, — у секцію додаткових вони
- * не йдуть.
+ * Чи малює форма це поле мультиселектом.
  *
- * Це не косметика: обидва мають у `FilterParams` власне поле, і бекенд при
- * збігу лишає саме його (`app/olx/params.py::_apply_extra` пише про це в лог).
- * Другий контрол для того самого параметра означав би поле, яке іноді мовчки
- * нічого не робить.
- *
- * * `filter_float_price` → секція «Ціна» (`price_from` / `price_to`);
- * * `filter_enum_state` → `state` (стан товару, поки що read-only).
+ * Арність бере **тільки** з `multiple` і ніколи не виводить її з `kind`: OLX
+ * типізує `filter_enum_state` як `select`, але масив із нього приймає (§3.5.3).
+ * `kind` описує **вигляд контрола**, а не арність параметра, — саме тому
+ * бекенд і рахує `multiple` окремо, за префіксом імені
+ * (`app/olx/category_filters.py::_MULTIPLE_PREFIXES`).
  */
-const OWNED_BY_FORM: ReadonlySet<string> = new Set(["filter_float_price", "filter_enum_state"]);
+export function isMultiple(filter: CategoryFilterRead): boolean {
+  return filter.multiple;
+}
 
 export const RANGE_FROM = ":from";
 export const RANGE_TO = ":to";
@@ -99,11 +98,23 @@ export function paramKeysOfAll(filters: readonly CategoryFilterRead[]): string[]
   return filters.flatMap(paramKeysOf);
 }
 
-/** Фільтри, які показує секція «Додаткові фільтри». */
+/**
+ * Фільтри, які показує секція «Додаткові фільтри».
+ *
+ * Кого пропустити, вирішує **бекенд** прапорцем `form_provided`, а не список
+ * імен тут: ціна (`filter_float_price`) і стан (`filter_enum_state`) уже мають
+ * у формі власні поля. Другий контрол для того самого параметра був би полем,
+ * яке іноді мовчки нічого не робить: при колізії `_apply_extra` в
+ * `app/olx/params.py` лишає явне поле й пише попередження в лог.
+ *
+ * Тримати цей список на фронтенді означало б другий, завжди відсталий довідник:
+ * коли форма отримає власне поле ще для чогось, поле з'явиться двічі — доти,
+ * доки хтось не згадає підправити копію тут.
+ */
 export function visibleCategoryFilters(
   filters: readonly CategoryFilterRead[],
 ): CategoryFilterRead[] {
-  return filters.filter((filter) => !OWNED_BY_FORM.has(filter.name));
+  return filters.filter((filter) => !filter.form_provided);
 }
 
 /** Український лейбл фільтра; немає перекладу — оригінал від OLX, а не порожнеча. */
@@ -145,13 +156,16 @@ export function extrasFromParams(
         extras[rangeToKey(filter.name)] = asText(source[rangeToKey(filter.name)]);
         break;
       case "select":
-        // Список із 0–1 елемента, а не рядок: у `params` одиночний enum лежить
-        // так само, як множинний, — інакше бекенд не додасть індекс `[0]`.
-        extras[filter.name] = asValues(source[filter.name]).slice(0, 1);
+      case "multiselect": {
+        // Завжди список — і для одиночного enum теж: у `params` він лежить так
+        // само, як множинний, інакше бекенд не додасть індекс `[0]`. Обрізаємо
+        // до одного значення лише там, де OLX більшого не приймає, і питаємо
+        // про це `multiple`, а не `kind` (`filter_enum_state` — `select`, який
+        // приймає масив).
+        const values = asValues(source[filter.name]);
+        extras[filter.name] = isMultiple(filter) ? values : values.slice(0, 1);
         break;
-      case "multiselect":
-        extras[filter.name] = asValues(source[filter.name]);
-        break;
+      }
       case "bool":
         extras[filter.name] = isChecked(source[filter.name]);
         break;

@@ -1,4 +1,4 @@
-import type { Currency, FilterParams } from "@/lib/api/types";
+import type { Currency, FilterParams, ItemState, OwnerType } from "@/lib/api/types";
 import { formatPrice } from "@/lib/format";
 import type { FilterFormInput, FilterFormValues } from "@/lib/validation/filter";
 
@@ -16,10 +16,10 @@ import {
  * Міст між формою фільтра і `FilterParams` бекенду.
  *
  * Головне тут — **не загубити чужі параметри**. `PUT /filters/{id}` замінює
- * `params` цілком, а форма показує не всі поля (`state`, `owner_type`,
- * `sort_by` лишаються поза нею). Якби форма надсилала тільки свої поля,
- * редагування назви тихо стирало б решту. Тому редаговані ключі накладаються
- * **поверх** наявних параметрів.
+ * `params` цілком, а форма показує не всі поля (`sort_by` лишається поза
+ * нею). Якби форма надсилала тільки свої поля, редагування назви тихо
+ * стирало б решту. Тому редаговані ключі накладаються **поверх** наявних
+ * параметрів.
  *
  * Категорійні фільтри це правило не порушують, а підсилюють: редагованих
  * ключів стало більше, і вони **змінні** — набір визначає обрана категорія.
@@ -45,17 +45,29 @@ const EDITABLE_PARAM_KEYS = [
   "price_from",
   "price_to",
   "currency",
+  "state",
+  "owner_type",
 ] as const;
 
 /** Людські назви для параметрів, яких у формі немає, — щоб було зрозуміло, що збережеться. */
 const READ_ONLY_PARAM_LABELS: Record<string, string> = {
-  state: "стан товару",
-  owner_type: "тип продавця",
   sort_by: "сортування",
 };
 
 function asText(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
+}
+
+/**
+ * `state` форми — завжди масив, але старий фільтр міг зберегти скаляр
+ * (ручний виклик API чи дані до появи мультивибору). Приймаємо обидві форми,
+ * щоб редагування такого фільтра не падало і не губило значення мовчки.
+ */
+function asStateList(value: unknown): ItemState[] {
+  if (Array.isArray(value)) {
+    return value as ItemState[];
+  }
+  return typeof value === "string" && value !== "" ? [value as ItemState] : [];
 }
 
 /** `FilterParams` → початкові значення форми (усе рядками, як їх тримає `<input>`). */
@@ -71,6 +83,8 @@ export function paramsToFormFields(
     price_from: asText(params?.price_from),
     price_to: asText(params?.price_to),
     currency: (params?.currency ?? "") as "" | Currency,
+    state: asStateList(params?.state),
+    owner_type: (params?.owner_type ?? "") as "" | OwnerType,
   };
 }
 
@@ -104,6 +118,18 @@ export function formFieldsToParams(values: FilterFormValues, base?: FilterParams
   apply("price_from", values.price_from);
   apply("price_to", values.price_to);
   apply("currency", values.currency);
+  apply("owner_type", values.owner_type);
+
+  // Порожній масив = «без обмеження за станом», як і порожній рядок для решти полів.
+  if (values.state.length === 0) {
+    delete params.state;
+  } else {
+    params.state = values.state;
+  }
+
+  for (const [key, value] of Object.entries(values.extras ?? {})) {
+    applyExtraParam(params, key, value);
+  }
 
   for (const [key, value] of Object.entries(values.extras ?? {})) {
     applyExtraParam(params, key, value);
