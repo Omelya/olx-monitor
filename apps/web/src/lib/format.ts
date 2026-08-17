@@ -67,7 +67,7 @@ export function formatCheckInterval(seconds: number): string {
 }
 
 /** Українські форми множини: 1 хвилина, 2 хвилини, 5 хвилин. */
-function plural(count: number, one: string, few: string, many: string): string {
+export function plural(count: number, one: string, few: string, many: string): string {
   const mod100 = count % 100;
   if (mod100 >= 11 && mod100 <= 14) {
     return many;

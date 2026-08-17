@@ -164,6 +164,32 @@ export function extrasFromParams(
   return extras;
 }
 
+/**
+ * Порожні значення полів одного фільтра — «умови немає».
+ *
+ * Форма для кожного `kind` тримає свій тип (`extrasFromParams` вище), тож
+ * очистити поле «взагалі» не можна: `""` у чекбоксі й `false` у списку однаково
+ * зламали б контрол. Тому порожнеча описана тут поруч із заповненням — щоб два
+ * місця, які мусять знати той самий набір типів, лежали в одному файлі.
+ *
+ * Використовує кнопка «Прибрати умову» в попередженні про зникле значення
+ * (`filter-warnings.tsx`): вона чистить **поле форми**, а збереження лишається
+ * окремою свідомою дією людини.
+ */
+export function clearedExtras(filter: CategoryFilterRead): ExtraValues {
+  switch (filter.kind) {
+    case "range":
+      return { [rangeFromKey(filter.name)]: "", [rangeToKey(filter.name)]: "" };
+    case "select":
+    case "multiselect":
+      return { [filter.name]: [] };
+    case "bool":
+      return { [filter.name]: false };
+    case "text":
+      return { [filter.name]: "" };
+  }
+}
+
 /** Чи задане значення поля. Порожнє = «фільтра немає», а не «фільтр із порожнім значенням». */
 export function isExtraSet(value: ExtraValue | undefined): boolean {
   if (typeof value === "boolean") {

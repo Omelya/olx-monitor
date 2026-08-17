@@ -396,6 +396,22 @@ class FilterWarning(BaseModel):
         examples=["filter_enum_heating[0]"],
     )
     value: str = Field(description="Значення, яке більше не існує", examples=["solid_fuel"])
+    value_label: str | None = Field(
+        default=None,
+        description=(
+            "Українська назва зниклого значення — те, що людина колись обрала у формі. "
+            "Береться зі словника перекладу (`app/olx/labels.py`), а **не** з довідника "
+            "категорії: у довіднику цього значення вже немає, тому фронтенд знайти його "
+            "там не може. `null` — перекладу немає, і тоді лишається сире `value`: гірше "
+            "за назву, але краще за порожнечу."
+        ),
+        examples=["Твердопаливне"],
+    )
+    param_label: str | None = Field(
+        default=None,
+        description="Українська назва самого фільтра — та сама, що в довіднику.",
+        examples=["Опалення"],
+    )
     reason: FilterWarningReason = Field(
         description="Машиночитна причина — на неї можна робити switch",
         examples=[FilterWarningReason.VALUE_GONE],

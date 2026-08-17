@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { ButtonLink } from "@/components/button-link";
 import { CategoryField } from "@/components/filters/category-field";
 import { CategoryFilterFields } from "@/components/filters/category-filter-fields";
+import { FilterWarnings } from "@/components/filters/filter-warnings";
 import { LocationFields } from "@/components/filters/location-fields";
 import { FormAlert } from "@/components/form-alert";
 import { SelectField } from "@/components/form/select-field";
@@ -26,9 +27,11 @@ import {
 } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import type { FilterRead } from "@/lib/api/types";
+import type { FilterRead, FilterWarning } from "@/lib/api/types";
 import { useCategoryFilters } from "@/lib/dictionaries/client";
 import {
+  baseFilterName,
+  clearedExtras,
   isCategoryParamKey,
   paramKeysOfAll,
   visibleCategoryFilters,
@@ -168,6 +171,23 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
     (key) => managedKeys.has(key) || (!categoryKept && isCategoryParamKey(key)),
   );
 
+  // Попередження показуємо лише поки категорія та сама: у чужій категорії поля
+  // для цього фільтра немає, а `params` старої категорії форма й так прибирає
+  // (див. `preservedParams` вище) — врізка про значення, якого вже не буде,
+  // говорила б про неіснуючу проблему.
+  const warnings = categoryKept ? (filter?.warnings ?? []) : [];
+
+  /** «Прибрати умову» — чистить поле форми, а не `params` на бекенді. */
+  const clearWarned = (warning: FilterWarning) => {
+    const known = shownFilters.find((item) => item.name === baseFilterName(warning.param));
+    if (known === undefined) {
+      return;
+    }
+    for (const [key, value] of Object.entries(clearedExtras(known))) {
+      form.setValue(`extras.${key}`, value, { shouldDirty: true });
+    }
+  };
+
   const submit = async () => {
     setFormError(null);
     // У дію їдуть сирі значення форми: вона валідує їх тією самою zod-схемою
@@ -251,12 +271,15 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
           </FieldGroup>
         </FieldSet>
 
+        <FilterWarnings warnings={warnings} filters={shownFilters} onClear={clearWarned} />
+
         <CategoryFilterFields
           categoryId={categoryValue}
           filters={shownFilters}
           isLoading={categoryFilters.isLoading}
           error={categoryFilters.error}
           initialParams={filter?.params}
+          warnings={warnings}
         />
 
         <FieldSet>

@@ -9,7 +9,7 @@ import { TextField } from "@/components/form/text-field";
 import { InfoNote } from "@/components/info-note";
 import { FieldGroup, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
-import type { CategoryFilterRead, FilterParams } from "@/lib/api/types";
+import type { CategoryFilterRead, FilterParams, FilterWarning } from "@/lib/api/types";
 import {
   applyExtraParam,
   baseFilterName,
@@ -63,6 +63,7 @@ export function CategoryFilterFields({
   isLoading,
   error,
   initialParams,
+  warnings = [],
 }: {
   /** Поточне значення поля «Категорія», рядком — як його тримає форма. */
   categoryId: string;
@@ -72,6 +73,12 @@ export function CategoryFilterFields({
   error: string | null;
   /** Параметри збереженого фільтра — щоб при відкритті підставити його значення. */
   initialParams: FilterParams | undefined;
+  /**
+   * Значення, яких OLX уже не має (`FilterRead.warnings`). Потрібні саме тут:
+   * у `filter.values` їх немає, тож без них контрол показав би сире значення
+   * замість назви — і людина побачила б `solid_fuel` замість «Твердопаливне».
+   */
+  warnings?: readonly FilterWarning[];
 }) {
   const { setValue, getValues } = useFormContext<FilterFormInput>();
 
@@ -175,7 +182,11 @@ export function CategoryFilterFields({
       <DroppedNote labels={dropped} />
       <FieldGroup>
         {filters.map((filter) => (
-          <CategoryFilterControl key={filter.name} filter={filter} />
+          <CategoryFilterControl
+            key={filter.name}
+            filter={filter}
+            goneValues={goneValuesOf(warnings, filter.name)}
+          />
         ))}
       </FieldGroup>
     </FieldSet>
@@ -194,11 +205,38 @@ function DroppedNote({ labels }: { labels: readonly string[] }) {
   );
 }
 
+/** Зниклі значення одного фільтра: `значення → українська назва`. */
+function goneValuesOf(
+  warnings: readonly FilterWarning[],
+  name: string,
+): ReadonlyMap<string, string> {
+  return new Map(
+    warnings
+      .filter((warning) => baseFilterName(warning.param) === name)
+      .map((warning) => [warning.value, warning.value_label ?? warning.value]),
+  );
+}
+
 /** Один фільтр → контрол за його `kind`. */
-function CategoryFilterControl({ filter }: { filter: CategoryFilterRead }) {
+function CategoryFilterControl({
+  filter,
+  goneValues,
+}: {
+  filter: CategoryFilterRead;
+  /** Значення цього фільтра, яких OLX уже не має: `значення → назва`. */
+  goneValues: ReadonlyMap<string, string>;
+}) {
   const label = filterLabel(filter);
   const unit = filter.unit ? `, ${filter.unit}` : "";
   const hints = filter.suggested_ranges ?? [];
+  // Зникле значення лишається в полі як варіант — інакше контрол показував би
+  // сире `solid_fuel` (у `options` його немає, і підписати його нічим), а то й
+  // мовчки з'їдав би вибір людини. Підпис дає бекенд (`warnings[].value_label`):
+  // у довіднику категорії цього значення вже немає.
+  const goneOptions = [...goneValues].map(([value, name]) => ({
+    value,
+    label: `${name} — OLX більше не має`,
+  }));
 
   switch (filter.kind) {
     case "range":
@@ -232,6 +270,7 @@ function CategoryFilterControl({ filter }: { filter: CategoryFilterRead }) {
               value: value.value,
               label: valueLabel(value),
             })),
+            ...goneOptions,
           ]}
         />
       );
@@ -242,10 +281,13 @@ function CategoryFilterControl({ filter }: { filter: CategoryFilterRead }) {
           name={`extras.${filter.name}`}
           legend={`${label}${unit}`}
           description="Кілька позначок — це «або»: підійде оголошення хоча б з однією."
-          options={(filter.values ?? []).map((value) => ({
-            value: value.value,
-            label: valueLabel(value),
-          }))}
+          options={[
+            ...(filter.values ?? []).map((value) => ({
+              value: value.value,
+              label: valueLabel(value),
+            })),
+            ...goneOptions,
+          ]}
         />
       );
 
