@@ -190,10 +190,10 @@ def test_indexed_form_is_checked_under_the_same_filter() -> None:
     фільтр у довіднику й мовчки пропустила б **будь-яке** значення — тобто
     індексована форма стала б дірою рівно там, де перевірка найпотрібніша.
 
-    ⚠️ Тест на рівні функції, а не HTTP, навмисно: `_EXTRA_KEY_RE` у
-    `FilterParams` індексовану форму поки не пропускає (це задача #463), тож
-    через `POST /filters` сюди зараз не дійти. Коли регулярку розширять, ця
-    перевірка вже буде на місці й нічого перевстановлювати не доведеться.
+    Тут перевіряється саме зняття індексу — на рівні функції, бо на цьому рівні
+    видно всі три форми ключа одразу. Що індексований ключ доходить до звірки
+    **через HTTP**, перевіряє `test_indexed_form_is_rejected_over_http`: одного
+    тесту на рівні функції мало, бо між ним і мережею стоїть `_EXTRA_KEY_RE`.
     """
     extra = {
         "filter_enum_heating[0]": "solid_fuel",
@@ -325,6 +325,38 @@ async def test_unknown_value_is_rejected_with_a_machine_readable_code(
     detail = _details(response)[0]
     assert detail["field"] == "params.filter_enum_heating"
     # Перелік допустимих — щоб користувач міг виправитися, не читаючи довідник.
+    assert "diezel" in detail["message"]
+    assert "Централізоване" in detail["message"], "варіанти показуємо українською"
+
+
+async def test_indexed_form_is_rejected_over_http(
+    client: AsyncClient, headers: dict[str, str], use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """Той самий 422 — але для індексованої форми ключа й через мережу.
+
+    Індекс `[N]` — це наш власний спосіб передати список
+    (`app/olx/params.py::_indexed`), тож саме таку форму ми й отримуємо назад
+    від будь-якого клієнта, який один раз прочитав `params`. Дорогою до звірки
+    ключ проходить `FilterParams._EXTRA_KEY_RE`, і поки регулярка індекс не
+    знала, `POST /filters` відхиляв такий ключ **раніше** — тобто перевірка
+    значень для нього ніколи не працювала, хоч сама й уміла знімати індекс.
+
+    Тому це не дублікат `test_indexed_form_is_checked_under_the_same_filter`:
+    той тест перевіряє зняття індексу, цей — що між HTTP і зняттям індексу
+    більше немає нічого, що ковтне ключ по дорозі.
+    """
+    use_olx(working_olx())
+
+    response = await client.post(
+        "/filters", json=payload(**{"filter_enum_heating[0]": "diezel"}), headers=headers
+    )
+
+    assert response.status_code == 422, response.text
+    assert error_code(response) == "validation_error"
+    detail = _details(response)[0]
+    # Ключ у помилці — рівно той, який задав користувач: інакше форма не знайде,
+    # під яким полем її показати.
+    assert detail["field"] == "params.filter_enum_heating[0]"
     assert "diezel" in detail["message"]
     assert "Централізоване" in detail["message"], "варіанти показуємо українською"
 
