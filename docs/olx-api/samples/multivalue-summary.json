@@ -1,0 +1,1126 @@
+{
+  "_note": "Which /api/v1/offers/ parameters accept several values. Judged by metadata.visible_total_count (an unknown parameter is silently dropped with 200 — README §3.2), plus the contents of data[]. Measured 2026-08-17. `verdict` is derived by probe.py::_verdict.",
+  "parameters": {
+    "state": {
+      "probes": [
+        {
+          "label": "cat=85 baseline",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1",
+          "http_status": 200,
+          "visible_total_count": 73920
+        },
+        {
+          "label": "state[0]=new",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_state%5B0%5D=new",
+          "http_status": 200,
+          "visible_total_count": 7038
+        },
+        {
+          "label": "state[0]=used",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_state%5B0%5D=used",
+          "http_status": 200,
+          "visible_total_count": 66871
+        },
+        {
+          "label": "state[0]=new&state[1]=used",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_state%5B0%5D=new&filter_enum_state%5B1%5D=used",
+          "http_status": 200,
+          "visible_total_count": 73909
+        },
+        {
+          "label": "state=new&state=used (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_state=new&filter_enum_state=used",
+          "http_status": 200,
+          "visible_total_count": 66871
+        },
+        {
+          "label": "state=used (no index)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_state=used",
+          "http_status": 200,
+          "visible_total_count": 66871
+        }
+      ],
+      "baseline_vtc": 73920,
+      "single_vtc": {
+        "new": 7038,
+        "used": 66871
+      },
+      "expected_if_or": 73909,
+      "verdict": {
+        "indexed": "OR (array works)",
+        "repeated": "last value only"
+      },
+      "no_index_single": {
+        "vtc": 66871,
+        "same_as_indexed": true,
+        "note": "§4.3.3: the index is a label, not a requirement — confirmed again"
+      }
+    },
+    "manufacturer": {
+      "probes": [
+        {
+          "label": "manufacturer[0]=2065 (Apple)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_mobile_phone_manufacturer%5B0%5D=2065",
+          "http_status": 200,
+          "visible_total_count": 28245
+        },
+        {
+          "label": "manufacturer[0]=2075 (Google)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_mobile_phone_manufacturer%5B0%5D=2075",
+          "http_status": 200,
+          "visible_total_count": 1332
+        },
+        {
+          "label": "manufacturer[0]=2065&[1]=2075",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=25&filter_enum_mobile_phone_manufacturer%5B0%5D=2065&filter_enum_mobile_phone_manufacturer%5B1%5D=2075",
+          "http_status": 200,
+          "visible_total_count": 29577,
+          "sample_offers": [
+            {
+              "id": 929077610,
+              "title": "Google Pixel 10 Pro Neverlock НОВИЙ 256 GB 1 ЦИКЛ!!",
+              "category_id": 85,
+              "city": 124,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "29 500 грн."
+              }
+            },
+            {
+              "id": 923377289,
+              "title": "Apple iPhone 17 Pro - 512GB - Cosmic Orange Neverlock 100% 2",
+              "category_id": 85,
+              "city": 346,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Нове",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "59 900 грн."
+              }
+            },
+            {
+              "id": 930973267,
+              "title": "iPhone 13 Mini 128GB Neverlock",
+              "category_id": 85,
+              "city": 49329,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "5.1\"-5.5\"",
+                "price": "9 700 грн."
+              }
+            },
+            {
+              "id": 931657814,
+              "title": "Айфон 11 на ЗАПЧАСТІ",
+              "category_id": 85,
+              "city": 23535,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "2 000 грн."
+              }
+            },
+            {
+              "id": 931605147,
+              "title": "IPhone 13 Pro Max 256 Neverlock Gold .Обмен",
+              "category_id": 85,
+              "city": 268,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "18 000 грн."
+              }
+            },
+            {
+              "id": 931440522,
+              "title": "Продам айфон 8 в чудовому стані не побитий не покоцаний все ",
+              "category_id": 85,
+              "city": 61549,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "5.55\"-6\"",
+                "price": "3 500 грн."
+              }
+            }
+          ]
+        },
+        {
+          "label": "manufacturer=2065&=2075 (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=25&filter_enum_mobile_phone_manufacturer=2065&filter_enum_mobile_phone_manufacturer=2075",
+          "http_status": 200,
+          "visible_total_count": 1332,
+          "sample_offers": [
+            {
+              "id": 922856666,
+              "title": "Google Pixel 10 PRO XL 16/256GB Obsidian. Фізична сім та eSI",
+              "category_id": 85,
+              "city": 369,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Нове",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "41 950 грн."
+              }
+            },
+            {
+              "id": 931758995,
+              "title": "Google Pixel 9 Pro 128 Gb",
+              "category_id": 85,
+              "city": 62,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "23 000 грн."
+              }
+            },
+            {
+              "id": 928946112,
+              "title": "Google Pixel 10 12/128 e-sim новий запакований!",
+              "category_id": 85,
+              "city": 176,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Нове",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "34 200 грн."
+              }
+            },
+            {
+              "id": 931657395,
+              "title": "Google pixel 9 pro fold 512",
+              "category_id": 85,
+              "city": 176,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "22 500 грн."
+              }
+            },
+            {
+              "id": 930203182,
+              "title": "Google pixel 7 pro 12/516",
+              "category_id": 85,
+              "city": 268,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "10 500 грн."
+              }
+            },
+            {
+              "id": 931600400,
+              "title": "Телефон GOOGLE PIXEL a8 8 / 128",
+              "category_id": 85,
+              "city": 12351,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "10 500 грн."
+              }
+            }
+          ]
+        }
+      ],
+      "baseline_vtc": 73920,
+      "single_vtc": {
+        "apple": 28245,
+        "google": 1332
+      },
+      "expected_if_or": 29577,
+      "verdict": {
+        "indexed": "OR (array works)",
+        "repeated": "last value only"
+      },
+      "brands_in_data": {
+        "indexed": [
+          "Apple",
+          "Google"
+        ],
+        "repeated": [
+          "Google"
+        ]
+      }
+    },
+    "or_within_and_across": {
+      "probes": [
+        {
+          "label": "mfr[0]=2065 + state[0]=new",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_mobile_phone_manufacturer%5B0%5D=2065&filter_enum_state%5B0%5D=new",
+          "http_status": 200,
+          "visible_total_count": 1590
+        },
+        {
+          "label": "mfr[0]=2075 + state[0]=new",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_mobile_phone_manufacturer%5B1%5D=2075&filter_enum_state%5B0%5D=new",
+          "http_status": 200,
+          "visible_total_count": 190
+        },
+        {
+          "label": "mfr[0]=2065&[1]=2075 + state[0]=new",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_enum_mobile_phone_manufacturer%5B0%5D=2065&filter_enum_mobile_phone_manufacturer%5B1%5D=2075&filter_enum_state%5B0%5D=new",
+          "http_status": 200,
+          "visible_total_count": 1780
+        }
+      ],
+      "conclusion": {
+        "apple_and_new": 1590,
+        "google_and_new": 190,
+        "both_brands_and_new": 1780,
+        "sum_matches": true,
+        "meaning": "values of one filter are OR'ed; different filters are AND'ed"
+      }
+    },
+    "owner_type": {
+      "probes": [
+        {
+          "label": "owner_type=private",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&owner_type=private",
+          "http_status": 200,
+          "visible_total_count": 54833
+        },
+        {
+          "label": "owner_type=business",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&owner_type=business",
+          "http_status": 200,
+          "visible_total_count": 19076
+        },
+        {
+          "label": "owner_type[0]=private&[1]=business",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&owner_type%5B0%5D=private&owner_type%5B1%5D=business",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "owner_type",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "owner_type=private&=business (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=25&owner_type=private&owner_type=business",
+          "http_status": 200,
+          "visible_total_count": 19082,
+          "sample_offers": [
+            {
+              "id": 930778908,
+              "title": "iPhone 15 Pro 128 Natural !! АКБ: 88%!! №: 0386!! СТАН ГАРНИ",
+              "category_id": 85,
+              "city": 72,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "27 000 грн."
+              }
+            },
+            {
+              "id": 911654557,
+              "title": "Google pixel 9 Pro Fold офіційний 9pro fold pixel",
+              "category_id": 85,
+              "city": 69,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "28 000 грн."
+              }
+            },
+            {
+              "id": 912354893,
+              "title": "MYW53LL/A iPhone 16 Pro Max, Desert Titanium, 256GB",
+              "category_id": 85,
+              "city": 280,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "38 000 грн."
+              }
+            },
+            {
+              "id": 930938862,
+              "title": "Apple iPhone 7 Plus Black 32GB - 100% АКБ (новий акумулятор)",
+              "category_id": 85,
+              "city": 362,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Нове",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "3 499 грн."
+              }
+            },
+            {
+              "id": 930649741,
+              "title": "*Case Boss*  В наявності Iphone \\ Мобільні аксусуари для сма",
+              "category_id": 85,
+              "city": 178,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Нове",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "14 999 грн."
+              }
+            },
+            {
+              "id": 930937919,
+              "title": "Apple iPhone 7 Rose Gold 32GB - 100% АКБ (новий акумулятор)",
+              "category_id": 85,
+              "city": 362,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Нове",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "2 999 грн."
+              }
+            }
+          ]
+        }
+      ],
+      "baseline_vtc": 73920,
+      "single_vtc": {
+        "private": 54833,
+        "business": 19076
+      },
+      "expected_if_or": 73909,
+      "verdict": {
+        "indexed": "400 rejected: Submitted data was expected to be text or number, array given.",
+        "repeated": "other (19082)"
+      },
+      "business_flags_repeated": [
+        true
+      ]
+    },
+    "city_id": {
+      "probes": [
+        {
+          "label": "city_id=268 (Kyiv)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&city_id=268",
+          "http_status": 200,
+          "visible_total_count": 12927
+        },
+        {
+          "label": "city_id=176 (Lviv)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&city_id=176",
+          "http_status": 200,
+          "visible_total_count": 4314
+        },
+        {
+          "label": "city_id[0]=268&[1]=176",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=25&city_id%5B0%5D=268&city_id%5B1%5D=176",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "city_id",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "city_id=268&city_id=176 (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=25&city_id=268&city_id=176",
+          "http_status": 200,
+          "visible_total_count": 4314,
+          "sample_offers": [
+            {
+              "id": 930339152,
+              "title": "Як новий New Samsung Galaxy A36 5G A366 B 128/256gb Гарантія",
+              "category_id": 85,
+              "city": 176,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Samsung",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "8 399 грн."
+              }
+            },
+            {
+              "id": 931595995,
+              "title": "Apple iPhone  17 256Gb. (  Black )",
+              "category_id": 85,
+              "city": 176,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Нове",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "30 249 грн."
+              }
+            },
+            {
+              "id": 927938629,
+              "title": "Європа 399$ Apple iPhone 14 Pro 128gb Neverlock Батарея 98%",
+              "category_id": 85,
+              "city": 176,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "17 999 грн."
+              }
+            },
+            {
+              "id": 931657395,
+              "title": "Google pixel 9 pro fold 512",
+              "category_id": 85,
+              "city": 176,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Google",
+                "state": "Вживане",
+                "operating_system": "Android",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "22 500 грн."
+              }
+            },
+            {
+              "id": 931339964,
+              "title": "iPhone XR 256GB • Оригінал • Не розбирався • Neverlock  • Fa",
+              "category_id": 85,
+              "city": 176,
+              "business": false,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "5 500 грн."
+              }
+            },
+            {
+              "id": 931572498,
+              "title": "Apple iPhone 17 Air 512GB. (Space Black)",
+              "category_id": 85,
+              "city": 176,
+              "business": true,
+              "params": {
+                "mobile_phone_manufacturer": "Apple",
+                "state": "Вживане",
+                "operating_system": "iOS",
+                "mobile_phone_diagonal": "Більше 6\"",
+                "price": "25 599 грн."
+              }
+            }
+          ]
+        }
+      ],
+      "baseline_vtc": 73920,
+      "single_vtc": {
+        "kyiv": 12927,
+        "lviv": 4314
+      },
+      "expected_if_or": 17241,
+      "verdict": {
+        "indexed": "400 rejected: Submitted data was expected to be text or number, array given.",
+        "repeated": "last value only"
+      },
+      "city_ids_in_data": {
+        "indexed": [],
+        "repeated": [
+          176
+        ]
+      }
+    },
+    "region_id": {
+      "probes": [
+        {
+          "label": "region_id=25 (Kyivska)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&region_id=25",
+          "http_status": 200,
+          "visible_total_count": 16595
+        },
+        {
+          "label": "region_id=5 (Lvivska)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&region_id=5",
+          "http_status": 200,
+          "visible_total_count": 6540
+        },
+        {
+          "label": "region_id[0]=25&[1]=5",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&region_id%5B0%5D=25&region_id%5B1%5D=5",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "region_id",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "region_id=25&region_id=5 (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&region_id=25&region_id=5",
+          "http_status": 200,
+          "visible_total_count": 6540
+        }
+      ],
+      "baseline_vtc": 73920,
+      "single_vtc": {
+        "kyivska": 16595,
+        "lvivska": 6540
+      },
+      "expected_if_or": 23135,
+      "verdict": {
+        "indexed": "400 rejected: Submitted data was expected to be text or number, array given.",
+        "repeated": "last value only"
+      }
+    },
+    "district_id": {
+      "probes": [
+        {
+          "label": "district_id=1 (Holosiivskyi)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&city_id=268&district_id=1",
+          "http_status": 200,
+          "visible_total_count": 1383
+        },
+        {
+          "label": "district_id=3 (Darnytskyi)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&city_id=268&district_id=3",
+          "http_status": 200,
+          "visible_total_count": 1904
+        },
+        {
+          "label": "district_id[0]=1&[1]=3",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&city_id=268&district_id%5B0%5D=1&district_id%5B1%5D=3",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "district_id",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "district_id=1&district_id=3 (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&city_id=268&district_id=1&district_id=3",
+          "http_status": 200,
+          "visible_total_count": 1904
+        }
+      ],
+      "baseline_vtc": 12927,
+      "single_vtc": {
+        "holosiivskyi": 1383,
+        "darnytskyi": 1904
+      },
+      "expected_if_or": 3287,
+      "verdict": {
+        "indexed": "400 rejected: Submitted data was expected to be text or number, array given.",
+        "repeated": "last value only"
+      }
+    },
+    "category_id": {
+      "probes": [
+        {
+          "label": "category_id=108 (cars)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=108&limit=1",
+          "http_status": 200,
+          "visible_total_count": 79605
+        },
+        {
+          "label": "category_id[0]=85&[1]=108",
+          "url": "https://www.olx.ua/api/v1/offers/?limit=25&category_id%5B0%5D=85&category_id%5B1%5D=108",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "category_id",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "category_id=85&category_id=108 (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?limit=25&category_id=85&category_id=108",
+          "http_status": 200,
+          "visible_total_count": 79601,
+          "sample_offers": [
+            {
+              "id": 931900429,
+              "title": "Продам Део Ланос 2007р,1.5!!116 тис пробіг!!",
+              "category_id": 991,
+              "city": 68,
+              "business": true,
+              "params": {
+                "price": "107 144.40 грн.",
+                "car_state_type": "З пробігом",
+                "motor_mileage_thou": "116 тис.км.",
+                "sale_terms": "Звичайний продаж",
+                "cleared_customs": "Так",
+                "motor_engine_size_litre": "1.50 л.",
+                "model": "Lanos (Sens)",
+                "motor_year": "2007 ",
+                "car_body": "Седан",
+                "doors_num": "4",
+                "seats_num": "5",
+                "color": "Червоний",
+                "transmission_type": "Механічна",
+                "drive_type": "Передній",
+                "fuel_type": "Бензин",
+                "exterior_condition": "Як нове, без видимих ​​слідів експлуатації",
+                "condition": "Перший власник, Гаражне зберігання, На ходу, технічно справна"
+              }
+            },
+            {
+              "id": 928358829,
+              "title": "Пежо Партнер 2008 рік",
+              "category_id": 1071,
+              "city": 318,
+              "business": false,
+              "params": {
+                "price": "174 109.65 грн.",
+                "model": "Partner",
+                "car_state_type": "З пробігом",
+                "motor_mileage_thou": "311 тис.км.",
+                "sale_terms": "Звичайний продаж",
+                "cleared_customs": "Так",
+                "license_plate": "АІ7637РС ",
+                "motor_engine_size_litre": "1.60 л.",
+                "motor_year": "2008 ",
+                "car_body": "Легковий фургон (до 1,5 т)",
+                "doors_num": "4",
+                "seats_num": "5",
+                "color": "Білий",
+                "transmission_type": "Механічна",
+                "drive_type": "Передній",
+                "fuel_type": "Газ / бензин",
+                "fuel_consumption": "8 л/100км",
+                "exterior_condition": "Не відремонтовані сліди експлуатації (подряпини, вм'ятини і т.д.)",
+                "condition": "На ходу, технічно справна, Потребує кузовного ремонту, Не бита",
+                "car_option": "Кондиціонер, Електропакет, Електросклопiдйомники, Тонування скла, Підігрів дзеркал, Мультируль, Підсилювач керма"
+              }
+            },
+            {
+              "id": 881941502,
+              "title": "ТЕSLA S 100 KWH DUAL MOTOR 2018 року авто в Києві",
+              "category_id": 1556,
+              "city": 268,
+              "business": false,
+              "params": {
+                "price": "982 112.36 грн.",
+                "car_state_type": "З пробігом",
+                "motor_mileage_thou": "148 тис.км.",
+                "sale_terms": "Звичайний продаж",
+                "cleared_customs": "Так",
+                "vin_number": "5YJSA1E24JF249605 ",
+                "license_plate": "BE1007YA ",
+                "car_from": "США",
+                "model": "Model S",
+                "modification": "DUAL MOTOR ",
+                "motor_year": "2018 ",
+                "car_body": "Хетчбек",
+                "doors_num": "4",
+                "seats_num": "5",
+                "color": "Сірий",
+                "transmission_type": "Автоматична",
+                "drive_type": "Повний",
+                "fuel_type": "Електро",
+                "power": "381 к.с.",
+                "exterior_condition": "Як нове, без видимих ​​слідів експлуатації",
+                "condition": "На ходу, технічно справна, Перший власник, Гаражне зберігання, Не бита",
+                "car_option": "Круїз контроль, Електропакет, Тонування скла, Підігрів дзеркал, Підігрів сидінь, Панорамний дах, Парктроник, Пам'ять сидінь",
+                "multimedia": "Акустика, AUX, Bluetooth, USB",
+                "safety": "ABD, ABS, ESP, LED фари"
+              }
+            },
+            {
+              "id": 930820921,
+              "title": "Продам Sprinter 2.2 903 13мест",
+              "category_id": 1055,
+              "city": 340,
+              "business": true,
+              "params": {
+                "price": "379 469.75 грн.",
+                "car_state_type": "З пробігом",
+                "motor_mileage_thou": "200 тис.км.",
+                "sale_terms": "Звичайний продаж",
+                "cleared_customs": "Так",
+                "license_plate": "АЕ3161АТ ",
+                "motor_engine_size_litre": "2.20 л.",
+                "model": "Sprinter",
+                "motor_year": "2005 ",
+                "car_body": "Інший",
+                "doors_num": "5",
+                "seats_num": "8 і більше",
+                "color": "Білий",
+                "transmission_type": "Механічна",
+                "drive_type": "Задній",
+                "fuel_type": "Дизель",
+                "power": "170 к.с.",
+                "fuel_consumption": "8.50 л/100км",
+                "exterior_condition": "Як нове, без видимих ​​слідів експлуатації",
+                "condition": "На ходу, технічно справна, Гаражне зберігання, Не бита",
+                "car_option": "Кондиціонер, Круїз контроль, Електросклопiдйомники, Тонування скла, Підігрів дзеркал, Люк, Підсилювач керма",
+                "multimedia": "Акустика, Підсилювач, Android Auto, Apple CarPlay",
+                "safety": "ABD, ABS, Подушка безпеки (Airbag), Центральний замок",
+                "other": "Індивідуальна комплектація, Кузов MAXI, Фаркоп, Вебасто"
+              }
+            },
+            {
+              "id": 930907741,
+              "title": "Daewoo Lanos 1.5 Газ",
+              "category_id": 991,
+              "city": 106,
+              "business": true,
+              "params": {
+                "price": "93 751.35 грн.",
+                "car_state_type": "З пробігом",
+                "motor_mileage_thou": "251 тис.км.",
+                "sale_terms": "Можливий обмін, Звичайний продаж",
+                "cleared_customs": "Так",
+                "motor_engine_size_litre": "1.50 л.",
+                "model": "Lanos (Sens)",
+                "motor_year": "2003 ",
+                "car_body": "Седан",
+                "doors_num": "5",
+                "color": "Бежевий",
+                "transmission_type": "Механічна",
+                "drive_type": "Передній",
+                "fuel_type": "Газ / бензин",
+                "exterior_condition": "Незначні сліди експлуатації (дрібні подряпини, сколи)",
+                "condition": "На ходу, технічно справна"
+              }
+            },
+            {
+              "id": 930505943,
+              "title": "Chevrolet kaptiva 2.0 avtomat  7 мест",
+              "category_id": 983,
+              "city": 268,
+              "business": false,
+              "params": {
+                "price": "133 885.86 грн.",
+                "car_state_type": "З пробігом",
+                "motor_mileage_thou": "329 тис.км.",
+                "sale_terms": "Звичайний продаж",
+                "cleared_customs": "Ні",
+                "car_from": "Литва",
+                "model": "Captiva",
+                "motor_year": "2009 ",
+                "car_body": "Позашляховик / Кроссовер",
+                "doors_num": "5",
+                "color": "Чорний",
+                "transmission_type": "Автоматична",
+                "drive_type": "Повний",
+                "fuel_type": "Дизель",
+                "power": "150 к.с.",
+                "exterior_condition": "Не відремонтовані сліди експлуатації (подряпини, вм'ятини і т.д.)",
+                "condition": "На ходу, технічно справна",
+                "car_option": "Кондиціонер, Алькантара, Камера заднього виду, Клiмат контроль, Круїз контроль, Електропакет, Електросклопiдйомники, Ел. регулювання сидінь, Передня камера, Мультируль, Парктроник",
+                "multimedia": "Акустика, Підсилювач, Android Auto, Apple CarPlay, Магнітола",
+                "safety": "ABS, Подушка безпеки (Airbag), ESP, Іммобілайзер, Лазерні фари"
+              }
+            }
+          ]
+        },
+        {
+          "label": "no category (whole of OLX)",
+          "url": "https://www.olx.ua/api/v1/offers/?limit=1",
+          "http_status": 200,
+          "visible_total_count": 13188714
+        }
+      ],
+      "baseline_vtc": 13188714,
+      "single_vtc": {
+        "smartphones": 73920,
+        "cars": 79605
+      },
+      "expected_if_or": 153525,
+      "verdict": {
+        "indexed": "400 rejected: Submitted data was expected to be text or number, array given.",
+        "repeated": "other (79601)"
+      },
+      "category_ids_in_data": {
+        "indexed": [],
+        "repeated": [
+          973,
+          983,
+          989,
+          991,
+          1009,
+          1037,
+          1043,
+          1053,
+          1055,
+          1065,
+          1071,
+          1081,
+          1095,
+          1107,
+          1109,
+          1115,
+          1556
+        ]
+      }
+    },
+    "currency": {
+      "probes": [
+        {
+          "label": "currency=UAH",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&currency=UAH",
+          "http_status": 200,
+          "visible_total_count": 73920
+        },
+        {
+          "label": "currency=USD",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&currency=USD",
+          "http_status": 200,
+          "visible_total_count": 73923
+        },
+        {
+          "label": "currency[0]=UAH&[1]=USD",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&currency%5B0%5D=UAH&currency%5B1%5D=USD",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "currency",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "currency=UAH&currency=USD (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&currency=UAH&currency=USD",
+          "http_status": 200,
+          "visible_total_count": 73923
+        }
+      ],
+      "baseline_vtc": 73920,
+      "single_vtc": {
+        "uah": 73920,
+        "usd": 73923
+      },
+      "expected_if_or": 147843,
+      "verdict": {
+        "indexed": "400 rejected: Submitted data was expected to be text or number, array given.",
+        "repeated": "last value only"
+      }
+    },
+    "sort_by": {
+      "probes": [
+        {
+          "label": "sort_by=filter_float_price:asc",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=10&sort_by=filter_float_price%3Aasc",
+          "http_status": 200,
+          "visible_total_count": 73926
+        },
+        {
+          "label": "sort_by=filter_float_price:desc",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=10&sort_by=filter_float_price%3Adesc",
+          "http_status": 200,
+          "visible_total_count": 73920
+        },
+        {
+          "label": "sort_by[0]=asc&sort_by[1]=desc",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=10&sort_by%5B0%5D=filter_float_price%3Aasc&sort_by%5B1%5D=filter_float_price%3Adesc",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "sort_by",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "sort_by=asc&sort_by=desc (repeated)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=10&sort_by=filter_float_price%3Aasc&sort_by=filter_float_price%3Adesc",
+          "http_status": 200,
+          "visible_total_count": 73920
+        }
+      ],
+      "order": {
+        "sort_by=filter_float_price:asc": {
+          "direction": "asc",
+          "organic_prices": []
+        },
+        "sort_by=filter_float_price:desc": {
+          "direction": "desc",
+          "organic_prices": [
+            676767,
+            560000,
+            450000,
+            329200,
+            283500,
+            280000,
+            258000,
+            250000,
+            220000,
+            220000
+          ]
+        },
+        "sort_by[0]=asc&sort_by[1]=desc": {
+          "direction": "asc",
+          "organic_prices": []
+        },
+        "sort_by=asc&sort_by=desc (repeated)": {
+          "direction": "desc",
+          "organic_prices": [
+            676767,
+            560000,
+            450000,
+            329200,
+            283500,
+            280000,
+            258000,
+            250000,
+            220000,
+            220000
+          ]
+        }
+      }
+    },
+    "price": {
+      "probes": [
+        {
+          "label": "price 1000..5000",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_float_price%3Afrom=1000&filter_float_price%3Ato=5000",
+          "http_status": 200,
+          "visible_total_count": 24284
+        },
+        {
+          "label": "price 20000..30000",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_float_price%3Afrom=20000&filter_float_price%3Ato=30000",
+          "http_status": 200,
+          "visible_total_count": 5920
+        },
+        {
+          "label": "price[0]:from=1000&[0]:to=5000&[1]:from=20000&[1]:to=30000",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_float_price%5B0%5D%3Afrom=1000&filter_float_price%5B0%5D%3Ato=5000&filter_float_price%5B1%5D%3Afrom=20000&filter_float_price%5B1%5D%3Ato=30000",
+          "http_status": 400,
+          "visible_total_count": null,
+          "error": {
+            "status": 400,
+            "code": 400,
+            "title": "Invalid request",
+            "detail": "Data validation error occurred",
+            "validation": [
+              {
+                "field": "filter_float_price",
+                "title": "Значення недопустиме.",
+                "detail": "Submitted data was expected to be text or number, array given."
+              }
+            ]
+          }
+        },
+        {
+          "label": "price:from repeated (1000, 20000)",
+          "url": "https://www.olx.ua/api/v1/offers/?category_id=85&limit=1&filter_float_price%3Afrom=1000&filter_float_price%3Afrom=20000&filter_float_price%3Ato=5000&filter_float_price%3Ato=30000",
+          "http_status": 200,
+          "visible_total_count": 5920
+        }
+      ],
+      "baseline_vtc": 73920,
+      "single_vtc": {
+        "1000..5000": 24284,
+        "20000..30000": 5920
+      },
+      "expected_if_or": 30204,
+      "verdict": {
+        "indexed": "400 rejected: Submitted data was expected to be text or number, array given.",
+        "repeated": "last value only"
+      }
+    }
+  }
+}

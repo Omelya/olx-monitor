@@ -13,10 +13,19 @@ import { Switch } from "@/components/ui/switch";
 import type { FilterRead } from "@/lib/api/types";
 import { setFilterActiveAction } from "@/lib/filters/actions";
 import type { CategoryFilterLabels } from "@/lib/filters/category-params";
-import { summarizeParams } from "@/lib/filters/params";
+import { summarizeParams, type ParamSummaryItem } from "@/lib/filters/params";
 import { formatCheckInterval, plural } from "@/lib/format";
 import { LOGIN_ROUTE, filterRoute } from "@/lib/routes";
 import { cn } from "@/lib/utils";
+
+/**
+ * Повний текст ярлика — у `title`. Місця в рядку мало, і довгий перелік
+ * («Apple, Google, Samsung») однаково обріжеться; але те, що обрізалося, має
+ * лишатися досяжним, а не зникати назовсім.
+ */
+function badgeTitle(item: ParamSummaryItem): string {
+  return `${item.label}: ${item.value}`;
+}
 
 /**
  * Один фільтр у списку: назва, стисло параметри, коли перевірявся, перемикач
@@ -78,9 +87,21 @@ export function FilterCard({
             <ul className="mt-2 flex flex-wrap gap-1.5">
               {summary.map((item) => (
                 <li key={item.label}>
-                  <Badge variant="outline" className="max-w-52 gap-1">
-                    <span className="text-muted-foreground">{item.label}:</span>
-                    <span className="truncate">{item.value}</span>
+                  {/*
+                    `justify-start` і `min-w-0` на обох частинах — не косметика.
+                    Значок центрує вміст і ріже його `overflow-hidden`, тож
+                    довгий підпис (сире ім'я OLX, коли довідник не приїхав)
+                    виїжджав за **обидва** краї: початок назви зникав, а
+                    значення — цілком. Тепер обрізається лише хвіст, і завжди
+                    видно, про який фільтр ідеться.
+                  */}
+                  <Badge
+                    variant="outline"
+                    className="max-w-52 justify-start gap-1"
+                    title={badgeTitle(item)}
+                  >
+                    <span className="text-muted-foreground truncate">{item.label}:</span>
+                    <span className="min-w-0 truncate">{item.value}</span>
                   </Badge>
                 </li>
               ))}

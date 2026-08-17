@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useFormContext } from "react-hook-form";
 
-import { CheckboxField, CheckboxGroupField } from "@/components/form/checkbox-field";
+import { CheckboxField } from "@/components/form/checkbox-field";
+import { MultiSelectField } from "@/components/form/multi-select-field";
 import { SelectField } from "@/components/form/select-field";
 import { TextField } from "@/components/form/text-field";
 import { InfoNote } from "@/components/info-note";
@@ -16,6 +17,7 @@ import {
   extrasFromParams,
   filterLabel,
   isCategoryParamKey,
+  isMultiple,
   rangeFromKey,
   rangeToKey,
   valueLabel,
@@ -141,9 +143,18 @@ export function CategoryFilterFields({
   }, [categoryId, filters, isLoading, error]);
 
   if (categoryId === "") {
-    // Категорії немає — немає й полів. Але якщо її щойно очистили, прибрані
-    // фільтри однаково треба назвати: мовчазне зникнення й тут не годиться.
-    return <DroppedNote labels={dropped} />;
+    // Категорії немає — немає й полів: набір визначає саме вона. Але мовчазна
+    // порожнеча виглядала б як «тут нічого не буває», тому кажемо, чого бракує.
+    // Прибрані фільтри, якщо категорію щойно очистили, теж треба назвати.
+    return (
+      <>
+        <DroppedNote labels={dropped} />
+        <InfoNote>
+          Оберіть категорію — і тут з&apos;являться її власні фільтри: марка, стан, обсяг двигуна
+          тощо. У кожної категорії вони свої.
+        </InfoNote>
+      </>
+    );
   }
 
   if (isLoading) {
@@ -258,38 +269,41 @@ function CategoryFilterControl({
       );
 
     case "select":
+    case "multiselect": {
+      const options = [
+        ...(filter.values ?? []).map((value) => ({
+          value: value.value,
+          label: valueLabel(value),
+        })),
+        ...goneOptions,
+      ];
+
+      // Арність бере з `multiple`, а не з `kind`: `filter_enum_state` OLX
+      // типізує як `select`, але масив із нього приймає (§3.5.3). Тому
+      // «марка телефону» (`select` з `multiple: true`) — це мультиселект, а
+      // не випадний список на одне значення.
+      if (isMultiple(filter)) {
+        return (
+          <MultiSelectField
+            name={`extras.${filter.name}`}
+            label={`${label}${unit}`}
+            placeholder="будь-яке"
+            description="Кілька значень — це «або»: підійде оголошення хоча б з одним."
+            options={options}
+          />
+        );
+      }
+
       return (
         <SelectField
           name={`extras.${filter.name}`}
           label={`${label}${unit}`}
           placeholder="будь-яке"
           asList
-          options={[
-            { value: "", label: "будь-яке" },
-            ...(filter.values ?? []).map((value) => ({
-              value: value.value,
-              label: valueLabel(value),
-            })),
-            ...goneOptions,
-          ]}
+          options={[{ value: "", label: "будь-яке" }, ...options]}
         />
       );
-
-    case "multiselect":
-      return (
-        <CheckboxGroupField
-          name={`extras.${filter.name}`}
-          legend={`${label}${unit}`}
-          description="Кілька позначок — це «або»: підійде оголошення хоча б з однією."
-          options={[
-            ...(filter.values ?? []).map((value) => ({
-              value: value.value,
-              label: valueLabel(value),
-            })),
-            ...goneOptions,
-          ]}
-        />
-      );
+    }
 
     case "bool":
       return <CheckboxField name={`extras.${filter.name}`} label={label} />;

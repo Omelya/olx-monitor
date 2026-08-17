@@ -68,7 +68,8 @@ test.describe("Попередження про зникле значення ф�
 
     // І в самому полі теж: зникле значення не входить у `values` довідника, тож
     // без окремого варіанта контрол показував би сире `solid_fuel`.
-    await expect(page.getByLabel("Опалення", { exact: true })).toContainText("Твердопаливне");
+    // Обране в мультиселекті — чип поруч з інпутом, а не текст самого інпута.
+    await expect(page.getByText(/Твердопаливне/).first()).toBeVisible();
     await expect(page.getByLabel("Опалення", { exact: true })).not.toContainText(GONE_VALUE);
 
     await page.screenshot({ path: "screenshots/filter-warning-form.png", fullPage: true });

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-08-16T20:28:31.166383+00:00",
+  "generated_at": "2026-08-17T13:16:50.013752+00:00",
   "source": "/api/v1/offers/?category_id=<id>&limit=1&return_filters=true",
   "note": "Не всі 2202 категорії, а лише SNAPSHOT_CATEGORY_IDS: повний довідник — 2202 запити (~73 хв) і 7.9–12.3 МБ. Див. app/olx/snapshots.py.",
   "categories": {
@@ -19,7 +19,9 @@
           100000,
           1000000,
           5000000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       }
     ],
     "6": [
@@ -39,7 +41,9 @@
             "label": "Нет"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_suitable",
@@ -77,7 +81,9 @@
             "label": "Со статусом УБД"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_bool_management_position",
@@ -86,7 +92,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_is_deferment",
@@ -104,7 +112,9 @@
             "label": "Нет"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_job_type",
@@ -138,7 +148,9 @@
             "label": "Віддалена робота"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_salary",
@@ -147,7 +159,9 @@
         "value_type": "float",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_job_timing",
@@ -177,7 +191,9 @@
             "label": "Гнучкий графік"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_bool_accommodation",
@@ -186,7 +202,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       }
     ],
     "37": [
@@ -207,7 +225,9 @@
           3000,
           4000,
           5000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_enum_state",
@@ -225,7 +245,9 @@
             "label": "Новое"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": true
       },
       {
         "name": "filter_bool_for_blackout",
@@ -234,7 +256,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       }
     ],
     "44": [
@@ -255,7 +279,9 @@
           3000,
           4000,
           5000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_enum_state",
@@ -273,7 +299,9 @@
             "label": "Новое"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": true
       },
       {
         "name": "filter_bool_for_blackout",
@@ -282,7 +310,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       }
     ],
     "85": [
@@ -530,7 +560,9 @@
             "label": "Microsoft"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_state",
@@ -548,7 +580,9 @@
             "label": "Новое"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": true
       },
       {
         "name": "filter_enum_operating_system",
@@ -574,7 +608,9 @@
             "label": "Другая"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_mobile_phone_diagonal",
@@ -608,7 +644,9 @@
             "label": "Более 6\""
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_price",
@@ -624,7 +662,9 @@
           8000,
           10000,
           12000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       }
     ],
     "108": [
@@ -645,7 +685,9 @@
           3000000,
           4000000,
           5000000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_enum_car_state_type",
@@ -667,7 +709,9 @@
             "label": "Під пригон (авто не в Україні)"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_sale_terms",
@@ -705,7 +749,9 @@
             "label": "Можливий обмін"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_cleared_customs",
@@ -727,7 +773,9 @@
             "label": "Растаможка \"под ключ\""
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_vin_number",
@@ -736,7 +784,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_car_from",
@@ -802,7 +852,9 @@
             "label": "Інша країна"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_modification",
@@ -811,7 +863,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_motor_year",
@@ -851,7 +905,9 @@
           2022,
           2023,
           2024
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_motor_mileage_thou",
@@ -866,7 +922,9 @@
           100,
           200,
           500
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_car_body",
@@ -924,7 +982,9 @@
             "label": "Лимузин"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_seats_num",
@@ -962,7 +1022,9 @@
             "label": "8 і більше"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_color",
@@ -1068,7 +1130,9 @@
             "label": "Хамелеон"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_transmission_type",
@@ -1098,7 +1162,9 @@
             "label": "Типтроник"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_drive_type",
@@ -1120,7 +1186,9 @@
             "label": "Задній"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_fuel_type",
@@ -1154,7 +1222,9 @@
             "label": "Інший"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_power",
@@ -1163,7 +1233,9 @@
         "value_type": "float",
         "unit": "к.с.",
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_motor_engine_size_litre",
@@ -1178,7 +1250,9 @@
           3,
           5,
           7
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_exterior_condition",
@@ -1208,7 +1282,9 @@
             "label": "Потрібно відновлення (рихтування, фарбування, заміна деталей, зварювання)"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_condition",
@@ -1262,7 +1338,9 @@
             "label": "Не на ходу"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_car_option",
@@ -1372,7 +1450,9 @@
             "label": "Передня камера"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_multimedia",
@@ -1426,7 +1506,9 @@
             "label": "Android Auto"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_safety",
@@ -1508,7 +1590,9 @@
             "label": "Безключовий доступ"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_other",
@@ -1562,7 +1646,9 @@
             "label": "Вебасто"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ],
     "206": [
@@ -1573,7 +1659,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_floors",
@@ -1588,7 +1676,9 @@
           3,
           4,
           5
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_area",
@@ -1616,7 +1706,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_number_of_rooms",
@@ -1636,7 +1728,9 @@
           8,
           9,
           10
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_land_area",
@@ -1656,7 +1750,9 @@
           40,
           45,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_property_type_houses",
@@ -1694,7 +1790,9 @@
             "label": "Дача"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_inclusiveness",
@@ -1752,7 +1850,9 @@
             "label": "Голосовые уведомления в лифте"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_price",
@@ -1768,7 +1868,9 @@
           10000,
           100000,
           1000000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       }
     ],
     "330": [
@@ -1792,7 +1894,9 @@
           70000,
           100000,
           150000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_bool_commission",
@@ -1801,7 +1905,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_cooperate",
@@ -1810,7 +1916,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_city_distance",
@@ -1860,7 +1968,9 @@
             "label": "до 150 км."
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_floors",
@@ -1920,7 +2030,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_area",
@@ -1948,7 +2060,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_number_of_rooms",
@@ -1968,7 +2082,9 @@
           8,
           9,
           10
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_land_area",
@@ -1990,7 +2106,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_property_type_houses",
@@ -2032,7 +2150,9 @@
             "label": "Модульные дома"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_pets",
@@ -2066,7 +2186,9 @@
             "label": "Да, другое животное 🦕"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_blackout_autonomy",
@@ -2092,7 +2214,9 @@
             "label": "Подключено резервное питание"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_heating",
@@ -2134,7 +2258,9 @@
             "label": "Другое"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_repair",
@@ -2172,7 +2298,9 @@
             "label": "Аварийное состояние"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_furnish",
@@ -2190,7 +2318,9 @@
             "label": "Без мебели"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_appliances_2",
@@ -2260,7 +2390,9 @@
             "label": "Без бытовой техники"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_comfort_4",
@@ -2378,7 +2510,9 @@
             "label": "Автономный электро генератор"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_communications",
@@ -2424,7 +2558,9 @@
             "label": "Без коммуникаций"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_infrastructure_500_m",
@@ -2510,7 +2646,9 @@
             "label": "ЖД станция"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_ecosystem_1_km",
@@ -2556,7 +2694,9 @@
             "label": "Лес"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_inclusiveness",
@@ -2614,7 +2754,9 @@
             "label": "Голосовые уведомления в лифте"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ],
     "1532": [
@@ -2654,7 +2796,9 @@
             "label": "Можливий обмін"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_price",
@@ -2675,7 +2819,9 @@
           1500000,
           2000000,
           3000000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_enum_car_state_type",
@@ -2697,7 +2843,9 @@
             "label": "Під пригон (авто не в Україні)"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_cleared_customs",
@@ -2715,7 +2863,9 @@
             "label": "Нет"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_car_from",
@@ -2781,7 +2931,9 @@
             "label": "Інша країна"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_motor_year",
@@ -2818,7 +2970,9 @@
           2020,
           2021,
           2022
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_motor_mileage_thou",
@@ -2833,7 +2987,9 @@
           100,
           200,
           500
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_car_body",
@@ -2891,7 +3047,9 @@
             "label": "Лимузин"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_color",
@@ -2997,7 +3155,9 @@
             "label": "Хамелеон"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_transmission_type",
@@ -3027,7 +3187,9 @@
             "label": "Типтроник"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_fuel_type",
@@ -3061,7 +3223,9 @@
             "label": "Інший"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_condition",
@@ -3115,7 +3279,9 @@
             "label": "Не на ходу"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ],
     "1602": [
@@ -3126,7 +3292,9 @@
         "value_type": "float",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_bool_from_developer",
@@ -3135,7 +3303,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_commission",
@@ -3144,7 +3314,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_is_exchange",
@@ -3153,7 +3325,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_cooperate",
@@ -3162,7 +3336,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_eoselia",
@@ -3171,7 +3347,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_city_distance",
@@ -3221,7 +3399,9 @@
             "label": "до 150 км."
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_floors",
@@ -3281,7 +3461,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_area",
@@ -3309,7 +3491,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_number_of_rooms",
@@ -3329,7 +3513,9 @@
           8,
           9,
           10
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_land_area",
@@ -3351,7 +3537,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_property_type_houses",
@@ -3393,7 +3581,9 @@
             "label": "Модульные дома"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_heating",
@@ -3435,7 +3625,9 @@
             "label": "Другое"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_repair",
@@ -3473,7 +3665,9 @@
             "label": "Аварийное состояние"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_furnish",
@@ -3491,7 +3685,9 @@
             "label": "Нет"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_appliances",
@@ -3537,7 +3733,9 @@
             "label": "Без бытовой техники"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_comfort_4",
@@ -3655,7 +3853,9 @@
             "label": "Автономный электро генератор"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_communications",
@@ -3701,7 +3901,9 @@
             "label": "Без коммуникаций"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_infrastructure_500_m",
@@ -3787,7 +3989,9 @@
             "label": "ЖД станция"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_ecosystem_1_km",
@@ -3833,7 +4037,9 @@
             "label": "Лес"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_inclusiveness",
@@ -3891,7 +4097,9 @@
             "label": "Голосовые уведомления в лифте"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ],
     "1610": [
@@ -3909,7 +4117,9 @@
           10000,
           100000,
           1000000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       }
     ],
     "1754": [
@@ -3926,7 +4136,9 @@
           100000,
           1000000,
           5000000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_bool_commission",
@@ -3935,7 +4147,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_is_exchange",
@@ -3944,7 +4158,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_cooperate",
@@ -3953,7 +4169,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_property_type_appartments_sale",
@@ -4007,7 +4225,9 @@
             "label": "Житловий фонд від 2011 р."
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_floor",
@@ -4067,7 +4287,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_floors",
@@ -4127,7 +4349,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_area",
@@ -4155,7 +4379,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_kitchen_area",
@@ -4175,7 +4401,9 @@
           40,
           45,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_number_of_rooms",
@@ -4195,7 +4423,9 @@
           8,
           9,
           10
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_layout",
@@ -4241,7 +4471,9 @@
             "label": "Двостороння"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_heating",
@@ -4283,7 +4515,9 @@
             "label": "Інше"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_repair",
@@ -4321,7 +4555,9 @@
             "label": "Аварійний стан"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_furnish",
@@ -4339,7 +4575,9 @@
             "label": "Ні"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_appliances",
@@ -4385,7 +4623,9 @@
             "label": "Без побутової техніки"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_comfort",
@@ -4491,7 +4731,9 @@
             "label": "Автономний електрогенератор"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_communications",
@@ -4537,7 +4779,9 @@
             "label": "Без комунікацій"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_infrastructure_500_m",
@@ -4623,7 +4867,9 @@
             "label": "Залізнична станція"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_ecosystem_1_km",
@@ -4669,7 +4915,9 @@
             "label": "Ліс"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_inclusiveness",
@@ -4727,7 +4975,9 @@
             "label": "Голосовые уведомления в лифте"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ],
     "1757": [
@@ -4751,7 +5001,9 @@
           8000000,
           9000000,
           10000000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_bool_commission",
@@ -4760,7 +5012,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_cooperate",
@@ -4769,7 +5023,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_property_type_appartments_sale",
@@ -4839,7 +5095,9 @@
             "label": "Австрийский дом"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_floor",
@@ -4899,7 +5157,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_floors",
@@ -4959,7 +5219,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_area",
@@ -4987,7 +5249,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_kitchen_area",
@@ -5007,7 +5271,9 @@
           40,
           45,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_number_of_rooms_string",
@@ -5037,7 +5303,9 @@
             "label": "5+ кімнат"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_layout",
@@ -5083,7 +5351,9 @@
             "label": "Двостороння"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_heating",
@@ -5125,7 +5395,9 @@
             "label": "Інше"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_repair",
@@ -5163,7 +5435,9 @@
             "label": "Аварійний стан"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_furnish",
@@ -5181,7 +5455,9 @@
             "label": "Ні"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_appliances",
@@ -5227,7 +5503,9 @@
             "label": "Без побутової техніки"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_comfort",
@@ -5333,7 +5611,9 @@
             "label": "Автономний електрогенератор"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_communications",
@@ -5379,7 +5659,9 @@
             "label": "Без комунікацій"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_infrastructure_500_m",
@@ -5465,7 +5747,9 @@
             "label": "Залізнична станція"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_ecosystem_1_km",
@@ -5511,7 +5795,9 @@
             "label": "Ліс"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_inclusiveness",
@@ -5569,7 +5855,9 @@
             "label": "Голосовые уведомления в лифте"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ],
     "1758": [
@@ -5580,7 +5868,9 @@
         "value_type": "float",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_enum_apartments_object_type",
@@ -5598,7 +5888,9 @@
             "label": "Новобудова"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_bool_commission",
@@ -5607,7 +5899,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_is_exchange",
@@ -5616,7 +5910,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_cooperate",
@@ -5625,7 +5921,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_eoselia",
@@ -5634,7 +5932,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_property_type_appartments_sale",
@@ -5704,7 +6004,9 @@
             "label": "Австрийский дом"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_floor",
@@ -5764,7 +6066,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_floors",
@@ -5824,7 +6128,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_area",
@@ -5852,7 +6158,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_kitchen_area",
@@ -5872,7 +6180,9 @@
           40,
           45,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_apartments_dev_type",
@@ -5898,7 +6208,9 @@
             "label": "Еліт"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_number_of_rooms_string",
@@ -5928,7 +6240,9 @@
             "label": "5+ кімнат"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_layout",
@@ -5974,7 +6288,9 @@
             "label": "Двостороння"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_heating",
@@ -6016,7 +6332,9 @@
             "label": "Інше"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_repair",
@@ -6054,7 +6372,9 @@
             "label": "Аварійний стан"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_furnish",
@@ -6072,7 +6392,9 @@
             "label": "Ні"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_appliances",
@@ -6118,7 +6440,9 @@
             "label": "Без побутової техніки"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_comfort",
@@ -6224,7 +6548,9 @@
             "label": "Автономний електрогенератор"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_communications",
@@ -6270,7 +6596,9 @@
             "label": "Без комунікацій"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_infrastructure_500_m",
@@ -6356,7 +6684,9 @@
             "label": "Залізнична станція"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_ecosystem_1_km",
@@ -6402,7 +6732,9 @@
             "label": "Ліс"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_inclusiveness",
@@ -6460,7 +6792,9 @@
             "label": "Голосовые уведомления в лифте"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ],
     "1760": [
@@ -6471,7 +6805,9 @@
         "value_type": "float",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": true
       },
       {
         "name": "filter_bool_commission",
@@ -6480,7 +6816,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_bool_cooperate",
@@ -6489,7 +6827,9 @@
         "value_type": "string",
         "unit": null,
         "values": [],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_property_type_appartments_sale",
@@ -6559,7 +6899,9 @@
             "label": "Австрийский дом"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_float_floor",
@@ -6619,7 +6961,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_floors",
@@ -6679,7 +7023,9 @@
           48,
           49,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_total_area",
@@ -6707,7 +7053,9 @@
           800,
           900,
           1000
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_float_kitchen_area",
@@ -6727,7 +7075,9 @@
           40,
           45,
           50
-        ]
+        ],
+        "multiple": false,
+        "form_provided": false
       },
       {
         "name": "filter_enum_pets",
@@ -6761,7 +7111,9 @@
             "label": "Да, другое животное 🦕"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_number_of_rooms_string",
@@ -6791,7 +7143,9 @@
             "label": "5+ кімнат"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_blackout_autonomy",
@@ -6821,7 +7175,9 @@
             "label": "Подключено резервное питание"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_layout",
@@ -6867,7 +7223,9 @@
             "label": "Двостороння"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_heating",
@@ -6909,7 +7267,9 @@
             "label": "Інше"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_repair",
@@ -6947,7 +7307,9 @@
             "label": "Аварійний стан"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_furnish",
@@ -6965,7 +7327,9 @@
             "label": "Без меблів"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_appliances_2",
@@ -7035,7 +7399,9 @@
             "label": "Без побутової техніки"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_comfort",
@@ -7141,7 +7507,9 @@
             "label": "Автономний електрогенератор"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_communications",
@@ -7187,7 +7555,9 @@
             "label": "Без комунікацій"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_infrastructure_500_m",
@@ -7273,7 +7643,9 @@
             "label": "Залізнична станція"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_ecosystem_1_km",
@@ -7319,7 +7691,9 @@
             "label": "Ліс"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       },
       {
         "name": "filter_enum_inclusiveness",
@@ -7377,7 +7751,9 @@
             "label": "Голосовые уведомления в лифте"
           }
         ],
-        "suggested_ranges": []
+        "suggested_ranges": [],
+        "multiple": true,
+        "form_provided": false
       }
     ]
   }

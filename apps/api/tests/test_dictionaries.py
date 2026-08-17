@@ -75,6 +75,8 @@ CATEGORY_FILTERS: dict[int, list[dict[str, Any]]] = {
             "label": "Отопление",
             "values": [{"value": "centralized", "label": "Централизованное"}],
         },
+        # Прапорець: масиву не приймає взагалі (`filter_bool_x[0]=1` → 400, §3.5.5).
+        {"name": "filter_bool_commission", "type": "checkbox", "label": "Без комиссии"},
     ],
     BMW: [
         {
@@ -320,6 +322,32 @@ async def test_category_filters_are_ready_for_the_form(
     assert heating["values"] == [
         {"value": "centralized", "label": "Централизованное", "label_uk": "Централізоване"}
     ]
+
+
+async def test_form_hints_reach_the_client(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """`multiple` і `form_provided` доходять до JSON — з них будується форма.
+
+    Обидві ознаки не виводяться з решти відповіді, тому мають бути в ній явно:
+    `multiple` — бо «select» у OLX означає вигляд контролу, а не арність
+    параметра (§3.5.3), `form_provided` — бо ціна у формі вже є окремими
+    полями `price_from`/`price_to` і намалювати її вдруге було б помилкою.
+    """
+    use_olx(working_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{HOUSES}/filters", headers=auth_headers(token)
+    )
+    items = {item["name"]: item for item in response.json()["items"]}
+
+    assert items["filter_enum_heating"]["multiple"] is True
+    assert items["filter_float_total_area"]["multiple"] is False
+    assert items["filter_bool_commission"]["multiple"] is False
+
+    price = items["filter_float_price"]
+    assert price["form_provided"] is True
+    assert items["filter_float_total_area"]["form_provided"] is False
 
 
 async def test_labels_degrade_to_the_olx_original_when_untranslated(

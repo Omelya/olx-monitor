@@ -145,6 +145,30 @@ class CategoryFilterRead(BaseModel):
         description="Тип значення за `constraints` OLX",
         examples=[CategoryFilterValueType.FLOAT],
     )
+    multiple: bool = Field(
+        default=False,
+        description=(
+            "Чи приймає OLX **кілька значень** цього фільтра. `true` — форма може "
+            "малювати чекбокси: значення передаються індексовано (`name[0]=`, `name[1]=`) "
+            "і об'єднуються через **АБО**. `false` — лише одне значення.\n\n"
+            "Встановлено розвідкою §3.5: масив приймає **виключно** родина "
+            "`filter_enum_*`, тобто `select`, `multiselect` і `text`. `range` "
+            "(`filter_float_*`) і `bool` (`filter_bool_*`) — ні, причому "
+            "`filter_bool_x[0]=1` OLX відповідає 400.\n\n"
+            "⚠️ Повторений ключ (`name=a&name=b`) масивом **не є ніде**: OLX мовчки "
+            "лишає останнє значення. Тільки індексована форма."
+        ),
+        examples=[True],
+    )
+    form_provided: bool = Field(
+        default=False,
+        description=(
+            "`true` — це поле форма вже має окремо, і малювати його ще раз із цього "
+            "списку не треба. Стосується лише ціни: `filter_float_price` — це ті самі "
+            "`price_from`/`price_to`, які у формі є власними полями."
+        ),
+        examples=[False],
+    )
     unit: str | None = Field(
         default=None,
         description="Одиниця виміру, якщо OLX її вказав",

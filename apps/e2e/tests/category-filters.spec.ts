@@ -1,6 +1,6 @@
 import { createFilter, listFilters } from "../src/backend";
 import { expect, test } from "../src/fixtures";
-import { pickCombobox } from "../src/ui";
+import { pickCombobox, pickMultiSelect } from "../src/ui";
 
 /**
  * Секція «Додаткові фільтри» — поля, які має саме обрана категорія.
@@ -13,7 +13,8 @@ import { pickCombobox } from "../src/ui";
  *    вписувати в JSON руками);
  * 2. **редагування не стирає чуже** — `PUT /filters/{id}` замінює `params`
  *    цілком, і форма, яка збирала б їх зі своїх полів, тихо викидала б
- *    `state`, `owner_type` і категорійні фільтри;
+ *    `sort_by` і категорійні фільтри (`state`/`owner_type` із задачі #475 уже
+ *    власні поля форми — див. окремий тест нижче);
  * 3. порожнє поле **прибирає ключ**, а не шле порожній рядок чи `0`: для OLX
  *    `filter_bool_*=0` — це явне «ні», а не «без фільтра»;
  * 4. зміна категорії прибирає несумісні фільтри — з чужим ключем OLX
@@ -29,6 +30,12 @@ import { pickCombobox } from "../src/ui";
 /** Підпис поля діапазону: `«Загальна площа» + «від» + одиниця`. */
 const AREA_FROM = "Загальна площа від, м²";
 const AREA_TO = "Загальна площа до, м²";
+
+/**
+ * Марка телефону в категорії 85 — російською: перекладу для цього рядка в
+ * словнику немає (`label_uk: null`), і це нормальний стан, а не недогляд.
+ */
+const BRAND = "Марка телефона";
 
 test.describe("Додаткові фільтри категорії", () => {
   test("площа будинку зберігається й повертається у форму", async ({ signedIn: page, account }) => {
@@ -74,11 +81,69 @@ test.describe("Додаткові фільтри категорії", () => {
 
     await page.getByLabel("Рік випуску від", { exact: true }).fill("2015");
     await page.getByLabel("Пробіг до, тис.км.", { exact: true }).fill("150");
-    // Одиночний enum — селект, множинний — група чекбоксів.
+    // Уся родина `filter_enum_*` — мультиселект, навіть коли OLX типізує її як
+    // `select`: арність бере з `multiple`, а не з `kind` (§3.5.3). Тому «Вид
+    // палива» (`select`) і «Комфорт» (`multiselect`) — той самий контрол, і
+    // значення живуть у випадному списку, а не окремими чекбоксами.
     await expect(page.getByLabel("Вид палива", { exact: true })).toBeVisible();
-    await expect(page.getByRole("checkbox", { name: "Кондиціонер" })).toBeVisible();
+    await pickMultiSelect(page, "Комфорт", "Кондиціонер");
 
     await page.screenshot({ path: "screenshots/dynamic-filters-cars.png", fullPage: true });
+  });
+
+  test("смартфони: дві марки їдуть масивом і повертаються у форму", async ({
+    signedIn: page,
+    account,
+  }) => {
+    await page.goto("/filters/new");
+    await page.getByLabel("Назва фільтра").fill("Apple або Samsung");
+    await pickCombobox(page, "Категорія", "Смартфони / мобільні телефони");
+
+    // Мультивибором малюються саме `filter_enum_*` — попри `kind: "select"`
+    // від OLX. Це головне правило задачі: арність із `kind` не виводиться.
+    // ⚠️ «Марка телефона» — російською навмисно: перекладу для цього рядка в
+    // словнику немає (`label_uk: null`), і показувати треба `label_uk ?? label`.
+    await expect(page.getByLabel(BRAND, { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Операційна система", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Діагональ екрана", { exact: true })).toBeVisible();
+
+    // А ось цих двох у секції бути не має: у форми для них власні поля, і
+    // бекенд позначив їх `form_provided`. Дубль означав би поле, яке іноді
+    // мовчки нічого не робить.
+    const section = page.getByRole("group", { name: "Додаткові фільтри" });
+    await expect(section.getByLabel(/Ціна/)).toHaveCount(0);
+    await expect(section.getByLabel(/Стан/)).toHaveCount(0);
+
+    await pickMultiSelect(page, BRAND, "Apple");
+    await pickMultiSelect(page, BRAND, "Samsung");
+    await page.screenshot({ path: "screenshots/dynamic-filters-phones.png", fullPage: true });
+
+    await page.getByRole("button", { name: "Створити фільтр" }).click();
+    await expect(page).toHaveURL(/\/filters$/);
+
+    // Сирий ключ OLX і **масив** — без індексів `[0]`/`[1]` на фронтенді:
+    // індексує бекенд. Повторений ключ `x=a&x=b` OLX мовчки зводить до одного.
+    const [saved] = await listFilters(account);
+    const brands = (saved?.params as Record<string, unknown>)[
+      "filter_enum_mobile_phone_manufacturer"
+    ];
+    expect(Array.isArray(brands)).toBe(true);
+    expect(brands).toHaveLength(2);
+    expect(saved?.params).toMatchObject({ category_id: 85 });
+
+    // Відкрили на редагування — обидві марки на місці.
+    await page.goto(`/filters/${saved?.id}`);
+    await expect(page.getByText("Apple", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Samsung", { exact: true }).first()).toBeVisible();
+    await page.screenshot({ path: "screenshots/dynamic-filters-phones-edit.png", fullPage: true });
+
+    // Змінили категорію — марки зникли: з ключем чужої категорії OLX дає 400.
+    await pickCombobox(page, "Категорія", "Легкові автомобілі");
+    await expect(page.getByLabel(BRAND, { exact: true })).toBeHidden();
+    await page.screenshot({
+      path: "screenshots/dynamic-filters-phones-switched.png",
+      fullPage: true,
+    });
   });
 
   test("категорія без додаткових фільтрів не показує секцію", async ({ signedIn: page }) => {
@@ -125,9 +190,9 @@ test.describe("Додаткові фільтри категорії", () => {
       category_id: 1602,
       "filter_float_total_area:from": 90,
       filter_enum_heating: ["individual_gas"],
-      // Параметрів нижче у формі немає взагалі — вони мають переїхати як є.
       state: ["used"],
       owner_type: "private",
+      // `sort_by` у формі немає взагалі — має переїхати як є.
       sort_by: "created_at:desc",
     });
 
@@ -135,7 +200,13 @@ test.describe("Додаткові фільтри категорії", () => {
     // Дочекатися, поки секція побудується: інакше зберегли б форму, яка ще не
     // знає про категорійні поля, і тест перевіряв би не те.
     await expect(page.getByLabel(AREA_FROM, { exact: true })).toHaveValue("90");
-    await expect(page.getByLabel("Опалення", { exact: true })).toHaveText(/Індивідуальне газове/);
+    // Мультиселект показує обране чипами поруч з інпутом, а не текстом самого
+    // інпута, — тому шукаємо саме чип.
+    await expect(page.getByText("Індивідуальне газове", { exact: true })).toBeVisible();
+    // `state`/`owner_type` — уже власні поля форми (задача #475), і форма
+    // мала прочитати збережені значення, а не тільки не стерти їх.
+    await expect(page.getByText("вживані")).toBeVisible();
+    await expect(page.getByLabel("Тип продавця", { exact: true })).toHaveText(/приватні/);
 
     await page.getByLabel("Назва фільтра").fill("Нове ім'я");
     await page.getByRole("button", { name: "Зберегти зміни" }).click();

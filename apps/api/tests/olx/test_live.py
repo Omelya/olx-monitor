@@ -24,7 +24,10 @@ from __future__ import annotations
 import pytest
 
 from app.olx import OfferLiveness, OlxClient
+from app.olx.client import _OFFERS_PATH
 from app.olx.errors import OlxBadRequestError
+from app.olx.models import SearchPage
+from app.olx.params import build_search_params
 from app.schemas.dictionary import CategoryFilterKind, CategoryFilterValueType
 from app.schemas.filter import FilterParams, SortBy
 
@@ -250,3 +253,73 @@ async def test_live_unknown_filter_value_stays_silent() -> None:
 
     assert page.offers == ()
     assert page.visible_total_count == 0
+
+
+# ─────────────────────── мультизначні параметри (§3.5) ───────────────────────
+# Уся місія стоїть на одному припущенні: масив приймає лише `filter_enum_*`,
+# скалярні top-level параметри — ні. Живе лише в docs/olx-api/README.md і в
+# зразках розвідки (#470) — якщо OLX колись змінить поведінку, дізнаємось від
+# користувача. §4.3.3 уже живою перевіркою зафіксувала, що індекс для
+# `filter_enum_state` необов'язковий — тут це не дублюється.
+
+#: Львів — другий стабільний id геодовідника поруч із KYIV_CITY (§4.1, §3.5.3).
+LVIV_CITY = 176
+
+#: Apple / Google — дві марки з розвідки §3.5.1, обидві живі на кат. 85.
+APPLE_MANUFACTURER = "2065"
+GOOGLE_MANUFACTURER = "2075"
+
+
+async def test_live_indexed_array_on_scalar_param_is_rejected_loudly() -> None:
+    """`city_id[0]=..&city_id[1]=..` — 400 `array given`, а не тиша (§3.5.2).
+
+    Це головний запобіжник місії: `city_id` (як і решта top-level параметрів,
+    крім `filter_enum_*`) — строго скаляр. Якщо OLX колись почне приймати тут
+    масив мовчки — саме цей тест підхопить зміну поведінки.
+    """
+    query = {"city_id[0]": str(KYIV_CITY), "city_id[1]": str(LVIV_CITY)}
+
+    async with OlxClient() as olx:
+        with pytest.raises(OlxBadRequestError) as excinfo:
+            await olx._get_json(_OFFERS_PATH, query)
+
+    # Причина 400 лежить не в `error.detail` (то узагальнене "Data validation
+    # error occurred"), а глибше — в `error.validation[].detail` (§3.5.2).
+    # `body_excerpt` обрізаний до 300 символів (`_BODY_EXCERPT_LIMIT`), тому
+    # шукаємо початок фрази, а не повний текст "...array given.".
+    assert excinfo.value.status_code == 400
+    assert "Submitted data was expected" in excinfo.value.body_excerpt
+
+
+async def test_live_indexed_array_on_filter_enum_matches_both_values() -> None:
+    """`filter_enum_mobile_phone_manufacturer[0..1]` — справжній масив, семантика OR (§3.5.1).
+
+    Єдина родина параметрів, що приймає індексовану форму: 200, і в `data[]`
+    трапляються оголошення обох марок одразу — не лише останньої, як було б
+    при повтореному скалярному ключі (§3.5.1). Точні лічильники не
+    перевіряються навмисно: видача дрейфує на кілька оголошень за секунди
+    між запитами (див. докстрінг задачі #477).
+    """
+    params = FilterParams.model_validate(
+        {
+            "category_id": SMARTPHONES_CATEGORY,
+            "filter_enum_mobile_phone_manufacturer[0]": APPLE_MANUFACTURER,
+            "filter_enum_mobile_phone_manufacturer[1]": GOOGLE_MANUFACTURER,
+        }
+    )
+
+    query = build_search_params(params, limit=50, offset=0)
+
+    async with OlxClient() as olx:
+        payload = await olx._get_json(_OFFERS_PATH, query)
+
+    page = SearchPage.from_api(payload, limit=50, offset=0)
+    manufacturers = {
+        param.get("value", {}).get("key")
+        for offer in page.offers
+        for param in offer.raw.get("params", [])
+        if isinstance(param, dict) and param.get("key") == "mobile_phone_manufacturer"
+    }
+    assert manufacturers >= {APPLE_MANUFACTURER, GOOGLE_MANUFACTURER}, (
+        f"очікували обидві марки в data[], отримали {manufacturers}"
+    )

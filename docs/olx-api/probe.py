@@ -60,8 +60,13 @@ _last_request_at = 0.0
 # --------------------------------------------------------------------------- #
 # transport
 # --------------------------------------------------------------------------- #
-def fetch(path: str, params: dict | None = None, *, use_cache: bool = True) -> dict:
-    """GET a URL and return {status, headers, body, url}. Cached + rate limited."""
+def fetch(path: str, params=None, *, use_cache: bool = True) -> dict:
+    """GET a URL and return {status, headers, body, url}. Cached + rate limited.
+
+    `params` is a dict, or a list of (key, value) pairs when the probe needs a
+    *repeated* key (`x=a&x=b`) — a form a dict cannot express, and one the
+    multivalue group has to compare against the indexed `x[0]=a&x[1]=b` form.
+    """
     url = BASE + path if path.startswith("/") else path
     if params:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
@@ -315,6 +320,420 @@ def probe_protection(cache: bool) -> None:
         HEADERS = saved
 
 
+def probe_multivalue(cache: bool) -> None:
+    """Which search parameters accept SEVERAL values, and with what semantics.
+
+    The whole group is judged by `metadata.visible_total_count` (vtc), never by
+    the HTTP status: an unknown parameter is answered with 200 and silently
+    dropped (README §3.2), so "200 OK" proves nothing. The rule used below:
+
+    * vtc(a+b) == vtc(a) + vtc(b)  -> the array is an OR over disjoint values
+    * vtc(a+b) == vtc(a)           -> only the first value survived
+    * vtc(a+b) == vtc(b)           -> only the last value won (dict-style overwrite)
+    * vtc(a+b) == vtc(base)        -> the parameter was dropped entirely
+    * vtc(a+b) == 0                -> read as AND over mutually exclusive values
+
+    Both spellings are probed for every parameter: the indexed array
+    (`x[0]=..&x[1]=..`) and the repeated key (`x=..&x=..`).
+    """
+    print("\n== multi-value parameters ==")
+    f = lambda p, q=None: fetch(p, q, use_cache=cache)  # noqa: E731
+
+    findings: dict[str, dict] = {}
+
+    def vtc(label: str, params, *, bucket: str, keep: bool = False):
+        """Run one probe, print `vtc=…`, and record it under `findings[bucket]`."""
+        res = f("/api/v1/offers/", params)
+        data = as_json(res)
+        md = (data or {}).get("metadata") or {}
+        count = md.get("visible_total_count")
+        note = f"vtc={count}" if count is not None else res["body"][:70].replace("\n", " ")
+        report(label, res, note=note)
+        entry = findings.setdefault(bucket, {"probes": []})
+        probe_record = {"label": label, "url": res["url"], "http_status": res["status"],
+                        "visible_total_count": count}
+        # A 400 here is a *result*, not a failure: the indexed form of a scalar
+        # parameter is rejected with a precise message, which is exactly the
+        # evidence this group is after.
+        if res["status"] != 200:
+            probe_record["error"] = (data or {}).get("error")
+        if keep and data and data.get("data"):
+            probe_record["sample_offers"] = _offer_digest(data["data"])
+        entry["probes"].append(probe_record)
+        return count, data
+
+    # ---------------------------------------------------------------- 1. state
+    # The known-good baseline from §3.1/§4.3.3, re-measured here so every other
+    # number in this group is comparable against a total taken the same evening.
+    print("\n  -- filter_enum_state (category 85) --")
+    base85, _ = vtc("cat=85 baseline", {"category_id": 85, "limit": 1}, bucket="state")
+    new85, _ = vtc("state[0]=new", {"category_id": 85, "limit": 1,
+                                    "filter_enum_state[0]": "new"}, bucket="state")
+    used85, _ = vtc("state[0]=used", {"category_id": 85, "limit": 1,
+                                      "filter_enum_state[0]": "used"}, bucket="state")
+    both85, _ = vtc("state[0]=new&state[1]=used", {"category_id": 85, "limit": 1,
+                                                   "filter_enum_state[0]": "new",
+                                                   "filter_enum_state[1]": "used"}, bucket="state")
+    rep85, _ = vtc("state=new&state=used (repeated)",
+                   [("category_id", 85), ("limit", 1),
+                    ("filter_enum_state", "new"), ("filter_enum_state", "used")], bucket="state")
+    # §3.1 claimed the index is mandatory; §4.3.3 says it is not. Re-confirm.
+    noidx85, _ = vtc("state=used (no index)", {"category_id": 85, "limit": 1,
+                                               "filter_enum_state": "used"}, bucket="state")
+    _verdict("filter_enum_state", base85, {"new": new85, "used": used85},
+             {"indexed": both85, "repeated": rep85}, findings["state"])
+    findings["state"]["no_index_single"] = {
+        "vtc": noidx85, "same_as_indexed": noidx85 == used85,
+        "note": "§4.3.3: the index is a label, not a requirement — confirmed again"
+                if noidx85 == used85 else "differs from the indexed form",
+    }
+
+    # --------------------------------------------- 2. categorical enum (Apple/Google)
+    # 2065 = Apple, 2075 = Google. Semantics are read off params[] of the actual
+    # offers, not just the totals: each offer carries mobile_phone_manufacturer.
+    print("\n  -- filter_enum_mobile_phone_manufacturer (category 85) --")
+    apple, _ = vtc("manufacturer[0]=2065 (Apple)",
+                   {"category_id": 85, "limit": 1,
+                    "filter_enum_mobile_phone_manufacturer[0]": 2065}, bucket="manufacturer")
+    google, _ = vtc("manufacturer[0]=2075 (Google)",
+                    {"category_id": 85, "limit": 1,
+                     "filter_enum_mobile_phone_manufacturer[0]": 2075}, bucket="manufacturer")
+    both_m, both_data = vtc("manufacturer[0]=2065&[1]=2075",
+                            {"category_id": 85, "limit": 25,
+                             "filter_enum_mobile_phone_manufacturer[0]": 2065,
+                             "filter_enum_mobile_phone_manufacturer[1]": 2075},
+                            bucket="manufacturer", keep=True)
+    rep_m, rep_data = vtc("manufacturer=2065&=2075 (repeated)",
+                          [("category_id", 85), ("limit", 25),
+                           ("filter_enum_mobile_phone_manufacturer", 2065),
+                           ("filter_enum_mobile_phone_manufacturer", 2075)],
+                          bucket="manufacturer", keep=True)
+    _verdict("filter_enum_mobile_phone_manufacturer", base85,
+             {"apple": apple, "google": google},
+             {"indexed": both_m, "repeated": rep_m}, findings["manufacturer"])
+    # The decisive evidence for OR: BOTH brands present in one result page.
+    for form, data in (("indexed", both_data), ("repeated", rep_data)):
+        brands = _param_values(data, "mobile_phone_manufacturer")
+        print(f"       {form:<9} brands in data[]: {brands}")
+        findings["manufacturer"].setdefault("brands_in_data", {})[form] = brands
+
+    # ------------------------------- 2b. OR *within* a filter, AND *across* filters
+    # The question the search form actually needs answered: if the user picks two
+    # brands AND "new", is that (Apple OR Google) AND new? The arithmetic settles
+    # it — if OR-within/AND-across holds, the two single-brand+new totals must sum
+    # to exactly the two-brand+new total.
+    print("\n  -- OR within a filter vs AND across filters --")
+    apple_new, _ = vtc("mfr[0]=2065 + state[0]=new",
+                       {"category_id": 85, "limit": 1,
+                        "filter_enum_mobile_phone_manufacturer[0]": 2065,
+                        "filter_enum_state[0]": "new"}, bucket="or_within_and_across")
+    google_new, _ = vtc("mfr[0]=2075 + state[0]=new",
+                        {"category_id": 85, "limit": 1,
+                         "filter_enum_mobile_phone_manufacturer[1]": 2075,
+                         "filter_enum_state[0]": "new"}, bucket="or_within_and_across")
+    both_new, _ = vtc("mfr[0]=2065&[1]=2075 + state[0]=new",
+                      {"category_id": 85, "limit": 1,
+                       "filter_enum_mobile_phone_manufacturer[0]": 2065,
+                       "filter_enum_mobile_phone_manufacturer[1]": 2075,
+                       "filter_enum_state[0]": "new"}, bucket="or_within_and_across")
+    holds = (apple_new or 0) + (google_new or 0) == both_new
+    print(f"       (Apple OR Google) AND new: {apple_new} + {google_new} = "
+          f"{(apple_new or 0) + (google_new or 0)} vs {both_new} -> "
+          f"{'OR within / AND across CONFIRMED' if holds else 'DOES NOT HOLD'}")
+    findings["or_within_and_across"]["conclusion"] = {
+        "apple_and_new": apple_new, "google_and_new": google_new,
+        "both_brands_and_new": both_new, "sum_matches": holds,
+        "meaning": "values of one filter are OR'ed; different filters are AND'ed"
+                   if holds else "arithmetic does not confirm OR-within/AND-across",
+    }
+
+    # ------------------------------------------------------------ 3. owner_type
+    print("\n  -- owner_type --")
+    priv, _ = vtc("owner_type=private", {"category_id": 85, "limit": 1,
+                                         "owner_type": "private"}, bucket="owner_type")
+    biz, _ = vtc("owner_type=business", {"category_id": 85, "limit": 1,
+                                         "owner_type": "business"}, bucket="owner_type")
+    ot_idx, _ = vtc("owner_type[0]=private&[1]=business",
+                    {"category_id": 85, "limit": 1,
+                     "owner_type[0]": "private", "owner_type[1]": "business"}, bucket="owner_type")
+    ot_rep, ot_rep_data = vtc("owner_type=private&=business (repeated)",
+                              [("category_id", 85), ("limit", 25),
+                               ("owner_type", "private"), ("owner_type", "business")],
+                              bucket="owner_type", keep=True)
+    _verdict("owner_type", base85, {"private": priv, "business": biz},
+             {"indexed": ot_idx, "repeated": ot_rep}, findings["owner_type"])
+    if ot_rep_data and ot_rep_data.get("data"):
+        kinds = sorted({bool(o.get("business")) for o in ot_rep_data["data"]})
+        print(f"       repeated  business flags in data[]: {kinds}")
+        findings["owner_type"]["business_flags_repeated"] = kinds
+
+    # -------------------------------------------------------------- 4. location
+    # Kyiv 268 / Lviv 176 / Kharkiv 280; regions Kyiv 25 / Lviv 5; Kyiv districts
+    # 1 (Holosiivskyi) and 3 (Darnytskyi). Judged by location.city.id in data[].
+    print("\n  -- city_id / region_id / district_id --")
+    kyiv, _ = vtc("city_id=268 (Kyiv)", {"category_id": 85, "limit": 1,
+                                         "city_id": 268}, bucket="city_id")
+    lviv, _ = vtc("city_id=176 (Lviv)", {"category_id": 85, "limit": 1,
+                                         "city_id": 176}, bucket="city_id")
+    city_idx, city_idx_data = vtc("city_id[0]=268&[1]=176", {"category_id": 85, "limit": 25,
+                                                             "city_id[0]": 268,
+                                                             "city_id[1]": 176},
+                                  bucket="city_id", keep=True)
+    city_rep, city_rep_data = vtc("city_id=268&city_id=176 (repeated)",
+                                  [("category_id", 85), ("limit", 25),
+                                   ("city_id", 268), ("city_id", 176)],
+                                  bucket="city_id", keep=True)
+    _verdict("city_id", base85, {"kyiv": kyiv, "lviv": lviv},
+             {"indexed": city_idx, "repeated": city_rep}, findings["city_id"])
+    for form, data in (("indexed", city_idx_data), ("repeated", city_rep_data)):
+        cities = _city_ids(data)
+        print(f"       {form:<9} city ids in data[]: {cities}")
+        findings["city_id"].setdefault("city_ids_in_data", {})[form] = cities
+
+    reg_kyiv, _ = vtc("region_id=25 (Kyivska)", {"category_id": 85, "limit": 1,
+                                                 "region_id": 25}, bucket="region_id")
+    reg_lviv, _ = vtc("region_id=5 (Lvivska)", {"category_id": 85, "limit": 1,
+                                                "region_id": 5}, bucket="region_id")
+    reg_idx, _ = vtc("region_id[0]=25&[1]=5", {"category_id": 85, "limit": 1,
+                                               "region_id[0]": 25,
+                                               "region_id[1]": 5}, bucket="region_id")
+    reg_rep, _ = vtc("region_id=25&region_id=5 (repeated)",
+                     [("category_id", 85), ("limit", 1),
+                      ("region_id", 25), ("region_id", 5)], bucket="region_id")
+    _verdict("region_id", base85, {"kyivska": reg_kyiv, "lvivska": reg_lviv},
+             {"indexed": reg_idx, "repeated": reg_rep}, findings["region_id"])
+
+    d1, _ = vtc("district_id=1 (Holosiivskyi)", {"category_id": 85, "limit": 1,
+                                                 "city_id": 268, "district_id": 1},
+                bucket="district_id")
+    d3, _ = vtc("district_id=3 (Darnytskyi)", {"category_id": 85, "limit": 1,
+                                               "city_id": 268, "district_id": 3},
+                bucket="district_id")
+    d_idx, _ = vtc("district_id[0]=1&[1]=3", {"category_id": 85, "limit": 1, "city_id": 268,
+                                              "district_id[0]": 1, "district_id[1]": 3},
+                   bucket="district_id")
+    d_rep, _ = vtc("district_id=1&district_id=3 (repeated)",
+                   [("category_id", 85), ("limit", 1), ("city_id", 268),
+                    ("district_id", 1), ("district_id", 3)], bucket="district_id")
+    _verdict("district_id", kyiv, {"holosiivskyi": d1, "darnytskyi": d3},
+             {"indexed": d_idx, "repeated": d_rep}, findings["district_id"])
+
+    # ----------------------------------------------------------- 5. category_id
+    # 85 = smartphones, 108 = cars. Judged by category.id in data[].
+    print("\n  -- category_id --")
+    cat108, _ = vtc("category_id=108 (cars)", {"category_id": 108, "limit": 1},
+                    bucket="category_id")
+    cat_idx, cat_idx_data = vtc("category_id[0]=85&[1]=108", {"limit": 25,
+                                                              "category_id[0]": 85,
+                                                              "category_id[1]": 108},
+                                bucket="category_id", keep=True)
+    cat_rep, cat_rep_data = vtc("category_id=85&category_id=108 (repeated)",
+                                [("limit", 25), ("category_id", 85), ("category_id", 108)],
+                                bucket="category_id", keep=True)
+    # No category at all — the "the parameter was dropped" reference point.
+    nocat, _ = vtc("no category (whole of OLX)", {"limit": 1}, bucket="category_id")
+    _verdict("category_id", nocat, {"smartphones": base85, "cars": cat108},
+             {"indexed": cat_idx, "repeated": cat_rep}, findings["category_id"])
+    for form, data in (("indexed", cat_idx_data), ("repeated", cat_rep_data)):
+        cats = sorted({(o.get("category") or {}).get("id") for o in (data or {}).get("data", [])})
+        print(f"       {form:<9} category ids in data[]: {cats}")
+        findings["category_id"].setdefault("category_ids_in_data", {})[form] = cats
+
+    # ------------------------------------------------------ 6. currency, sort_by
+    print("\n  -- currency / sort_by --")
+    cur_uah, _ = vtc("currency=UAH", {"category_id": 85, "limit": 1,
+                                      "currency": "UAH"}, bucket="currency")
+    cur_usd, _ = vtc("currency=USD", {"category_id": 85, "limit": 1,
+                                      "currency": "USD"}, bucket="currency")
+    cur_idx, _ = vtc("currency[0]=UAH&[1]=USD", {"category_id": 85, "limit": 1,
+                                                 "currency[0]": "UAH",
+                                                 "currency[1]": "USD"}, bucket="currency")
+    cur_rep, _ = vtc("currency=UAH&currency=USD (repeated)",
+                     [("category_id", 85), ("limit", 1),
+                      ("currency", "UAH"), ("currency", "USD")], bucket="currency")
+    _verdict("currency", base85, {"uah": cur_uah, "usd": cur_usd},
+             {"indexed": cur_idx, "repeated": cur_rep}, findings["currency"])
+
+    # sort_by cannot be judged by vtc at all (sorting does not filter), so the
+    # evidence here is the ORDER of data[]: which of the two sorts actually won.
+    sorts = {}
+    for label, params in (
+        ("sort_by=filter_float_price:asc",
+         {"category_id": 85, "limit": 10, "sort_by": "filter_float_price:asc"}),
+        ("sort_by=filter_float_price:desc",
+         {"category_id": 85, "limit": 10, "sort_by": "filter_float_price:desc"}),
+        ("sort_by[0]=asc&sort_by[1]=desc",
+         {"category_id": 85, "limit": 10, "sort_by[0]": "filter_float_price:asc",
+          "sort_by[1]": "filter_float_price:desc"}),
+        ("sort_by=asc&sort_by=desc (repeated)",
+         [("category_id", 85), ("limit", 10),
+          ("sort_by", "filter_float_price:asc"), ("sort_by", "filter_float_price:desc")]),
+    ):
+        _, data = vtc(label, params, bucket="sort_by")
+        # Promoted slots are inserted into data[] regardless of the sort (§3.4),
+        # so judging the order without dropping them always reads "neither".
+        prices = _prices(data)
+        direction = ("asc" if all(prices[i] <= prices[i + 1] for i in range(len(prices) - 1))
+                     else "desc" if all(prices[i] >= prices[i + 1] for i in range(len(prices) - 1))
+                     else "neither")
+        # An empty list under `:asc` is not a failed probe: the cheapest phones
+        # are all "Обмін" (barter, no numeric price) and are dropped by _prices.
+        # `:desc` is what actually settles which sort won.
+        print(f"       organic order={direction:<8} prices: {prices[:6] or '[] (all Обмін)'}")
+        sorts[label] = {"direction": direction, "organic_prices": prices}
+    findings["sort_by"]["order"] = sorts
+
+    # ------------------------------------------------- 7. several price ranges?
+    print("\n  -- filter_float_price: several ranges? --")
+    p_low, _ = vtc("price 1000..5000", {"category_id": 85, "limit": 1,
+                                        "filter_float_price:from": 1000,
+                                        "filter_float_price:to": 5000}, bucket="price")
+    p_high, _ = vtc("price 20000..30000", {"category_id": 85, "limit": 1,
+                                           "filter_float_price:from": 20000,
+                                           "filter_float_price:to": 30000}, bucket="price")
+    p_idx, _ = vtc("price[0]:from=1000&[0]:to=5000&[1]:from=20000&[1]:to=30000",
+                   {"category_id": 85, "limit": 1,
+                    "filter_float_price[0]:from": 1000, "filter_float_price[0]:to": 5000,
+                    "filter_float_price[1]:from": 20000, "filter_float_price[1]:to": 30000},
+                   bucket="price")
+    p_rep, _ = vtc("price:from repeated (1000, 20000)",
+                   [("category_id", 85), ("limit", 1),
+                    ("filter_float_price:from", 1000), ("filter_float_price:from", 20000),
+                    ("filter_float_price:to", 5000), ("filter_float_price:to", 30000)],
+                   bucket="price")
+    _verdict("filter_float_price (two ranges)", base85,
+             {"1000..5000": p_low, "20000..30000": p_high},
+             {"indexed": p_idx, "repeated": p_rep}, findings["price"])
+
+    # The one raw response worth keeping in full shape: the array form that
+    # actually works. Two brands asked for, both present in data[] — everything
+    # else in this group is a comparison against numbers derived from it.
+    if both_data:
+        save_sample("multivalue-enum-array-or.json",
+                    {"_source": "category_id=85&filter_enum_mobile_phone_manufacturer[0]=2065"
+                                "&filter_enum_mobile_phone_manufacturer[1]=2075 (limit=25)",
+                     "_note": "Indexed array over a categorical enum: vtc=29577 = 28245 (Apple) "
+                              "+ 1332 (Google) exactly, and data[] mixes both brands — OR. "
+                              "Trimmed to 2 offers; look at params[].mobile_phone_manufacturer.",
+                     **both_data},
+                    trim_data=2)
+    if rep_data:
+        save_sample("multivalue-repeated-key-lastwins.json",
+                    {"_source": "the same two brands as a REPEATED key: "
+                                "filter_enum_mobile_phone_manufacturer=2065&…=2075 (limit=25)",
+                     "_note": "The trap. 200 OK, but vtc=1332 — exactly Google alone, and data[] "
+                              "holds Google only: the last value overwrote the first. A repeated "
+                              "key is NOT an array form on this API.",
+                     **rep_data},
+                    trim_data=2)
+
+    save_sample("multivalue-summary.json",
+                {"_note": "Which /api/v1/offers/ parameters accept several values. Judged by "
+                          "metadata.visible_total_count (an unknown parameter is silently "
+                          "dropped with 200 — README §3.2), plus the contents of data[]. "
+                          "Measured 2026-08-17. `verdict` is derived by probe.py::_verdict.",
+                 "parameters": findings},
+                trim_data=None)
+
+
+def _verdict(param: str, base, singles: dict, forms: dict, bucket: dict) -> None:
+    """Classify a multi-value probe by arithmetic and record it.
+
+    `singles` are the vtc of each value on its own, `forms` the vtc of the two
+    array spellings. See probe_multivalue's docstring for the rules.
+    """
+    values = list(singles.values())
+    expected_or = sum(v for v in values if v is not None)
+    bucket["baseline_vtc"] = base
+    bucket["single_vtc"] = singles
+    bucket["expected_if_or"] = expected_or
+    # A probe with no vtc answered 400; tell "rejected as array" apart from a
+    # genuine failure by looking at the message OLX sent back.
+    rejected = {p["label"]: p.get("error", {}).get("validation")
+                for p in bucket["probes"] if p["visible_total_count"] is None}
+    out = {}
+    for form, got in forms.items():
+        if got is None:
+            detail = " / ".join(sorted({v.get("detail", "") for vs in rejected.values()
+                                        if vs for v in vs}))
+            out[form] = f"400 rejected: {detail}" if detail else "no answer"
+        elif got == expected_or and len(values) > 1 and expected_or != base:
+            out[form] = "OR (array works)"
+        elif got == base:
+            out[form] = "parameter dropped (== baseline)"
+        elif got == values[0]:
+            out[form] = "first value only"
+        elif got == values[-1]:
+            out[form] = "last value only"
+        elif got == 0:
+            out[form] = "AND / empty"
+        else:
+            out[form] = f"other ({got})"
+    bucket["verdict"] = out
+    print(f"       VERDICT {param}: base={base} singles={singles} "
+          f"or_expected={expected_or} -> {out}")
+
+
+def _offer_digest(offers: list) -> list:
+    """Keep only what a multivalue probe is judged on, not the whole offer.
+
+    Six offers is enough to show a mix (two brands, two cities); the aggregate
+    lists next to it — `brands_in_data`, `city_ids_in_data` — are computed over
+    the whole page and are what the verdict actually rests on.
+    """
+    digest = []
+    for offer in offers[:6]:
+        digest.append({
+            "id": offer.get("id"),
+            "title": (offer.get("title") or "")[:60],
+            "category_id": (offer.get("category") or {}).get("id"),
+            "city": ((offer.get("location") or {}).get("city") or {}).get("id"),
+            "business": offer.get("business"),
+            "params": {p.get("key"): (p.get("value") or {}).get("label")
+                       for p in offer.get("params") or []},
+        })
+    return digest
+
+
+def _param_values(data, key: str) -> list:
+    """Distinct labels of `params[key]` across data[] — e.g. every brand shown."""
+    seen = set()
+    for offer in (data or {}).get("data", []):
+        for param in offer.get("params") or []:
+            if param.get("key") == key:
+                seen.add((param.get("value") or {}).get("label"))
+    return sorted(v for v in seen if v)
+
+
+def _city_ids(data) -> list:
+    """Distinct `location.city.id` across data[]."""
+    return sorted({((o.get("location") or {}).get("city") or {}).get("id")
+                   for o in (data or {}).get("data", [])} - {None})
+
+
+def _prices(data) -> list:
+    """Prices of the ORGANIC offers in data[], in listing order.
+
+    Paid slots are inserted into data[] at the positional indices listed in
+    `metadata.promoted` (§3.4) and ignore the requested sort, so they have to
+    go before the ordering can be judged. Offers priced "договірна" carry no
+    numeric value and are skipped rather than counted as 0 — a 0 in the middle
+    of an ascending page would read as a broken sort.
+    """
+    promoted = set(((data or {}).get("metadata") or {}).get("promoted") or [])
+    out = []
+    for index, offer in enumerate((data or {}).get("data", [])):
+        if index in promoted:
+            continue
+        for param in offer.get("params") or []:
+            if param.get("key") == "price":
+                value = (param.get("value") or {}).get("value")
+                if isinstance(value, (int, float)) and value:
+                    out.append(value)
+                break
+    return out
+
+
 def probe_html_fallback(cache: bool) -> None:
     """Fallback path: JSON embedded in the search page HTML."""
     print("\n== HTML fallback (window.__PRERENDERED_STATE__) ==")
@@ -354,6 +773,7 @@ GROUPS = {
     "single": probe_single,
     "dictionaries": probe_dictionaries,
     "freshness": probe_freshness,
+    "multivalue": probe_multivalue,
     "protection": probe_protection,
     "html": probe_html_fallback,
 }

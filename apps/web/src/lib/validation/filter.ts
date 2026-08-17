@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { Currency } from "@/lib/api/types";
+import type { Currency, ItemState, OwnerType } from "@/lib/api/types";
 import { isRangeKey, RANGE_FROM, RANGE_TO } from "@/lib/filters/category-params";
 
 /**
@@ -21,6 +21,12 @@ export const MIN_CHECK_INTERVAL_SECONDS = 180;
 export const MAX_CHECK_INTERVAL_SECONDS = 86_400;
 
 export const CURRENCIES: readonly Currency[] = ["UAH", "USD", "EUR"];
+
+/** `state` у `FilterParams` — мультивибір, OLX приймає масив (§3.5 розвідки). */
+export const ITEM_STATES: readonly ItemState[] = ["new", "used"];
+
+/** `owner_type` у `FilterParams` — одиночний вибір: масив OLX відхиляє 400 (§3.5). */
+export const OWNER_TYPES: readonly OwnerType[] = ["private", "business"];
 
 /** Пресети інтервалу перевірки. Довільне число тут не потрібне — це не налаштування для інженера. */
 export const CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[] = [
@@ -138,6 +144,11 @@ export const filterFormSchema = z
     price_from: optionalPrice("Ціна від"),
     price_to: optionalPrice("Ціна до"),
     currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
+    // Мультивибір: OLX приймає масив (`filter_enum_state[0]`, `[1]`, …). Порожній
+    // список — «без обмеження», тобто ключ `state` прибирається на виході.
+    state: z.array(z.enum(["new", "used"])),
+    // На відміну від стану — одиночний вибір: OLX відхиляє масив 400 (§3.5).
+    owner_type: z.union([z.literal(""), z.enum(["private", "business"])]),
     // Рядком, бо саме так значення приходить із `<select>`; на виході — число.
     check_interval_seconds: z
       .string()

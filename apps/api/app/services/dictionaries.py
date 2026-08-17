@@ -378,6 +378,8 @@ def _translated(item: OlxCategoryFilter, labels: LabelDictionary) -> CategoryFil
             for value in item.values
         ],
         suggested_ranges=list(item.suggested_ranges),
+        multiple=item.multiple,
+        form_provided=item.form_provided,
     )
 
 
