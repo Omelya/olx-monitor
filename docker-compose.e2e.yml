@@ -51,6 +51,12 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-olx}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olx}
       POSTGRES_DB: ${POSTGRES_DB:-olx_monitor}
+      # Кеш довідників OLX. Потрібен рівно одному сценарію — «OLX прибрав
+      # значення, яке вже лежить у збереженому фільтрі»: чекати, поки це
+      # станеться насправді, не можна, а підмінити вміст кешу — можна
+      # (див. src/dictionary-cache.ts).
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
     volumes:
       # Тести монтуються, а не лише лежать в образі: правити спеки й ганяти їх
       # заново можна без перезбірки.

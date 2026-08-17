@@ -47,6 +47,53 @@ CATEGORY_TREE = {
     "85": {"id": 85, "parentId": 37, "level": 2, "name": "Смартфони"},
 }
 
+#: Категорії з описом фільтрів. Дві з них — сестри (BMW і Ford): **імена
+#: фільтрів у них однакові, а значення різні**, і саме тому опис кешується на
+#: вузол, а не на піддерево (§4.3.6).
+HOUSES = 1602
+BMW = 973
+FORD = 1009
+#: «Оренда та прокат» — ключа `filters` у `metadata` немає взагалі.
+WITHOUT_FILTERS = 3428
+
+CATEGORY_FILTERS: dict[int, list[dict[str, Any]]] = {
+    HOUSES: [
+        # Пустишка, яку OLX оголошує в кожній категорії з ціною: сюди дійти не має.
+        {"name": "filter_enum_price", "type": "price", "label": "Цена"},
+        {"name": "filter_float_price", "type": "price", "label": "Цена"},
+        {
+            "name": "filter_float_total_area",
+            "type": "input",
+            "label": "Общая площадь",
+            "unit": "м²",
+            "constraints": {"type": "float"},
+            "option": {"ranges": [20, 30, 40]},
+        },
+        {
+            "name": "filter_enum_heating",
+            "type": "select",
+            "label": "Отопление",
+            "values": [{"value": "centralized", "label": "Централизованное"}],
+        },
+    ],
+    BMW: [
+        {
+            "name": "filter_enum_model",
+            "type": "select",
+            "label": "Модель",
+            "values": [{"value": "x5", "label": "X5"}],
+        }
+    ],
+    FORD: [
+        {
+            "name": "filter_enum_model",
+            "type": "select",
+            "label": "Модель",
+            "values": [{"value": "focus", "label": "Focus"}],
+        }
+    ],
+}
+
 
 def olx_page(state: dict[str, Any]) -> str:
     """HTML з двічі закодованим `__PRERENDERED_STATE__` — як віддає OLX (§5)."""
@@ -56,11 +103,32 @@ def olx_page(state: dict[str, Any]) -> str:
     )
 
 
+def category_filters_response(request: httpx.Request) -> httpx.Response:
+    """`/offers/?return_filters=true` — опис фільтрів однієї категорії.
+
+    Поводиться як справжній OLX у трьох випадках, які нас і цікавлять:
+    категорія з фільтрами, категорія **без ключа** `filters` у `metadata` і
+    неіснуюча категорія (400 — єдиний параметр, який OLX валідує строго).
+    """
+    category_id = int(request.url.params["category_id"])
+    if category_id not in CATEGORY_FILTERS and category_id != WITHOUT_FILTERS:
+        return httpx.Response(
+            400, json={"error": {"detail": f"Category {category_id} does not exist"}}
+        )
+
+    metadata: dict[str, Any] = {"visible_total_count": 100}
+    if category_id in CATEGORY_FILTERS:
+        metadata["filters"] = CATEGORY_FILTERS[category_id]
+    return httpx.Response(200, json={"data": [], "metadata": metadata, "links": {}})
+
+
 def working_olx() -> httpx.MockTransport:
-    """OLX, який відповідає на всі чотири запити довідників."""
+    """OLX, який відповідає на всі п'ять запитів довідників."""
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path.endswith("/offers/"):
+            return category_filters_response(request)
         if path.endswith("/cities/"):
             return httpx.Response(200, json={"data": CITIES})
         if path.endswith("/districts/"):
@@ -138,6 +206,7 @@ async def token(client: AsyncClient) -> str:
         "/dictionaries/regions/25/cities",
         "/dictionaries/cities/268/districts",
         "/dictionaries/categories",
+        "/dictionaries/categories/1602/filters",
     ],
 )
 async def test_dictionaries_require_authentication(client: AsyncClient, path: str) -> None:
@@ -209,6 +278,192 @@ async def test_categories_arrive_as_a_flat_tree(
     assert items[85]["name"] == "Смартфони"
 
 
+# ─────────────────────────── фільтри категорій ───────────────────────────
+
+
+async def test_category_filters_are_ready_for_the_form(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """Опис приходить нормалізованим: `kind`, `value_type`, одиниця, значення.
+
+    Форма не має знати ні про сирі типи OLX, ні про те, що `filter_enum_price`
+    оголошений, але не фільтрує, — це знання лишається на бекенді.
+    """
+    use_olx(working_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{HOUSES}/filters", headers=auth_headers(token)
+    )
+    body = response.json()
+    items = {item["name"]: item for item in body["items"]}
+
+    assert response.status_code == 200
+    assert body["source"] == "olx"
+    assert body["category_id"] == HOUSES
+
+    assert "filter_enum_price" not in items, "пустишка не має дійти до форми"
+    assert items["filter_float_price"]["kind"] == "range"
+
+    area = items["filter_float_total_area"]
+    assert area["kind"] == "range"
+    assert area["value_type"] == "float"
+    assert area["unit"] == "м²"
+    # Роки й площі лишаються цілими: `1930.0` у полі форми виглядав би збоєм.
+    assert area["suggested_ranges"] == [20, 30, 40]
+
+    heating = items["filter_enum_heating"]
+    assert heating["kind"] == "select"
+    # `label` — як прийшло від OLX, `label_uk` — наш переклад. Форма показує
+    # `label_uk ?? label`; сире значення лишається, щоб було з чим звірятися.
+    assert heating["label"] == "Отопление"
+    assert heating["label_uk"] == "Опалення"
+    assert heating["values"] == [
+        {"value": "centralized", "label": "Централизованное", "label_uk": "Централізоване"}
+    ]
+
+
+async def test_labels_degrade_to_the_olx_original_when_untranslated(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """`label_uk ?? label`: є переклад — українською, немає — оригінал, і ніщо не падає.
+
+    Українських лейблів від OLX не існує — 13 способів перевірено, сторінки
+    `/uk/` і `/ru/` віддають байт у байт однакове (§4.3.5). Словник наш і
+    свідомо неповний, тож «перекладу немає» — штатний стан, а не збій: фільтр
+    російською кращий за відсутній.
+    """
+    use_olx(working_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{HOUSES}/filters", headers=auth_headers(token)
+    )
+    items = {item["name"]: item for item in response.json()["items"]}
+
+    assert response.status_code == 200
+
+    # Є в словнику — приходить українською, і `label` при цьому не підмінений.
+    area = items["filter_float_total_area"]
+    assert (area["label"], area["label_uk"]) == ("Общая площадь", "Загальна площа")
+
+    # Лейбл, який OLX уже віддав українською, теж має свій рядок у словнику:
+    # мова змішана й непередбачувана, тож покладатися на неї не можна.
+    assert items["filter_float_price"]["label_uk"] == "Ціна"
+
+
+async def test_untranslated_label_is_null_not_missing(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """Фільтр, якого в словнику немає взагалі, приходить із `label_uk: null`.
+
+    Саме `null`, а не відсутнє поле: згенерований TypeScript-клієнт очікує
+    ключ, і `label_uk ?? label` на його боці має спрацювати без перевірок.
+    """
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [],
+                "metadata": {
+                    "filters": [
+                        {
+                            "name": "filter_enum_totally_new_thing",
+                            "type": "select",
+                            "label": "Совершенно новый фильтр",
+                            "values": [{"value": "whatever", "label": "Что-то"}],
+                        }
+                    ]
+                },
+                "links": {},
+            },
+        )
+
+    use_olx(httpx.MockTransport(handle))
+
+    response = await client.get(
+        f"/dictionaries/categories/{HOUSES}/filters", headers=auth_headers(token)
+    )
+    (item,) = response.json()["items"]
+
+    assert response.status_code == 200
+    assert item["label"] == "Совершенно новый фильтр"
+    assert item["label_uk"] is None
+    assert item["values"] == [{"value": "whatever", "label": "Что-то", "label_uk": None}]
+
+
+async def test_sibling_categories_are_cached_separately(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """Кешується **вузол**, а не піддерево — інакше Ford показував би моделі BMW.
+
+    Найдорожча помилка цієї задачі, і вона мовчазна: імена фільтрів у сестер
+    однакові, тож підміна помітна лише за значеннями (§4.3.6).
+    """
+    olx = use_olx(working_olx())
+
+    bmw = await client.get(f"/dictionaries/categories/{BMW}/filters", headers=auth_headers(token))
+    ford = await client.get(f"/dictionaries/categories/{FORD}/filters", headers=auth_headers(token))
+    bmw_again = await client.get(
+        f"/dictionaries/categories/{BMW}/filters", headers=auth_headers(token)
+    )
+
+    def models(response: httpx.Response) -> list[str]:
+        (model,) = response.json()["items"]
+        return [value["value"] for value in model["values"]]
+
+    assert models(bmw) == ["x5"]
+    assert models(ford) == ["focus"]
+    assert olx.calls == 2, "кожна категорія має питатися окремо"
+
+    assert bmw_again.json()["source"] == "cache"
+    assert models(bmw_again) == ["x5"]
+    assert olx.calls == 2, "третій запит мав узяти дані з кешу"
+
+
+async def test_category_without_filters_is_an_empty_list_not_404(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """У «Оренди та прокату» ключа `filters` немає — і це нормальний стан.
+
+    404 тут був би брехнею: категорія існує, просто додаткових полів у неї
+    немає, і форма має показати звичайні поля, а не помилку.
+    """
+    use_olx(working_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{WITHOUT_FILTERS}/filters", headers=auth_headers(token)
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert response.json()["source"] == "olx"
+
+
+async def test_nonexistent_category_is_404_not_503(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """OLX сам валідує `category_id` строго — 400 від нього стає нашим 404.
+
+    Віддати тут 503 означало б сказати «сервіс недоступний» тоді, коли він
+    якраз відповів, і відповів осмислено.
+    """
+    use_olx(working_olx())
+
+    response = await client.get(
+        "/dictionaries/categories/999999/filters", headers=auth_headers(token)
+    )
+
+    assert response.status_code == 404
+    assert error_code(response) == "not_found"
+
+
+async def test_category_filters_id_must_be_positive(client: AsyncClient, token: str) -> None:
+    response = await client.get("/dictionaries/categories/0/filters", headers=auth_headers(token))
+
+    assert response.status_code == 422
+    assert error_code(response) == "validation_error"
+
+
 # ───────────────────────────── деградація ─────────────────────────────
 
 
@@ -276,6 +531,88 @@ async def test_cities_return_503_when_there_is_nothing_to_show(
     use_olx(broken_olx())
 
     response = await client.get("/dictionaries/regions/25/cities", headers=auth_headers(token))
+
+    assert response.status_code == 503
+    assert error_code(response) == "service_unavailable"
+
+
+async def test_category_filters_serve_stale_cache_when_olx_is_down(
+    client: AsyncClient,
+    token: str,
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> None:
+    """Протухлий опис фільтрів кращий за форму без половини полів.
+
+    Записи тут параметризовані категорією, тож і протухає кожен окремо —
+    рівно те, чого не дає снімок на 15 категорій.
+    """
+    long_ago = (datetime.now(UTC) - timedelta(days=365)).isoformat()
+    await redis.set(
+        cache_key(f"category-filters:{BMW}"),
+        json.dumps(
+            {
+                "fetched_at": long_ago,
+                "items": [
+                    {
+                        "name": "filter_enum_model",
+                        "label": "Модель",
+                        "kind": "select",
+                        "value_type": "string",
+                        "values": [{"value": "x5", "label": "X5"}],
+                    }
+                ],
+            }
+        ),
+    )
+    use_olx(broken_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{BMW}/filters", headers=auth_headers(token)
+    )
+
+    assert response.status_code == 200
+    assert response.json()["source"] == "stale_cache"
+    # `label_uk: null` — штатний стан: моделі авто в словнику немає й не буде,
+    # перекладати «X5» нема чого. Форма покаже `label`.
+    assert response.json()["items"][0]["values"] == [
+        {"value": "x5", "label": "X5", "label_uk": None}
+    ]
+
+
+async def test_category_filters_fall_back_to_the_committed_snapshot(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """Для популярних категорій резерв є — і це справжній зріз OLX із репозиторію."""
+    use_olx(broken_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{HOUSES}/filters", headers=auth_headers(token)
+    )
+    body = response.json()
+
+    assert response.status_code == 200
+    assert body["source"] == "snapshot"
+    area = next(item for item in body["items"] if item["name"] == "filter_float_total_area")
+    assert area["kind"] == "range"
+    assert area["unit"] == "м²"
+
+
+async def test_category_filters_outside_the_snapshot_return_503(
+    client: AsyncClient, token: str, use_olx: Callable[[httpx.MockTransport], Olx]
+) -> None:
+    """Снімок навмисно неповний — і для решти категорій це чесний 503, а не 500.
+
+    Повний довідник коштував би 2202 запити й ~12 МБ у git (§4.3.7), тому для
+    рідкісної категорії при мертвому OLX показати нічого. Головне, щоб це була
+    передбачувана відмова з машиночитним кодом, як у міст.
+    """
+    assert BMW not in snapshot_files.SNAPSHOT_CATEGORY_IDS
+    use_olx(broken_olx())
+
+    response = await client.get(
+        f"/dictionaries/categories/{BMW}/filters", headers=auth_headers(token)
+    )
 
     assert response.status_code == 503
     assert error_code(response) == "service_unavailable"

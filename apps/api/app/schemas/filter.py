@@ -21,15 +21,28 @@
 Перекладає їх fetcher — саме він знає поточний діалект OLX.
 
 ⚠️ Головний ризик, задокументований у §3.2 розвідки: **OLX мовчки ігнорує
-невідомі параметри**. Помилка в назві не дасть ні 400, ні попередження — фільтр
-просто працюватиме ширше, ніж очікує користувач. Тому `extra="allow"` тут не
-означає «клади що хочеш»: додаткові ключі мусять виглядати як справжні
-категорійні фільтри OLX (`filter_enum_*`, `filter_float_*`), інакше друкарська
-помилка тихо осіла б у БД.
+невідомі top-level параметри** (типу `sort_by` чи `owner_type`) — саме тому
+вони тут повноцінні поля з `Literal`/`StrEnum`, а не довільні рядки.
+
+Але **категорійні фільтри — виняток із цього правила** (§4.3.1 розвідки,
+задача #462): разом із `category_id` OLX валідує їхні **імена** сам і строго —
+одруківка в `filter_enum_*` / `filter_float_*` / `filter_bool_*` дає 400
+`Dynamic filters not applicable for category N`, а не тиху деградацію. Тому
+`_EXTRA_KEY_RE` тут перевіряє лише **форму** ключа (три префікси, суфікси
+`:from`/`:to`, індекс `[N]`), а не звіряє його зі списком фільтрів категорії —
+цю роботу вже робить сам OLX, і краще за нас: він знає, які фільтри належать
+саме цій категорії, ми — ні. Дублювати цю перевірку означає підтримувати
+другий, завжди відстаючий довідник (докладніше — `docs/olx-api/category-filters-design.md`, §3).
+
+Тиха пастка §3.2 нікуди не зникла — вона переїхала на рівень **значень**:
+невідоме значення enum дає 200 і порожню видачу. Валідація значень — за межами
+цієї схеми: її робить `app/services/filter_values.py` при збереженні, звіряючи
+`filter_enum_*` з довідником категорії.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime
 from enum import StrEnum
@@ -38,6 +51,8 @@ from typing import Annotated, Any, Final
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class OwnerType(StrEnum):
@@ -88,8 +103,26 @@ Price = Annotated[float, Field(ge=0, le=1e12)]
 
 #: Дозволена форма додаткових ключів: категорійні фільтри OLX
 #: (`return_filters=true` віддає їх перелік для конкретної категорії, §4.2).
-_EXTRA_KEY_RE: Final = re.compile(r"^filter_(enum|float)_[a-z0-9_]+(:(from|to))?$")
+#: Три префікси (`enum`/`float`/`bool` — усі три реально зустрічаються, §4.3.2),
+#: суфікси діапазону `:from`/`:to` і індексована форма `[N]` (те, що генерує
+#: наш власний `app/olx/params.py::_indexed`, §4.3.3 розвідки).
+#:
+#: Регулярка перевіряє лише **форму** ключа, не його існування для конкретної
+#: категорії: `filter_float_total_are:from` (одруківка в самій назві OLX-фільтра)
+#: вона пропустить — і це навмисно. «Чи належить цей фільтр категорії N» знає
+#: тільки сам OLX, і саме він відповідає на це 400 (докладніше — нижче,
+#: `_check_extra_keys`).
+_EXTRA_KEY_RE: Final = re.compile(r"^filter_(enum|float|bool)_[a-z0-9_]+(:(from|to)|\[\d+\])?$")
 _SCALAR_TYPES: Final = (str, int, float, bool)
+
+#: OLX оголошує `filter_enum_price` поруч із `filter_float_price` під тим
+#: самим лейблом «Цена», але фільтрує лише другий: `filter_float_price` дає
+#: ~62 000 результатів на перевіреній категорії, `filter_enum_price` — 0
+#: (§4.3.2 розвідки). Прокинутий наївно, він дає користувачу фільтр ціни, який
+#: назавжди повертає порожню видачу — тому відхиляємо на нашому боці. Ловимо
+#: всю родину ключів (`filter_enum_price`, `:from`, `:to`, `[N]`) — пустишка
+#: лишається пустишкою в будь-якій формі.
+_DEAD_ENUM_PRICE_RE: Final = re.compile(r"^filter_enum_price(:(from|to)|\[\d+\])?$")
 
 
 class FilterParams(BaseModel):
@@ -173,12 +206,28 @@ class FilterParams(BaseModel):
 
     @model_validator(mode="after")
     def _check_extra_keys(self) -> FilterParams:
-        """Не дати друкарській помилці тихо осісти в JSONB (див. §3.2 розвідки)."""
+        """Форма додаткових ключів — не друкарська помилка і не пустишка.
+
+        Ім'я категорійного фільтра (чи належить воно саме цій категорії) тут
+        **не** перевіряється — це робить сам OLX, і строго (§4.3.1 розвідки).
+        Тут відсіюється лише те, що OLX перевірити не може: структурно неверна
+        форма ключа і завідомо мертвий `filter_enum_price` (нижче).
+        """
         for key, value in (self.model_extra or {}).items():
+            if _DEAD_ENUM_PRICE_RE.match(key):
+                logger.warning(
+                    "Відхилено %s: цей фільтр OLX оголошує, але не фільтрує ним "
+                    "(завжди 0 результатів, §4.3.2 розвідки)",
+                    key,
+                )
+                raise ValueError(
+                    f"{key!r}: OLX оголошує цей фільтр, але не фільтрує ним "
+                    "(завжди 0 результатів) — використовуйте filter_float_price:from/:to"
+                )
             if not _EXTRA_KEY_RE.match(key):
                 raise ValueError(
                     f"невідомий параметр {key!r}: додаткові ключі мають бути "
-                    "категорійними фільтрами OLX (filter_enum_* / filter_float_*)"
+                    "категорійними фільтрами OLX (filter_enum_* / filter_float_* / filter_bool_*)"
                 )
             items = value if isinstance(value, list) else [value]
             if not all(isinstance(item, _SCALAR_TYPES) for item in items):
@@ -320,6 +369,59 @@ class FilterActiveUpdate(BaseModel):
     )
 
 
+class FilterWarningReason(StrEnum):
+    """Чому фільтр «застарів» — машиночитно, щоб UI не парсив текст.
+
+    Той самий підхід, що й у `DeliveryFailure`: це **не помилка сервісу**, а
+    стан, який треба пояснити людині. Червоним його показувати не можна —
+    фільтр робочий, просто OLX під ним змінився.
+    """
+
+    #: Значення `filter_enum_*` зникло з довідника категорії. Фільтр
+    #: працюватиме, але, найімовірніше, нічого не знайде: OLX на невідоме
+    #: значення відповідає 200 і порожньою видачею (§4.3.1).
+    VALUE_GONE = "value_gone"
+
+
+class FilterWarning(BaseModel):
+    """Попередження про конкретний параметр — **обчислюване, не збережене**.
+
+    У БД його немає навмисно: це не властивість фільтра, а результат звірки з
+    поточним станом OLX, і завтра він може зникнути сам собою — рівно тоді,
+    коли OLX поверне значення назад.
+    """
+
+    param: str = Field(
+        description="Ключ у `params`, як його задав користувач",
+        examples=["filter_enum_heating[0]"],
+    )
+    value: str = Field(description="Значення, яке більше не існує", examples=["solid_fuel"])
+    value_label: str | None = Field(
+        default=None,
+        description=(
+            "Українська назва зниклого значення — те, що людина колись обрала у формі. "
+            "Береться зі словника перекладу (`app/olx/labels.py`), а **не** з довідника "
+            "категорії: у довіднику цього значення вже немає, тому фронтенд знайти його "
+            "там не може. `null` — перекладу немає, і тоді лишається сире `value`: гірше "
+            "за назву, але краще за порожнечу."
+        ),
+        examples=["Твердопаливне"],
+    )
+    param_label: str | None = Field(
+        default=None,
+        description="Українська назва самого фільтра — та сама, що в довіднику.",
+        examples=["Опалення"],
+    )
+    reason: FilterWarningReason = Field(
+        description="Машиночитна причина — на неї можна робити switch",
+        examples=[FilterWarningReason.VALUE_GONE],
+    )
+    message: str = Field(
+        description="Пояснення для людини (українською)",
+        examples=["Значення «solid_fuel» більше немає в довіднику OLX для фільтра «Опалення»."],
+    )
+
+
 class FilterRead(BaseModel):
     """Фільтр так, як його бачить власник."""
 
@@ -344,6 +446,19 @@ class FilterRead(BaseModel):
     )
     created_at: datetime = Field(description="Створено (UTC)")
     updated_at: datetime = Field(description="Востаннє змінено (UTC)")
+    warnings: list[FilterWarning] = Field(
+        default_factory=list,
+        description=(
+            "Що в цьому фільтрі розійшлося з поточним станом OLX. **Обчислюється при "
+            "читанні, у БД не зберігається.** Порожній список — і «все гаразд», і "
+            "«довідник був недоступний, звірити не було з чим»: показувати «ми не "
+            "перевірили» — це тривога без дії.\n\n"
+            "Непорожній список **не означає зламаний фільтр**: воркер продовжує його "
+            "перевіряти, а `params` лишаються недоторканими. Автоматично «полагодити» "
+            "чужий фільтр, викинувши значення, означало б тихо його розширити — людина "
+            "підписалася на дизельні BMW, а отримала б усі."
+        ),
+    )
 
 
 def dump_params(params: FilterParams) -> dict[str, Any]:

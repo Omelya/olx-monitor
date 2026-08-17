@@ -1,6 +1,6 @@
 "use client";
 
-import { ClockIcon, HistoryIcon, PencilIcon } from "lucide-react";
+import { ClockIcon, HistoryIcon, PencilIcon, TriangleAlertIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useOptimistic, useTransition } from "react";
@@ -12,8 +12,9 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import type { FilterRead } from "@/lib/api/types";
 import { setFilterActiveAction } from "@/lib/filters/actions";
+import type { CategoryFilterLabels } from "@/lib/filters/category-params";
 import { summarizeParams } from "@/lib/filters/params";
-import { formatCheckInterval } from "@/lib/format";
+import { formatCheckInterval, plural } from "@/lib/format";
 import { LOGIN_ROUTE, filterRoute } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
@@ -25,11 +26,21 @@ import { cn } from "@/lib/utils";
  * вигляд усієї картки: вимкнений фільтр приглушений. Якби стан сидів усередині
  * тумблера, картка «наздоганяла» б його лише після відповіді сервера.
  */
-export function FilterCard({ filter }: { filter: FilterRead }) {
+export function FilterCard({
+  filter,
+  categoryFilterLabels,
+}: {
+  filter: FilterRead;
+  /** Назви категорійних фільтрів; без них ярлики підписуються сирими іменами OLX. */
+  categoryFilterLabels?: CategoryFilterLabels;
+}) {
   const router = useRouter();
   const [isActive, setOptimisticActive] = useOptimistic(filter.is_active);
   const [pending, startTransition] = useTransition();
-  const summary = summarizeParams(filter.params);
+  const summary = summarizeParams(filter.params, categoryFilterLabels);
+  // `warnings` у схемі необов'язкові (у моделі є default), тож розгортаємо їх
+  // один раз тут, а не перевіряємо на кожному вживанні.
+  const warningCount = filter.warnings?.length ?? 0;
 
   const toggle = (next: boolean) => {
     startTransition(async () => {
@@ -103,6 +114,31 @@ export function FilterCard({ filter }: { filter: FilterRead }) {
             "ще не перевірявся"
           )}
         </span>
+
+        {/*
+          Позначка, а не текст: у списку немає ні місця на пояснення, ні поля,
+          яким скористатися. Її робота — привести людину в форму, де попередження
+          розписане повністю (`filter-warnings.tsx`). Не червона й тут: фільтр
+          робочий, змінився OLX.
+        */}
+        {warningCount > 0 ? (
+          <Link
+            href={filterRoute(filter.id)}
+            className="text-foreground inline-flex items-center gap-1 underline decoration-dotted underline-offset-2"
+          >
+            <TriangleAlertIcon aria-hidden className="size-3.5" />
+            {/* «1 умова застаріла», «2 умови застаріли», «5 умов застаріло» —
+                разом із дієсловом, бо воно узгоджується з числом так само. */}
+            {warningCount === 1
+              ? "умова застаріла"
+              : `${warningCount} ${plural(
+                  warningCount,
+                  "умова застаріла",
+                  "умови застаріли",
+                  "умов застаріло",
+                )}`}
+          </Link>
+        ) : null}
 
         <span className="ml-auto flex items-center gap-1">
           <Link

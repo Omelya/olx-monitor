@@ -2,12 +2,14 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { Controller, FormProvider, useForm } from "react-hook-form";
+import { useMemo, useState } from "react";
+import { Controller, FormProvider, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 
 import { ButtonLink } from "@/components/button-link";
 import { CategoryField } from "@/components/filters/category-field";
+import { CategoryFilterFields } from "@/components/filters/category-filter-fields";
+import { FilterWarnings } from "@/components/filters/filter-warnings";
 import { LocationFields } from "@/components/filters/location-fields";
 import { FormAlert } from "@/components/form-alert";
 import { SelectField } from "@/components/form/select-field";
@@ -25,7 +27,15 @@ import {
 } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import type { FilterRead } from "@/lib/api/types";
+import type { FilterRead, FilterWarning } from "@/lib/api/types";
+import { useCategoryFilters } from "@/lib/dictionaries/client";
+import {
+  baseFilterName,
+  clearedExtras,
+  isCategoryParamKey,
+  paramKeysOfAll,
+  visibleCategoryFilters,
+} from "@/lib/filters/category-params";
 import { createFilterAction, updateFilterAction } from "@/lib/filters/actions";
 import { paramsToFormFields, readOnlyParamLabels } from "@/lib/filters/params";
 import { FILTERS_ROUTE, LOGIN_ROUTE } from "@/lib/routes";
@@ -70,6 +80,42 @@ function isFormField(value: string): value is FormField {
 }
 
 /**
+ * Поле форми, до якого належить помилка бекенду.
+ *
+ * Категорійні фільтри бекенд адресує сирим ім'ям OLX
+ * (`params.filter_enum_heating` → після `mapFieldErrors` просто
+ * `filter_enum_heating`), а у формі вони живуть у `extras`. Без цього перекладу
+ * помилка «невідоме значення» осідала б угорі форми, а не під самим полем.
+ *
+ * ⚠️ Перекладаємо лише ті ключі, які секція **справді показує** (`shown`).
+ * Ключ, якого серед її полів немає, буває двох видів, і обидва реальні:
+ * індексована форма від іншого клієнта (`filter_enum_heating[0]` —
+ * `app/olx/params.py::_indexed` генерує саме її, і бекенд віддає помилку рівно
+ * з таким ключем) та фільтр, поля для якого немає, бо довідник категорії не
+ * приїхав. Для них `extras.<ключ>` — шлях у нікуди: `setError` розбирає його
+ * так само, як імена своїх полів, і `[0]` для нього — індекс масиву, тож
+ * повідомлення лягло б у `errors.extras.filter_enum_heating[0]`, якого не читає
+ * жодне поле. Помилка зникла б з екрана взагалі — тиха відмова замість
+ * підказки. Тому такі ключі повертають `null` і їдуть у банер угорі: банер
+ * гірший за підпис під полем, але незрівнянно кращий за тишу.
+ */
+function toFormPath(
+  field: string,
+  shown: ReadonlySet<string>,
+): `extras.${string}` | FormField | null {
+  if (isFormField(field)) {
+    return field;
+  }
+  return shown.has(field) ? `extras.${field}` : null;
+}
+
+/** `"1602"` → `1602`; порожнє поле чи сміття → `null` («категорію ще не обрано»). */
+function toCategoryId(value: string): number | null {
+  const parsed = Number(value);
+  return value !== "" && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
  * Форма створення й редагування фільтра.
  *
  * Один компонент на обидва режими: поля однакові, різниця лише в тому, яка
@@ -83,6 +129,12 @@ function isFormField(value: string): value is FormField {
  * Самі поля живуть у `category-field.tsx` і `location-fields.tsx`: у них є
  * власний стан (завантаження довідників, залежність міста від області), і в
  * формі йому робити нічого.
+ *
+ * **Додаткові фільтри категорії** (`category-filter-fields.tsx`) — єдина
+ * частина форми зі змінним набором полів: житлова площа в будинках, рік і
+ * пробіг в авто. Довідник для них береться тут, а не всередині секції, бо від
+ * нього залежить не лише рендер: ключі, які секція редагує, більше не
+ * потрапляють у примітку «параметри, яких немає у формі».
  */
 export function FilterForm({ filter }: { filter?: FilterRead }) {
   const router = useRouter();
@@ -96,10 +148,45 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
       ...paramsToFormFields(filter?.params),
       check_interval_seconds: String(filter?.check_interval_seconds ?? DEFAULT_CHECK_INTERVAL),
       is_active: filter?.is_active ?? true,
+      // Заповнює секція додаткових фільтрів, коли приїде довідник категорії.
+      extras: {},
     },
   });
 
-  const preservedParams = readOnlyParamLabels(filter?.params);
+  // Довідник фільтрів категорії живе тут, а не всередині секції: від нього
+  // залежить і те, які ключі форма редагує, а отже — і примітка про решту.
+  const categoryValue = useWatch({ control: form.control, name: "category_id" }) ?? "";
+  const categoryFilters = useCategoryFilters(toCategoryId(categoryValue));
+  const shownFilters = useMemo(
+    () => visibleCategoryFilters(categoryFilters.items),
+    [categoryFilters.items],
+  );
+  const managedKeys = useMemo(() => new Set(paramKeysOfAll(shownFilters)), [shownFilters]);
+
+  // Зміна категорії прибирає категорійні ключі старої (див. `lib/filters/params.ts`),
+  // тому обіцяти, що вони «збережуться без змін», більше не можна.
+  const categoryKept = categoryValue === String(filter?.params?.category_id ?? "");
+  const preservedParams = readOnlyParamLabels(
+    filter?.params,
+    (key) => managedKeys.has(key) || (!categoryKept && isCategoryParamKey(key)),
+  );
+
+  // Попередження показуємо лише поки категорія та сама: у чужій категорії поля
+  // для цього фільтра немає, а `params` старої категорії форма й так прибирає
+  // (див. `preservedParams` вище) — врізка про значення, якого вже не буде,
+  // говорила б про неіснуючу проблему.
+  const warnings = categoryKept ? (filter?.warnings ?? []) : [];
+
+  /** «Прибрати умову» — чистить поле форми, а не `params` на бекенді. */
+  const clearWarned = (warning: FilterWarning) => {
+    const known = shownFilters.find((item) => item.name === baseFilterName(warning.param));
+    if (known === undefined) {
+      return;
+    }
+    for (const [key, value] of Object.entries(clearedExtras(known))) {
+      form.setValue(`extras.${key}`, value, { shouldDirty: true });
+    }
+  };
 
   const submit = async () => {
     setFormError(null);
@@ -122,10 +209,14 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
       return;
     }
 
+    // Ключі, які секція додаткових фільтрів зараз показує власними полями —
+    // тільки під ними помилку видно.
+    const shownExtras = new Set(Object.keys(form.getValues("extras") ?? {}));
     let anchored = false;
     for (const [field, message] of Object.entries(result.fieldErrors)) {
-      if (isFormField(field)) {
-        form.setError(field, { message });
+      const path = toFormPath(field, shownExtras);
+      if (path !== null) {
+        form.setError(path, { message });
         anchored = true;
       }
     }
@@ -179,6 +270,17 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
             />
           </FieldGroup>
         </FieldSet>
+
+        <FilterWarnings warnings={warnings} filters={shownFilters} onClear={clearWarned} />
+
+        <CategoryFilterFields
+          categoryId={categoryValue}
+          filters={shownFilters}
+          isLoading={categoryFilters.isLoading}
+          error={categoryFilters.error}
+          initialParams={filter?.params}
+          warnings={warnings}
+        />
 
         <FieldSet>
           <FieldLegend>Перевірка</FieldLegend>

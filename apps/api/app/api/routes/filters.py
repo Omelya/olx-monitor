@@ -3,16 +3,35 @@
 Кожен маршрут отримує власника з токена (`CurrentUser`) і передає його id у
 сервіс. Ідентифікатор із URL сам по собі нічого не відкриває: якщо фільтр
 належить іншому користувачу, відповідь — 404, така сама, як для неіснуючого.
+
+**Звірка значень із довідником OLX** живе тут, а не в `FilterService`, і це
+навмисно: сервіс працює з БД і нічого не знає ні про Redis, ні про OLX, а
+воркер, який теж ним користується, у чужий довідник ходити не повинен. Правила
+звірки — в `app/services/filter_values.py`; коротко:
+
+* при **збереженні** невідоме значення enum → 422 з переліком допустимих;
+* при **читанні** воно ж → `warnings`, а не помилка: фільтр уже чийсь, і
+  користувач його не міняв — змінився OLX;
+* довідник **недоступний** → перевірка мовчки пропускається, бо падіння чужого
+  API не має ламати наш CRUD.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Path, Response, status
 
-from app.api.deps import CurrentUser, FilterServiceDep
+from app.api.deps import CurrentUser, FilterServiceDep, FilterValueValidatorDep
 from app.core.config import settings
 from app.core.errors import error_responses
-from app.schemas.filter import FilterActiveUpdate, FilterCreate, FilterRead, FilterUpdate
+from app.models import Filter
+from app.schemas.filter import (
+    FilterActiveUpdate,
+    FilterCreate,
+    FilterParams,
+    FilterRead,
+    FilterUpdate,
+)
+from app.services.filter_values import FilterValueValidator
 
 router = APIRouter(prefix="/filters", tags=["filters"])
 
@@ -24,6 +43,21 @@ _OWNERSHIP_NOTE = (
     "перебором id дізнатися, що такий об'єкт існує."
 )
 
+#: Теж повторюється — у всіх маршрутів, що віддають `FilterRead`.
+_WARNINGS_NOTE = (
+    "\n\nПоле `warnings` обчислюється при читанні й у БД не зберігається: воно каже, що "
+    "в цьому фільтрі розійшлося з поточним станом OLX (наприклад, значення enum, яке OLX "
+    "прибрав). Це **не помилка** — фільтр працює, `params` недоторкані, а воркер продовжує "
+    "його перевіряти. Порожній список означає і «все гаразд», і «довідник був недоступний»."
+)
+
+
+async def _with_warnings(instance: Filter, validator: FilterValueValidator) -> FilterRead:
+    """`Filter` → `FilterRead` зі звіркою значень проти довідника категорії."""
+    read = FilterRead.model_validate(instance)
+    read.warnings = await validator.warnings_for(read.params)
+    return read
+
 
 @router.get(
     "",
@@ -33,12 +67,18 @@ _OWNERSHIP_NOTE = (
         "Тільки фільтри власника токена, найновіші згори. "
         "Пагінації немає навмисно: кількість активних обмежена "
         f"({settings.max_active_filters_per_user}), і повний список — це один невеликий запит."
+        + _WARNINGS_NOTE
     ),
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
 )
-async def list_filters(user: CurrentUser, filters: FilterServiceDep) -> list[FilterRead]:
+async def list_filters(
+    user: CurrentUser, filters: FilterServiceDep, validator: FilterValueValidatorDep
+) -> list[FilterRead]:
     items = await filters.list_for_user(user.id)
-    return [FilterRead.model_validate(item) for item in items]
+    # Послідовно, а не `gather`: довідники різних категорій усе одно різні
+    # ключі Redis, а майже всі фільтри користувача дивляться в ту саму
+    # категорію — тобто після першого разу це влучання в кеш процесу Redis.
+    return [await _with_warnings(item, validator) for item in items]
 
 
 @router.post(
@@ -51,7 +91,13 @@ async def list_filters(user: CurrentUser, filters: FilterServiceDep) -> list[Fil
         f"Обмеження: не більше **{settings.max_active_filters_per_user}** одночасно "
         f"активних фільтрів і не частіше ніж раз на **{settings.min_check_interval_seconds}** "
         "секунд — і щоб не зловживати, і щоб не навантажувати OLX.\n\n"
-        "Створення вимкненого фільтра (`is_active: false`) у ліміт не впирається."
+        "Створення вимкненого фільтра (`is_active: false`) у ліміт не впирається.\n\n"
+        "⚠️ Значення категорійних фільтрів (`filter_enum_*`) звіряються з довідником "
+        "категорії: невідоме значення дає **422** з переліком допустимих. Причина — OLX "
+        "на невідоме значення відповідає `200` і **порожньою видачею**, тобто без цієї "
+        "перевірки фільтр виглядав би робочим і мовчки не знаходив би нічого. Якщо "
+        "довідник саме зараз недоступний, перевірка пропускається — падіння OLX не має "
+        "блокувати створення фільтра." + _WARNINGS_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
@@ -60,17 +106,23 @@ async def list_filters(user: CurrentUser, filters: FilterServiceDep) -> list[Fil
     ),
 )
 async def create_filter(
-    payload: FilterCreate, user: CurrentUser, filters: FilterServiceDep
+    payload: FilterCreate,
+    user: CurrentUser,
+    filters: FilterServiceDep,
+    validator: FilterValueValidatorDep,
 ) -> FilterRead:
+    # Перед записом, а не після: фільтр із завідомо порожньою видачею не має
+    # потрапити в БД навіть на мить.
+    await validator.check_on_save(payload.params)
     instance = await filters.create(user.id, payload)
-    return FilterRead.model_validate(instance)
+    return await _with_warnings(instance, validator)
 
 
 @router.get(
     "/{filter_id}",
     response_model=FilterRead,
     summary="Один фільтр",
-    description="Повертає фільтр за id." + _OWNERSHIP_NOTE,
+    description="Повертає фільтр за id." + _OWNERSHIP_NOTE + _WARNINGS_NOTE,
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
         status.HTTP_404_NOT_FOUND,
@@ -80,10 +132,11 @@ async def create_filter(
 async def read_filter(
     user: CurrentUser,
     filters: FilterServiceDep,
+    validator: FilterValueValidatorDep,
     filter_id: int = FilterId,
 ) -> FilterRead:
     instance = await filters.get_owned(user.id, filter_id)
-    return FilterRead.model_validate(instance)
+    return await _with_warnings(instance, validator)
 
 
 @router.put(
@@ -95,7 +148,15 @@ async def read_filter(
         "`check_interval_seconds` та `is_active` **повертаються до значень за "
         "замовчуванням** (300 с і `true`).\n\n"
         "Щоб просто увімкнути або вимкнути фільтр, є `PATCH /filters/{filter_id}/active` — "
-        "він не потребує знання решти полів." + _OWNERSHIP_NOTE
+        "він не потребує знання решти полів.\n\n"
+        "⚠️ Значення `filter_enum_*` звіряються з довідником категорії так само, як при "
+        "створенні: невідоме → **422**. Але звіряється лише те, що людина справді "
+        "**обрала**: значення, яке вже лежить у збереженому фільтрі й у цьому запиті не "
+        "змінилося, перевірку проходить. Інакше перейменування фільтра розбивалося б об "
+        "значення, яке прибрав OLX, — про поле, якого користувач не чіпав, і без жодного "
+        "шляху вперед. Прибрати таку умову можна лише свідомо: надіслати `params` без неї."
+        + _OWNERSHIP_NOTE
+        + _WARNINGS_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
@@ -108,10 +169,16 @@ async def update_filter(
     payload: FilterUpdate,
     user: CurrentUser,
     filters: FilterServiceDep,
+    validator: FilterValueValidatorDep,
     filter_id: int = FilterId,
 ) -> FilterRead:
+    # Збережені параметри потрібні ДО звірки: значення, яких людина не міняла,
+    # у неї не перепитують. `get_owned` тут не зайвий похід у БД — `update`
+    # однаково почне з нього, а сесія в межах запиту одна.
+    stored = await filters.get_owned(user.id, filter_id)
+    await validator.check_on_save(payload.params, FilterParams.model_validate(stored.params))
     instance = await filters.update(user.id, filter_id, payload)
-    return FilterRead.model_validate(instance)
+    return await _with_warnings(instance, validator)
 
 
 @router.patch(
@@ -123,7 +190,12 @@ async def update_filter(
         "це найчастіша дія: інакше клієнту довелося б надсилати повний `PUT` з усіма "
         "параметрами пошуку заради одного булевого прапорця.\n\n"
         "Повторне вмикання вже увімкненого фільтра нічого не змінює й у ліміт не "
-        "впирається." + _OWNERSHIP_NOTE
+        "впирається.\n\n"
+        "Значення тут **не звіряються**: користувач не міняв `params`, і забороняти "
+        "вмикати фільтр через те, що OLX прибрав значення, означало б відбирати "
+        "працездатну підписку за чужу зміну. Розходження видно в `warnings`."
+        + _OWNERSHIP_NOTE
+        + _WARNINGS_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
@@ -136,10 +208,11 @@ async def set_filter_active(
     payload: FilterActiveUpdate,
     user: CurrentUser,
     filters: FilterServiceDep,
+    validator: FilterValueValidatorDep,
     filter_id: int = FilterId,
 ) -> FilterRead:
     instance = await filters.set_active(user.id, filter_id, payload.is_active)
-    return FilterRead.model_validate(instance)
+    return await _with_warnings(instance, validator)
 
 
 @router.delete(

@@ -11,6 +11,7 @@
 from app.services.auth import AuthService
 from app.services.channels import ChannelService
 from app.services.dictionaries import DictionaryService
+from app.services.filter_values import FilterValueValidator
 from app.services.filters import FilterService
 from app.services.notifications import NotificationService
 
@@ -19,5 +20,6 @@ __all__ = [
     "ChannelService",
     "DictionaryService",
     "FilterService",
+    "FilterValueValidator",
     "NotificationService",
 ]

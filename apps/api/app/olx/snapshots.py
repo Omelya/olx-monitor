@@ -14,12 +14,26 @@
 | Області (25) | ✅ | Кістяк каскаду; 2 КБ |
 | Райони (94 у 13 містах) | ✅ | Мізерний обсяг |
 | Категорії (2202) | ✅ | Основна причина існування снімка: окремого API немає |
+| Фільтри категорій | ⚠️ частково | 15 категорій із 2202 — див. `SNAPSHOT_CATEGORY_IDS` |
 | Міста (29 798) | ❌ | ~2.8 МБ JSON — це не файл для git |
 
 Міст у снімку немає свідомо: жоден корисний fallback не вартий мегабайтів,
 які змінюються цілком при кожному оновленні. Якщо кеш порожній і OLX мовчить,
 `/dictionaries/regions/{id}/cities` відповідає 503, а форма пропонує ввести id
 міста вручну (див. `apps/web/src/components/filters/`).
+
+**Фільтри категорій — свідомо неповні, і це не тимчасово.** Повний довідник
+коштує 2202 запити (~73 хвилини стуку в чужий продакшн) і 7.9–12.3 МБ
+(`docs/olx-api/README.md`, §4.3.7) — тобто вчетверо більше за довідник міст,
+який уже одного разу вирішили не класти. Тому тут лежать лише категорії, за
+якими справді роблять підписки; решта йде в OLX і кешується в Redis на льоту,
+а це природний LRU за попитом — рівно те, чого снімок дати не може.
+
+⚠️ **Цей снімок протухає швидше за інші.** Дерево категорій змінюється раз на
+місяці, а значення фільтрів (моделі авто, типи опалення) — помітно частіше.
+Він тут як останній рубіж «щоб форма не була порожня», а не як джерело
+правди: `source: "snapshot"` у відповіді видно фронтенду, і сходити в OLX
+однаково треба.
 
 Оновлює обидва файли `scripts/refresh_olx_dictionaries.py` — вручну, а не за
 розкладом: якщо OLX змінить розмітку, це має побачити людина.
@@ -35,6 +49,7 @@ from typing import Any, Final
 
 from pydantic import ValidationError
 
+from app.olx.category_filters import OlxCategoryFilter
 from app.olx.dictionaries import OlxCategory, OlxDistrict, OlxRegion
 
 logger = logging.getLogger(__name__)
@@ -44,6 +59,43 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_DIR: Final = Path(__file__).resolve().parent / "data"
 GEO_SNAPSHOT_PATH: Final = SNAPSHOT_DIR / "geo.json"
 CATEGORIES_SNAPSHOT_PATH: Final = SNAPSHOT_DIR / "categories.json"
+CATEGORY_FILTERS_SNAPSHOT_PATH: Final = SNAPSHOT_DIR / "category-filters.json"
+
+#: **15 категорій із 2202** — рівно ті, за якими цей продукт існує, плюс ті,
+#: що вже є в решті коду. Кожен рядок коштує один запит в OLX при оновленні
+#: снімка й кілька кілобайт у git, тому список короткий і обґрунтований:
+#:
+#: | Гілка | Категорії | Навіщо |
+#: |---|---|---|
+#: | Нерухомість | 1, 206, 1602, 330, 1757, 1758, 1760, 1754, 1610 | головний сценарій продукту |
+#: | Авто | 1532, 108 | другий сценарій місії; 108 — найбагатший опис |
+#: | Електроніка | 37, 44, 85 | найжвавіша категорія (§6.4); 85 уже всюди в тестах |
+#: | Робота | 6 | єдиний зустрінутий `type: "salary"` |
+#:
+#: Гілки взяті **цілком, з 1-го рівня**: фільтри є вже в кореня (у
+#: «Нерухомості» — 2, в «Авто» — 13), і людина, яка обрала категорію верхнього
+#: рівня, має бачити форму, а не порожнечу.
+#:
+#: ⚠️ **Бренди авто сюди не йдуть.** Їх ~95 (973 BMW, 1009 Ford, …), вони
+#: відрізняються лише значеннями `filter_enum_model` — і саме вони роздули б
+#: файл у рази, нічого не додавши: марку користувач обирає рідше, ніж площу.
+SNAPSHOT_CATEGORY_IDS: Final = (
+    1,
+    6,
+    37,
+    44,
+    85,
+    108,
+    206,
+    330,
+    1532,
+    1602,
+    1610,
+    1754,
+    1757,
+    1758,
+    1760,
+)
 
 
 class Snapshot[T]:
@@ -91,6 +143,33 @@ def load_categories() -> Snapshot[OlxCategory] | None:
     )
 
 
+def load_category_filters(category_id: int) -> Snapshot[OlxCategoryFilter] | None:
+    """Опис фільтрів однієї категорії зі снімка.
+
+    ⚠️ Категорії, якої в снімку немає, відповідає `None`, а **не** порожній
+    снімок — і цим фільтри відрізняються від районів. У районів відсутність
+    міста означає «районів немає» (їх немає у 99.9% міст), тут же вона означає
+    «ми не знаємо»: снімок навмисно обмежений 15 категоріями
+    (`SNAPSHOT_CATEGORY_IDS`). Порожній список тут збрехав би формі, що в
+    категорії немає жодного фільтра, — і користувач не побачив би полів, які
+    насправді є.
+    """
+    document = _read(CATEGORY_FILTERS_SNAPSHOT_PATH)
+    if document is None:
+        return None
+    categories = document.get("categories")
+    if not isinstance(categories, dict):
+        logger.warning(
+            "У снімку %s немає об'єкта `categories`", CATEGORY_FILTERS_SNAPSHOT_PATH.name
+        )
+        return None
+    raw = categories.get(str(category_id))
+    if raw is None:
+        logger.debug("Категорії %s немає в снімку фільтрів — резерву для неї нема", category_id)
+        return None
+    return _build(document, raw, OlxCategoryFilter, source=CATEGORY_FILTERS_SNAPSHOT_PATH)
+
+
 def write_snapshot(path: Path, document: dict[str, Any]) -> None:
     """Записати снімок у стабільному вигляді (для `scripts/refresh_olx_dictionaries.py`).
 
@@ -128,7 +207,7 @@ def _read(path: Path) -> dict[str, Any] | None:
     return document
 
 
-def _build[T: (OlxRegion, OlxDistrict, OlxCategory)](
+def _build[T: (OlxRegion, OlxDistrict, OlxCategory, OlxCategoryFilter)](
     document: dict[str, Any], raw: Any, model: type[T], *, source: Path
 ) -> Snapshot[T] | None:
     if not isinstance(raw, list):

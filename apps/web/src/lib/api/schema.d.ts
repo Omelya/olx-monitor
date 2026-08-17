@@ -146,6 +146,8 @@ export interface paths {
     /**
      * Список своїх фільтрів
      * @description Тільки фільтри власника токена, найновіші згори. Пагінації немає навмисно: кількість активних обмежена (20), і повний список — це один невеликий запит.
+     *
+     *     Поле `warnings` обчислюється при читанні й у БД не зберігається: воно каже, що в цьому фільтрі розійшлося з поточним станом OLX (наприклад, значення enum, яке OLX прибрав). Це **не помилка** — фільтр працює, `params` недоторкані, а воркер продовжує його перевіряти. Порожній список означає і «все гаразд», і «довідник був недоступний».
      */
     get: operations["list_filters"];
     put?: never;
@@ -156,6 +158,10 @@ export interface paths {
      *     Обмеження: не більше **20** одночасно активних фільтрів і не частіше ніж раз на **180** секунд — і щоб не зловживати, і щоб не навантажувати OLX.
      *
      *     Створення вимкненого фільтра (`is_active: false`) у ліміт не впирається.
+     *
+     *     ⚠️ Значення категорійних фільтрів (`filter_enum_*`) звіряються з довідником категорії: невідоме значення дає **422** з переліком допустимих. Причина — OLX на невідоме значення відповідає `200` і **порожньою видачею**, тобто без цієї перевірки фільтр виглядав би робочим і мовчки не знаходив би нічого. Якщо довідник саме зараз недоступний, перевірка пропускається — падіння OLX не має блокувати створення фільтра.
+     *
+     *     Поле `warnings` обчислюється при читанні й у БД не зберігається: воно каже, що в цьому фільтрі розійшлося з поточним станом OLX (наприклад, значення enum, яке OLX прибрав). Це **не помилка** — фільтр працює, `params` недоторкані, а воркер продовжує його перевіряти. Порожній список означає і «все гаразд», і «довідник був недоступний».
      */
     post: operations["create_filter"];
     delete?: never;
@@ -176,6 +182,8 @@ export interface paths {
      * @description Повертає фільтр за id.
      *
      *     Фільтр іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     *
+     *     Поле `warnings` обчислюється при читанні й у БД не зберігається: воно каже, що в цьому фільтрі розійшлося з поточним станом OLX (наприклад, значення enum, яке OLX прибрав). Це **не помилка** — фільтр працює, `params` недоторкані, а воркер продовжує його перевіряти. Порожній список означає і «все гаразд», і «довідник був недоступний».
      */
     get: operations["read_filter"];
     /**
@@ -184,7 +192,11 @@ export interface paths {
      *
      *     Щоб просто увімкнути або вимкнути фільтр, є `PATCH /filters/{filter_id}/active` — він не потребує знання решти полів.
      *
+     *     ⚠️ Значення `filter_enum_*` звіряються з довідником категорії так само, як при створенні: невідоме → **422**. Але звіряється лише те, що людина справді **обрала**: значення, яке вже лежить у збереженому фільтрі й у цьому запиті не змінилося, перевірку проходить. Інакше перейменування фільтра розбивалося б об значення, яке прибрав OLX, — про поле, якого користувач не чіпав, і без жодного шляху вперед. Прибрати таку умову можна лише свідомо: надіслати `params` без неї.
+     *
      *     Фільтр іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     *
+     *     Поле `warnings` обчислюється при читанні й у БД не зберігається: воно каже, що в цьому фільтрі розійшлося з поточним станом OLX (наприклад, значення enum, яке OLX прибрав). Це **не помилка** — фільтр працює, `params` недоторкані, а воркер продовжує його перевіряти. Порожній список означає і «все гаразд», і «довідник був недоступний».
      */
     put: operations["update_filter"];
     post?: never;
@@ -219,7 +231,11 @@ export interface paths {
      *
      *     Повторне вмикання вже увімкненого фільтра нічого не змінює й у ліміт не впирається.
      *
+     *     Значення тут **не звіряються**: користувач не міняв `params`, і забороняти вмикати фільтр через те, що OLX прибрав значення, означало б відбирати працездатну підписку за чужу зміну. Розходження видно в `warnings`.
+     *
      *     Фільтр іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     *
+     *     Поле `warnings` обчислюється при читанні й у БД не зберігається: воно каже, що в цьому фільтрі розійшлося з поточним станом OLX (наприклад, значення enum, яке OLX прибрав). Це **не помилка** — фільтр працює, `params` недоторкані, а воркер продовжує його перевіряти. Порожній список означає і «все гаразд», і «довідник був недоступний».
      */
     patch: operations["set_filter_active"];
     trace?: never;
@@ -580,6 +596,36 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/dictionaries/categories/{category_id}/filters": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Фільтри категорії
+     * @description Додаткові поля, які має саме ця категорія: загальна площа й опалення в нерухомості, рік випуску, пробіг і об'єм двигуна в авто.
+     *
+     *     `kind` каже, який контрол малювати й **як передавати значення**: `range` — `name:from=`/`name:to=`, `select`/`multiselect` — `name[0]=`, `bool` — `name=1` (⚠️ знятий чекбокс має прибирати ключ, бо `=0` — це явне «ні»), `text` — пошук за підрядком. Це **наш** тип, а не сирий `type` від OLX: сирий не описує спосіб передачі однозначно.
+     *
+     *     **Порожній список — нормальна відповідь, а не 404**: у частини категорій («Оренда та прокат», «Обмін») фільтрів немає взагалі. 404 приходить лише на категорію, якої в OLX не існує.
+     *
+     *     ⚠️ Питати треба **кожну категорію окремо**. Набір фільтрів накопичується вниз по дереву, але значення в сестринських категоріях різні (у BMW 32 моделі, у Ford — 68), тож опис батька для дитини не годиться.
+     *
+     *     ⚠️ Снімок-резерв тут є лише для 15 популярних категорій — повний коштував би 2202 запити в OLX і ~12 МБ у репозиторії. Для решти при недоступному OLX і порожньому кеші відповідь буде 503.
+     *
+     *     Поле `source` каже, звідки саме приїхала ця відповідь: `olx` (щойно з OLX), `cache` (свіжий кеш), `stale_cache` (кеш протух, але OLX не відповідає) або `snapshot` (закомічений у репозиторії файл). Три останні — це навмисна деградація: довідники змінюються раз на місяці, і зупиняти через них форму немає сенсу.
+     */
+    get: operations["list_category_filters"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -604,6 +650,135 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /**
+     * CategoryFilterKind
+     * @description Спосіб, у який фільтр категорії передається в запиті — і, отже, контрол у формі.
+     *
+     *     Це **наш** тип, а не сирий `type` від OLX: сирий не описує спосіб передачі
+     *     однозначно (`filter_enum_vin_number` має `type: "input"` і є текстовим
+     *     полем, попри префікс `enum`). Таблиця зіставлення — у докстрінгу
+     *     `app/olx/category_filters.py`.
+     * @enum {string}
+     */
+    CategoryFilterKind: "range" | "select" | "multiselect" | "bool" | "text";
+    /**
+     * CategoryFilterList
+     * @description Відповідь `GET /dictionaries/categories/{category_id}/filters`.
+     */
+    CategoryFilterList: {
+      /**
+       * @description Джерело саме цієї відповіді
+       * @example cache
+       */
+      source: components["schemas"]["DictionarySource"];
+      /**
+       * Fetched At
+       * @description Коли дані востаннє приїхали з OLX. `null` — походження невідоме.
+       * @example 2026-08-13T18:30:00Z
+       */
+      fetched_at?: string | null;
+      /**
+       * Category Id
+       * @description Категорія, про фільтри якої йдеться
+       * @example 1602
+       */
+      category_id: number;
+      /**
+       * Items
+       * @description Фільтри категорії в порядку OLX. **Порожній список — нормальна відповідь**, а не 404: у частини категорій фільтрів немає взагалі.
+       */
+      items: components["schemas"]["CategoryFilterRead"][];
+    };
+    /**
+     * CategoryFilterRead
+     * @description Один фільтр категорії — усе, що потрібно формі, щоб намалювати поле.
+     */
+    CategoryFilterRead: {
+      /**
+       * Name
+       * @description Сире ім'я фільтра в OLX. Воно ж — ключ у `params` фільтра.
+       * @example filter_float_total_area
+       */
+      name: string;
+      /**
+       * Label
+       * @description Назва від OLX
+       * @example Общая площадь
+       */
+      label: string;
+      /**
+       * Label Uk
+       * @description Наш переклад назви; `null` — показувати `label`.
+       * @example Загальна площа
+       */
+      label_uk?: string | null;
+      /**
+       * @description Який контрол малювати й як передавати значення
+       * @example range
+       */
+      kind: components["schemas"]["CategoryFilterKind"];
+      /**
+       * @description Тип значення за `constraints` OLX
+       * @example float
+       */
+      value_type: components["schemas"]["CategoryFilterValueType"];
+      /**
+       * Unit
+       * @description Одиниця виміру, якщо OLX її вказав
+       * @example м²
+       */
+      unit?: string | null;
+      /**
+       * Values
+       * @description Допустимі значення — лише для `select` і `multiselect`. У `bool` і `range` OLX теж віддає `values`, але там це лейбл і період, а не значення параметра, тому список порожній.
+       */
+      values?: components["schemas"]["CategoryFilterValueRead"][];
+      /**
+       * Suggested Ranges
+       * @description Підказки для числових полів (`option.ranges` від OLX) — саме підказки, а не межі: значення поза переліком OLX приймає.
+       * @example [
+       *       10,
+       *       50,
+       *       100,
+       *       200,
+       *       500
+       *     ]
+       */
+      suggested_ranges?: number[];
+    };
+    /**
+     * CategoryFilterValueRead
+     * @description Одне допустиме значення `select`/`multiselect`.
+     */
+    CategoryFilterValueRead: {
+      /**
+       * Value
+       * @description Що піде в query-параметр OLX
+       * @example 543
+       */
+      value: string;
+      /**
+       * Label
+       * @description Як його називає OLX. Мова змішана й керуванню не піддається.
+       * @example Дизель
+       */
+      label: string;
+      /**
+       * Label Uk
+       * @description Наш переклад. `null` — у словнику такого значення немає; показувати тоді `label`. Словник наповнює окрема задача, тож поки що тут завжди `null`.
+       * @example Дизель
+       */
+      label_uk?: string | null;
+    };
+    /**
+     * CategoryFilterValueType
+     * @description `constraints.type` від OLX — чим перевіряти введене число чи рядок.
+     *
+     *     ⚠️ Тип OLX перевіряє (`...:from=abc` → 400), а от **значення** — ні:
+     *     невідоме значення enum дає 200 і порожню видачу (§4.3.1).
+     * @enum {string}
+     */
+    CategoryFilterValueType: "float" | "integer" | "string";
     /**
      * CategoryList
      * @description Відповідь `GET /dictionaries/categories`.
@@ -1186,6 +1361,13 @@ export interface components {
        * @description Востаннє змінено (UTC)
        */
       updated_at: string;
+      /**
+       * Warnings
+       * @description Що в цьому фільтрі розійшлося з поточним станом OLX. **Обчислюється при читанні, у БД не зберігається.** Порожній список — і «все гаразд», і «довідник був недоступний, звірити не було з чим»: показувати «ми не перевірили» — це тривога без дії.
+       *
+       *     Непорожній список **не означає зламаний фільтр**: воркер продовжує його перевіряти, а `params` лишаються недоторканими. Автоматично «полагодити» чужий фільтр, викинувши значення, означало б тихо його розширити — людина підписалася на дизельні BMW, а отримала б усі.
+       */
+      warnings?: components["schemas"]["FilterWarning"][];
     };
     /**
      * FilterUpdate
@@ -1229,6 +1411,61 @@ export interface components {
        */
       is_active: boolean;
     };
+    /**
+     * FilterWarning
+     * @description Попередження про конкретний параметр — **обчислюване, не збережене**.
+     *
+     *     У БД його немає навмисно: це не властивість фільтра, а результат звірки з
+     *     поточним станом OLX, і завтра він може зникнути сам собою — рівно тоді,
+     *     коли OLX поверне значення назад.
+     */
+    FilterWarning: {
+      /**
+       * Param
+       * @description Ключ у `params`, як його задав користувач
+       * @example filter_enum_heating[0]
+       */
+      param: string;
+      /**
+       * Value
+       * @description Значення, яке більше не існує
+       * @example solid_fuel
+       */
+      value: string;
+      /**
+       * Value Label
+       * @description Українська назва зниклого значення — те, що людина колись обрала у формі. Береться зі словника перекладу (`app/olx/labels.py`), а **не** з довідника категорії: у довіднику цього значення вже немає, тому фронтенд знайти його там не може. `null` — перекладу немає, і тоді лишається сире `value`: гірше за назву, але краще за порожнечу.
+       * @example Твердопаливне
+       */
+      value_label?: string | null;
+      /**
+       * Param Label
+       * @description Українська назва самого фільтра — та сама, що в довіднику.
+       * @example Опалення
+       */
+      param_label?: string | null;
+      /**
+       * @description Машиночитна причина — на неї можна робити switch
+       * @example value_gone
+       */
+      reason: components["schemas"]["FilterWarningReason"];
+      /**
+       * Message
+       * @description Пояснення для людини (українською)
+       * @example Значення «solid_fuel» більше немає в довіднику OLX для фільтра «Опалення».
+       */
+      message: string;
+    };
+    /**
+     * FilterWarningReason
+     * @description Чому фільтр «застарів» — машиночитно, щоб UI не парсив текст.
+     *
+     *     Той самий підхід, що й у `DeliveryFailure`: це **не помилка сервісу**, а
+     *     стан, який треба пояснити людині. Червоним його показувати не можна —
+     *     фільтр робочий, просто OLX під ним змінився.
+     * @enum {string}
+     */
+    FilterWarningReason: "value_gone";
     /**
      * HealthResponse
      * @description Відповідь `GET /health`.
@@ -3956,6 +4193,103 @@ export interface operations {
            *       "error": {
            *         "code": "unauthorized",
            *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_category_filters: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор категорії в OLX */
+        category_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CategoryFilterList"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
            *       }
            *     }
            */

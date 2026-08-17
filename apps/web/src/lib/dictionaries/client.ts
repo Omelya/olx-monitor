@@ -2,7 +2,13 @@
 
 import { useEffect, useState } from "react";
 
-import type { CategoryRead, CityRead, DistrictRead, RegionRead } from "@/lib/api/types";
+import type {
+  CategoryFilterRead,
+  CategoryRead,
+  CityRead,
+  DistrictRead,
+  RegionRead,
+} from "@/lib/api/types";
 
 import type { DictionaryResult } from "./contract";
 
@@ -68,25 +74,36 @@ export interface DictionaryState<T> {
   error: string | null;
 }
 
+/** Одна й та сама порожнеча на всіх — щоб `useMemo` споживачів не перераховувався даремно. */
+const EMPTY: never[] = [];
+
 /**
  * Довідник за URL. `null` замість URL означає «ще нема чого питати» —
  * саме так каскад чекає на вибір області.
+ *
+ * Стан скидається **під час рендеру**, а не в ефекті: інакше після зміни url
+ * компонент один кадр показував би попередній довідник як уже завантажений.
+ * Для списку міст це лише мигання, а для полів, які будуються за довідником
+ * (додаткові фільтри категорії), — привід побудувати форму за чужим описом.
  */
 function useDictionary<T>(url: string | null): DictionaryState<T> {
-  const [state, setState] = useState<DictionaryState<T>>({
-    items: [],
+  const [state, setState] = useState<DictionaryState<T> & { url: string | null }>(() => ({
+    url,
+    items: EMPTY,
     isLoading: url !== null,
     error: null,
-  });
+  }));
+
+  if (state.url !== url) {
+    setState({ url, items: EMPTY, isLoading: url !== null, error: null });
+  }
 
   useEffect(() => {
     if (url === null) {
-      setState({ items: [], isLoading: false, error: null });
       return;
     }
 
     let active = true;
-    setState({ items: [], isLoading: true, error: null });
     void load<T>(url).then((result) => {
       // Область могли перемкнути, поки їхала відповідь: результат для
       // попередньої вже нікому не потрібен.
@@ -95,8 +112,8 @@ function useDictionary<T>(url: string | null): DictionaryState<T> {
       }
       setState(
         result.ok
-          ? { items: result.items, isLoading: false, error: null }
-          : { items: [], isLoading: false, error: result.message },
+          ? { url, items: result.items, isLoading: false, error: null }
+          : { url, items: EMPTY, isLoading: false, error: result.message },
       );
     });
 
@@ -126,4 +143,17 @@ export function useDistricts(cityId: number | null): DictionaryState<DistrictRea
 
 export function useCategories(): DictionaryState<CategoryRead> {
   return useDictionary<CategoryRead>("/api/dictionaries/categories");
+}
+
+/**
+ * Додаткові фільтри обраної категорії. `null` — категорія ще не обрана, і
+ * питати нема про що: набір полів визначає саме вона.
+ *
+ * Кеш тут особливо доречний: перемикаючи категорію туди-сюди, форма
+ * перебудовується миттєво, бо кожен вузол їде з мережі рівно один раз.
+ */
+export function useCategoryFilters(categoryId: number | null): DictionaryState<CategoryFilterRead> {
+  return useDictionary<CategoryFilterRead>(
+    categoryId === null ? null : `/api/dictionaries/categories/${categoryId}/filters`,
+  );
 }
