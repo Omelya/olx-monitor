@@ -257,6 +257,103 @@ async def test_broken_value_records_do_not_lose_the_whole_filter(
     assert fuel.values[1].label == "Дизель"
 
 
+# ──────────────────── смартфони: сира відповідь з `return_filters` ────────────────────
+# Тут джерело інше, ніж вище: не вирізані `metadata.filters` із `filters-*.json`,
+# а **ціла відповідь** `/offers/?return_filters=true` як її віддав OLX
+# (`offers-return-filters.json`, категорія 85). Саме на ній видно дублікат ціни:
+# у зрізаних зразках його легко не помітити, бо там дивишся на один фільтр.
+
+
+#: Смартфони / мобільні телефони — категорія зі зразка `offers-return-filters.json`.
+PHONES = 85
+
+
+def phones() -> dict[str, Any]:
+    """Фільтри категорії 85, розібрані з **цілої** відповіді OLX, за іменами."""
+    return by_name(parse_category_filters(load_sample("offers-return-filters"), category_id=PHONES))
+
+
+def test_price_is_declared_twice_and_survives_once() -> None:
+    """Дублікат ціни знімається: з двох записів лишається рівно один.
+
+    OLX оголошує `filter_enum_price` і `filter_float_price` з **однаковим**
+    лейблом («Цена за 1 шт.»). Непрацездатний enum-варіант відкидається
+    (§4.3.2), робочий float-варіант лишається — інакше форма намалювала б два
+    однакові поля «Ціна», з яких одне завжди давало б порожню видачу.
+    """
+    filters = phones()
+
+    price = [name for name in filters if name.endswith("price")]
+    assert price == ["filter_float_price"], "ціна має лишитися рівно одна"
+    assert filters["filter_float_price"].kind is CategoryFilterKind.RANGE
+
+
+def test_surviving_price_tells_the_form_it_already_has_this_field() -> None:
+    """Ціна позначена `form_provided` — форма показує її власними полями.
+
+    Відкинути її зовсім було б неправильно: фільтр робочий, а його опис
+    (лейбл, підказки) придатний. Але `price_from`/`price_to` у формі вже є, і
+    без цієї ознаки ціна з'явилася б у ній двічі.
+    """
+    filters = phones()
+
+    assert filters["filter_float_price"].form_provided is True
+    # Рівно одне поле на всю категорію — це ознака «намальовано окремо», а не
+    # загальний прапорець «сховати».
+    assert [name for name, item in filters.items() if item.form_provided] == ["filter_float_price"]
+
+
+def test_multiple_follows_the_enum_family_not_the_widget_type() -> None:
+    """`multiple` йде за префіксом імені, а не за `kind` (§3.5.3).
+
+    Головне тут — `filter_enum_state`: OLX типізує його як `select`, тобто за
+    виглядом контролу це «один варіант». Але живою пробою він приймає масив і
+    дає рівно суму доданків (`new`=7038 + `used`=66871 = 73909), тож форма має
+    право намалювати чекбокси. Вивести це з `kind` неможливо — саме тому
+    ознака існує окремо.
+    """
+    filters = phones()
+
+    state = filters["filter_enum_state"]
+    assert state.kind is CategoryFilterKind.SELECT
+    assert state.multiple is True, "«select» у OLX — про вигляд, а не про арність"
+
+    assert filters["filter_enum_mobile_phone_manufacturer"].multiple is True
+    # А ціна — `filter_float_*`: індексована форма на ній це 400 `array given`.
+    assert filters["filter_float_price"].multiple is False
+
+
+def test_only_enum_prefixed_filters_accept_arrays() -> None:
+    """Те саме правило, але на всіх трьох префіксах одразу.
+
+    Розвідка перевіряла не HTTP-код, а `visible_total_count`, і вердикт вийшов
+    рівно за родиною імені: масив приймає лише `filter_enum_*`. Для
+    `filter_float_*` і `filter_bool_*` індексована форма — 400 (§3.5.2, §3.5.5).
+    """
+    realty = parse_category_filters(olx_response(sample_filters("filters-realty", HOUSES)))
+    everything = {**phones(), **by_name(realty)}
+
+    for name, item in everything.items():
+        assert item.multiple is name.startswith("filter_enum_"), name
+
+
+def test_labels_arrive_in_russian_and_are_passed_through_untouched() -> None:
+    """Лейбли російські — і ми їх не чіпаємо (§2.3, §4.3.5).
+
+    Мовою відповіді OLX керувати неможливо, доведено 13 способами. Тому
+    свідоме рішення таке: віддати як є, а переклад **додати** окремим полем
+    (`label_uk` у схемі), а не підмінити. Тест фіксує саме «як є» — щоб ніхто
+    не «полагодив» це машинним перекладом і не зламав зіставлення значень.
+    """
+    state = phones()["filter_enum_state"]
+
+    assert state.label == "Состояние"
+    # Порядок — як віддав OLX, і він теж не «виправляється».
+    assert [value.label for value in state.values] == ["Б/у", "Новое"]
+    # `value` — те, що поїде в запит; воно не залежить від мови лейбла.
+    assert [value.value for value in state.values] == ["used", "new"]
+
+
 # ───────────────────────────── крайні випадки ─────────────────────────────
 
 
