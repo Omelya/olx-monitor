@@ -291,17 +291,6 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
           </FieldGroup>
         </FieldSet>
 
-        <FilterWarnings warnings={warnings} filters={shownFilters} onClear={clearWarned} />
-
-        <CategoryFilterFields
-          categoryId={categoryValue}
-          filters={shownFilters}
-          isLoading={categoryFilters.isLoading}
-          error={categoryFilters.error}
-          initialParams={filter?.params}
-          warnings={warnings}
-        />
-
         <FieldSet>
           <FieldLegend>Стан і продавець</FieldLegend>
           <FieldGroup>

@@ -131,10 +131,6 @@ export function formFieldsToParams(values: FilterFormValues, base?: FilterParams
     applyExtraParam(params, key, value);
   }
 
-  for (const [key, value] of Object.entries(values.extras ?? {})) {
-    applyExtraParam(params, key, value);
-  }
-
   // Бекенд відхиляє район без міста — прибираємо разом із містом,
   // інакше очищення поля «місто» давало б 422 на ровному місці.
   if (params.city_id === undefined) {
