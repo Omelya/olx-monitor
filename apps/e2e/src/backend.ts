@@ -49,12 +49,24 @@ export interface FilterParams {
   [key: string]: unknown;
 }
 
+/**
+ * Розходження збереженого фільтра з поточним станом OLX — обчислюється при
+ * читанні, у БД не зберігається (`app/schemas/filter.py::FilterWarning`).
+ */
+export interface FilterWarning {
+  param: string;
+  value: string;
+  reason: "value_gone";
+  message: string;
+}
+
 export interface FilterRecord {
   id: number;
   name: string;
   is_active: boolean;
   params: FilterParams;
   check_interval_seconds: number;
+  warnings: FilterWarning[];
 }
 
 /**

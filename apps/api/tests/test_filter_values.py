@@ -504,6 +504,35 @@ async def test_value_removed_by_olx_becomes_a_warning_not_an_error(
     assert body["is_active"] is True, "воркер продовжує працювати"
 
 
+async def test_warning_names_the_gone_value_in_ukrainian(
+    client: AsyncClient,
+    headers: dict[str, str],
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> None:
+    """Назву зниклого значення має віддати бекенд — більше нікому.
+
+    У довіднику категорії його вже немає (саме тому попередження й існує), тож
+    фронтенд знайти назву не може в принципі. Пам'ятає її словник перекладу
+    (`app/olx/labels.py`), який живе окремо від відповіді OLX.
+    """
+    use_olx(working_olx())
+    created = await client.post(
+        "/filters", json=payload(filter_enum_heating=["solid_fuel"]), headers=headers
+    )
+    filter_id = created.json()["id"]
+
+    await redis.delete(cache_key(f"category-filters:{HOUSES}"))
+    use_olx(working_olx(heating=[{"value": "centralized", "label": "Централизованное"}]))
+
+    (warning,) = (await client.get(f"/filters/{filter_id}", headers=headers)).json()["warnings"]
+
+    assert warning["value_label"] == "Твердопаливне", "людина обирала назву, а не `solid_fuel`"
+    assert warning["param_label"] == "Опалення"
+    assert "Твердопаливне" in warning["message"]
+    assert warning["value"] == "solid_fuel", "машиночитне значення лишається поруч із назвою"
+
+
 async def test_warning_survives_in_the_list_and_on_toggle(
     client: AsyncClient,
     headers: dict[str, str],
@@ -552,3 +581,149 @@ async def test_the_list_asks_the_dictionary_once_per_category(
 
     assert len(listed.json()) == 3
     assert olx.calls == calls_before, "довідник уже в кеші — в OLX ходити нема за чим"
+
+
+# ───────── редагування фільтра з `warnings`: звіряється лише зміна ──────────
+#
+# Пастка, заради якої існує ця секція: `PUT` звіряв усі значення, що приїхали в
+# запиті, тож фільтр із `value_gone` не можна було навіть перейменувати —
+# форма надсилає `params` цілком, і незмінене значення поверталося 422 про
+# поле, якого людина не чіпала. Гучна відмова без шляху вперед — та сама тиха
+# відмова навпаки.
+
+
+async def _filter_with_gone_value(
+    client: AsyncClient,
+    headers: dict[str, str],
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> int:
+    """Збережений фільтр, значення якого OLX прибрав уже після збереження."""
+    use_olx(working_olx())
+    created = await client.post(
+        "/filters", json=payload(filter_enum_heating=["solid_fuel"]), headers=headers
+    )
+    assert created.status_code == 201, created.text
+
+    await redis.delete(cache_key(f"category-filters:{HOUSES}"))
+    use_olx(working_olx(heating=[{"value": "centralized", "label": "Централизованное"}]))
+    return int(created.json()["id"])
+
+
+async def test_renaming_a_filter_with_a_gone_value_is_not_blocked(
+    client: AsyncClient,
+    headers: dict[str, str],
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> None:
+    """Перейменування не має розбиватися об значення, яке прибрав OLX.
+
+    Людина відкрила фільтр, змінила **лише назву** й натиснула «Зберегти».
+    Форма надсилає `params` цілком — разом зі значенням, яке вона не чіпала.
+    422 тут означав би помилку про поле, якого користувач не торкався, і без
+    жодного шляху вперед: обійти його можна було б лише випадково здогадавшись
+    прибрати умову.
+    """
+    filter_id = await _filter_with_gone_value(client, headers, redis, use_olx)
+
+    response = await client.put(
+        f"/filters/{filter_id}",
+        json={**payload(filter_enum_heating=["solid_fuel"]), "name": "Нова назва"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["name"] == "Нова назва"
+    # Друга половина умови, і не менш важлива за першу: пропустити звірку — не
+    # те саме, що тихо «полагодити». Значення лишається рівно там, де було.
+    assert body["params"]["filter_enum_heating"] == ["solid_fuel"]
+    assert [w["reason"] for w in body["warnings"]] == ["value_gone"], "попередження лишається"
+
+
+async def test_changing_the_interval_is_not_blocked_either(
+    client: AsyncClient,
+    headers: dict[str, str],
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> None:
+    """Те саме для періодичності: це теж не вибір значення enum."""
+    filter_id = await _filter_with_gone_value(client, headers, redis, use_olx)
+
+    response = await client.put(
+        f"/filters/{filter_id}",
+        json={**payload(filter_enum_heating=["solid_fuel"]), "check_interval_seconds": 900},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["check_interval_seconds"] == 900
+    assert response.json()["params"]["filter_enum_heating"] == ["solid_fuel"]
+
+
+async def test_choosing_another_missing_value_is_still_rejected(
+    client: AsyncClient,
+    headers: dict[str, str],
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> None:
+    """Пропуск стосується **незмінного** значення, а не редагування взагалі.
+
+    Варто людині торкнутися того самого поля й обрати неіснуюче значення — 422
+    повертається. Інакше «не блокувати перейменування» тихо перетворилося б на
+    «більше ніколи не перевіряти `PUT`».
+    """
+    filter_id = await _filter_with_gone_value(client, headers, redis, use_olx)
+
+    response = await client.put(
+        f"/filters/{filter_id}", json=payload(filter_enum_heating=["diezel"]), headers=headers
+    )
+
+    assert response.status_code == 422
+    assert error_code(response) == "validation_error"
+    assert _details(response)[0]["field"] == "params.filter_enum_heating"
+
+
+async def test_removing_the_gone_condition_clears_the_warning(
+    client: AsyncClient,
+    headers: dict[str, str],
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> None:
+    """Шлях уперед: прибрати умову. Це робить людина, а не бекенд.
+
+    Саме тому пропуск звірки безпечний — він нічого не вирішує за користувача.
+    Тихо викинути значення на бекенді не можна: це розширило б чужу підписку
+    (підписався на дизельні BMW — отримав усі).
+    """
+    filter_id = await _filter_with_gone_value(client, headers, redis, use_olx)
+
+    response = await client.put(f"/filters/{filter_id}", json=payload(), headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert "filter_enum_heating" not in response.json()["params"]
+    assert response.json()["warnings"] == []
+
+
+async def test_a_gone_value_moved_to_another_filter_is_still_checked(
+    client: AsyncClient,
+    headers: dict[str, str],
+    redis: FakeRedis,
+    use_olx: Callable[[httpx.MockTransport], Olx],
+) -> None:
+    """«Не змінилося» — це пара «фільтр + значення», а не саме значення.
+
+    Те саме `solid_fuel`, підставлене в **інший** фільтр, — новий вибір, і
+    звірка його ловить. Інакше одне застаріле значення відчиняло б двері всім
+    іншим полям того самого фільтра.
+    """
+    filter_id = await _filter_with_gone_value(client, headers, redis, use_olx)
+
+    response = await client.put(
+        f"/filters/{filter_id}",
+        json=payload(filter_enum_comfort=["solid_fuel"]),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+    assert _details(response)[0]["field"] == "params.filter_enum_comfort"

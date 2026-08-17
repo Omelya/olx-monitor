@@ -24,7 +24,13 @@ from app.api.deps import CurrentUser, FilterServiceDep, FilterValueValidatorDep
 from app.core.config import settings
 from app.core.errors import error_responses
 from app.models import Filter
-from app.schemas.filter import FilterActiveUpdate, FilterCreate, FilterRead, FilterUpdate
+from app.schemas.filter import (
+    FilterActiveUpdate,
+    FilterCreate,
+    FilterParams,
+    FilterRead,
+    FilterUpdate,
+)
 from app.services.filter_values import FilterValueValidator
 
 router = APIRouter(prefix="/filters", tags=["filters"])
@@ -144,8 +150,11 @@ async def read_filter(
         "Щоб просто увімкнути або вимкнути фільтр, є `PATCH /filters/{filter_id}/active` — "
         "він не потребує знання решти полів.\n\n"
         "⚠️ Значення `filter_enum_*` звіряються з довідником категорії так само, як при "
-        "створенні: невідоме → **422**. Саме тому «полагодити» фільтр із `warnings` можна "
-        "лише свідомо — обравши інше значення, а не зберігши старе."
+        "створенні: невідоме → **422**. Але звіряється лише те, що людина справді "
+        "**обрала**: значення, яке вже лежить у збереженому фільтрі й у цьому запиті не "
+        "змінилося, перевірку проходить. Інакше перейменування фільтра розбивалося б об "
+        "значення, яке прибрав OLX, — про поле, якого користувач не чіпав, і без жодного "
+        "шляху вперед. Прибрати таку умову можна лише свідомо: надіслати `params` без неї."
         + _OWNERSHIP_NOTE
         + _WARNINGS_NOTE
     ),
@@ -163,7 +172,11 @@ async def update_filter(
     validator: FilterValueValidatorDep,
     filter_id: int = FilterId,
 ) -> FilterRead:
-    await validator.check_on_save(payload.params)
+    # Збережені параметри потрібні ДО звірки: значення, яких людина не міняла,
+    # у неї не перепитують. `get_owned` тут не зайвий похід у БД — `update`
+    # однаково почне з нього, а сесія в межах запиту одна.
+    stored = await filters.get_owned(user.id, filter_id)
+    await validator.check_on_save(payload.params, FilterParams.model_validate(stored.params))
     instance = await filters.update(user.id, filter_id, payload)
     return await _with_warnings(instance, validator)
 

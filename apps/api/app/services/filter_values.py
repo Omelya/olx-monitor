@@ -24,6 +24,11 @@
 | Невідоме, довідника немає | **прийняти** | не блокувати наш запис через чужу аварію |
 | OLX **прибрав** значення | **прийняти й попередити** | фільтр чужий, і його не міняли |
 
+Ключове слово в другому рядку — **помилка користувача**. Звіряється те, що
+людина в цьому запиті справді **обрала**; значення, яке вже лежить у фільтрі й
+не змінилося, перевірку проходить (`check_on_save(params, previous)`). Інакше
+четвертий рядок сам собою перетворювався б на пастку — див. нижче.
+
 ### Про третій рядок: fail-open — це рішення, а не недогляд
 
 Щоб звірити значення, треба знати список — тобто **сходити в OLX усередині
@@ -61,6 +66,31 @@
 дизельні BMW, а отримає всі. Показати проблему й дати виправити самому —
 єдиний чесний варіант.
 
+### Пастка, яку четвертий рядок створював, і чому звіряється лише зміна
+
+Спершу `PUT` звіряв **усі** значення, що приїхали в запиті, — і фільтр із
+`warnings` через це не можна було навіть перейменувати: форма надсилає `params`
+цілком, тож незмінене `filter_enum_heating=solid_fuel` поверталося 422 про
+поле, якого людина не чіпала. Задум був «полагодити можна лише свідомо», але
+вийшла гучна відмова без шляху вперед — та сама тиха відмова навпаки.
+
+Тому звіряються лише **нові або змінені** значення. Це не послаблення правила,
+а його точне формулювання: 422 каже «ти обрав неіснуюче значення», і сказати це
+можна тільки про вибір. Значення, яке лежить у БД з тих часів, коли воно було
+дійсним, — не вибір, зроблений у цьому запиті, а стан, про який уже є
+`warnings`.
+
+Перевірка не зникає, а зсувається на реальну дію: варто людині торкнутися того
+самого поля й обрати неіснуюче значення — 422 повертається. Прибрати мертву
+умову теж можна лише свідомо, надіславши `params` без неї; сам бекенд її не
+викидає **ніколи** (див. абзац вище — тихе розширення чужої підписки).
+
+Альтернативу — лишити 422 і навчити форму підсвічувати поле з кнопкою «прибрати
+цю умову» — відкинуто: вона робить кожного клієнта API співучасником обходу
+помилки, яку бекенд не мав видавати. Форма однаково показує попередження й дає
+прибрати умову в один клац, але тепер це зручність, а не єдиний спосіб зберегти
+назву.
+
 ## Що НЕ валідується
 
 **Імена фільтрів.** Їх звіряє сам OLX, і робить це краще за нас: він знає, які
@@ -82,6 +112,7 @@ from typing import Any, Final
 
 from app.core.errors import APIError, ErrorDetail, ValidationError
 from app.olx import OlxError
+from app.olx.labels import load_labels
 from app.schemas.dictionary import CategoryFilterKind
 from app.schemas.filter import FilterParams, FilterWarning, FilterWarningReason
 from app.services.dictionaries import DictionaryService
@@ -128,14 +159,20 @@ class FilterValueValidator:
         #: і повторювати невдалу спробу теж не варто.
         self._cache: dict[int, dict[str, _Allowed] | None] = {}
 
-    async def check_on_save(self, params: FilterParams) -> None:
+    async def check_on_save(
+        self, params: FilterParams, previous: FilterParams | None = None
+    ) -> None:
         """Перед збереженням: невідоме значення → 422 з переліком допустимих.
 
         Довідник недоступний → **мовчки пропускаємо** (fail-open, див.
         докстрінг модуля). Без `category_id` перевіряти нема з чим: набір
         фільтрів і їхні значення визначає саме категорія.
+
+        `previous` — `params`, які вже збережені (тобто редагування, а не
+        створення). Значення, які людина **не чіпала**, у звірку не потрапляють:
+        див. `_unchanged` нижче.
         """
-        offenders = await self._offenders(params)
+        offenders = await self._offenders(params, unchanged=_unchanged(params, previous))
         if not offenders:
             return
         raise ValidationError(
@@ -151,24 +188,42 @@ class FilterValueValidator:
         тривога без дії.
         """
         offenders = await self._offenders(params)
-        return [
-            FilterWarning(
-                param=offender.param,
-                value=offender.value,
-                reason=FilterWarningReason.VALUE_GONE,
-                message=(
-                    f"Значення «{offender.value}» більше немає в довіднику OLX для фільтра "
-                    f"«{offender.allowed.label}». Фільтр працює, але, найімовірніше, "
-                    "нічого не знайде — оберіть значення заново."
-                ),
+        labels = load_labels()
+        warnings: list[FilterWarning] = []
+        for offender in offenders:
+            # Назву зниклого значення бере словник перекладу, а не довідник:
+            # у довіднику його вже немає — саме тому воно й потрапило сюди.
+            # Тому ж її не може знайти й фронтенд, і віддати її мусимо ми.
+            value_label = labels.value_label(offender.name, offender.value)
+            shown = value_label or offender.value
+            warnings.append(
+                FilterWarning(
+                    param=offender.param,
+                    value=offender.value,
+                    value_label=value_label,
+                    param_label=offender.allowed.label,
+                    reason=FilterWarningReason.VALUE_GONE,
+                    message=(
+                        f"Значення «{shown}» більше немає в довіднику OLX для фільтра "
+                        f"«{offender.allowed.label}». Фільтр працює, але, найімовірніше, "
+                        "нічого не знайде — оберіть значення заново."
+                    ),
+                )
             )
-            for offender in offenders
-        ]
+        return warnings
 
     # ────────────────────────────── механіка ──────────────────────────────
 
-    async def _offenders(self, params: FilterParams) -> list[_Offender]:
-        """Значення, яких немає в довіднику. Довідника немає — порожній список."""
+    async def _offenders(
+        self, params: FilterParams, unchanged: frozenset[tuple[str, str]] = frozenset()
+    ) -> list[_Offender]:
+        """Значення, яких немає в довіднику. Довідника немає — порожній список.
+
+        `unchanged` — пари `(ім'я фільтра, значення)`, які вже лежать у
+        збереженому фільтрі й до яких людина не торкалася. Вони пропускаються:
+        сенс звірки — не дати **обрати** неіснуюче значення, а не блокувати
+        редагування назви через те, що OLX змінився під чужим фільтром.
+        """
         used = _enum_values(params.model_extra or {})
         if params.category_id is None or not used:
             return []
@@ -190,7 +245,7 @@ class FilterValueValidator:
             offenders.extend(
                 _Offender(param=param, name=name, value=value, allowed=known)
                 for value in values
-                if value not in known.values
+                if value not in known.values and (name, value) not in unchanged
             )
         return offenders
 
@@ -254,6 +309,29 @@ def _detail(offender: _Offender) -> ErrorDetail:
             f"«{offender.value}» — невідоме значення фільтра «{offender.allowed.label}». "
             f"Допустимі: {', '.join(shown)}{suffix}"
         ),
+    )
+
+
+def _unchanged(params: FilterParams, previous: FilterParams | None) -> frozenset[tuple[str, str]]:
+    """Пари `(ім'я фільтра, значення)`, які людина в цьому запиті не міняла.
+
+    Порівнюємо **значення**, а не ключі: `filter_enum_heating` і
+    `filter_enum_heating[0]` — той самий фільтр (`_strip_index`), і людина, яка
+    зберігає форму, надішле ту форму ключа, яку згенерував її клієнт, а не ту,
+    що колись лягла в БД. Порівняння по ключу тут ламалося б рівно на тому
+    випадку, заради якого воно існує.
+
+    **Категорію теж звіряємо.** Ті самі `(ім'я, значення)` в іншій категорії —
+    це вже інший вибір: набір значень enum у сестринських категоріях різний
+    (у BMW 32 моделі, у Ford — 68), тож «не змінилося» при зміні `category_id`
+    означало б пропустити значення, якого в новій категорії ніколи не було.
+    """
+    if previous is None or previous.category_id != params.category_id:
+        return frozenset()
+    return frozenset(
+        (name, value)
+        for _, name, values in _enum_values(previous.model_extra or {})
+        for value in values
     )
 
 
