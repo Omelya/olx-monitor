@@ -99,6 +99,8 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Final
 
+from pydantic import model_validator
+
 from app.olx.dictionaries import OlxDictionaryModel
 from app.olx.errors import OlxParseError
 from app.schemas.dictionary import CategoryFilterKind, CategoryFilterValueType
@@ -205,8 +207,27 @@ class OlxCategoryFilter(OlxDictionaryModel):
     suggested_ranges: tuple[int | float, ...] = ()
     #: Чи приймає OLX кілька значень (§3.5) — див. `_MULTIPLE_PREFIXES`.
     multiple: bool = False
-    #: Ціна: форма показує її власними полями, тож удруге малювати не треба.
+    #: Ціна й стан: форма показує їх власними полями, тож удруге малювати не треба.
     form_provided: bool = False
+
+    @model_validator(mode="after")
+    def _derive_flags(self) -> OlxCategoryFilter:
+        """Вивести `multiple` і `form_provided` з імені фільтра.
+
+        Обидві ознаки — чиста функція від `name`, і рахувати їх треба **тут**, а
+        не лише в `_normalize`: цю ж модель наповнює снімок
+        (`app/olx/snapshots.py::load_category_filters`), а він знятий до появи
+        цих полів і в JSON їх не має. Без цього резерв віддавав би все з
+        `multiple=False`/`form_provided=False` — тобто рівно тоді, коли OLX
+        лежить, форма втратила б мультивибір і намалювала б ціну та стан удруге.
+
+        Перезаписуємо, а не доповнюємо відсутнє: джерелом істини лишається
+        таблиця в цьому модулі, і розбіжність у вхідних даних — привід їх
+        виправити, а не поважати.
+        """
+        object.__setattr__(self, "multiple", _prefix_of(self.name) in _MULTIPLE_PREFIXES)
+        object.__setattr__(self, "form_provided", self.name in _FORM_PROVIDED_FILTERS)
+        return self
 
 
 def parse_category_filters(
@@ -300,8 +321,8 @@ def _normalize(raw: Mapping[str, Any], *, where: str) -> OlxCategoryFilter | Non
         unit=_text(raw.get("unit")),
         values=values,
         suggested_ranges=_ranges(raw.get("option")),
-        multiple=prefix in _MULTIPLE_PREFIXES,
-        form_provided=name in _FORM_PROVIDED_FILTERS,
+        # `multiple` і `form_provided` тут не задаються: їх виводить із `name`
+        # валідатор моделі — щоб снімок отримував їх так само, як живий OLX.
     )
 
 

@@ -500,6 +500,30 @@ def test_committed_snapshot_has_the_fields_the_mission_needs() -> None:
     assert "filter_enum_price" not in houses and "filter_enum_price" not in cars
 
 
+def test_snapshot_derives_multiple_and_form_provided_from_the_name() -> None:
+    """Резерв віддає ті самі прапорці, що й живий OLX, — попри старий JSON.
+
+    Файл снімка знятий до появи `multiple`/`form_provided` і в JSON їх не має,
+    тож за замовчуванням обидва були б `False`. Саме тоді, коли OLX лежить,
+    форма втратила б мультивибір і намалювала б ціну та стан **удруге** —
+    поверх власних полів. Тому обидві ознаки виводяться з `name` у самій
+    моделі, а не лише при розборі живої відповіді.
+    """
+    phones_snapshot = snapshot_of(PHONES)
+
+    assert phones_snapshot["filter_enum_mobile_phone_manufacturer"].multiple is True
+    assert phones_snapshot["filter_enum_operating_system"].multiple is True
+    # `select` за виглядом, але масив приймає — арність не з `kind` (§3.5.3).
+    assert phones_snapshot["filter_enum_state"].multiple is True
+    assert phones_snapshot["filter_float_price"].multiple is False
+
+    # Ціна й стан у формі вже є власними полями, тож із динамічної секції їх
+    # прибирає саме цей прапорець.
+    assert phones_snapshot["filter_float_price"].form_provided is True
+    assert phones_snapshot["filter_enum_state"].form_provided is True
+    assert phones_snapshot["filter_enum_mobile_phone_manufacturer"].form_provided is False
+
+
 def test_category_outside_the_snapshot_has_no_fallback() -> None:
     """Категорії поза списком відповідає `None`, а не порожній список.
 
