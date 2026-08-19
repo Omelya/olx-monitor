@@ -26,16 +26,34 @@ import {
  * змінюється на «перевірте пошту», а не на «готово». Обіцяти підключення до
  * підтвердження було б брехнею: до переходу за посиланням на цю адресу не піде
  * жодного сповіщення.
+ *
+ * `accountEmail` — адреса, якою людина увійшла; сторінка передає її пропом, бо
+ * компонент клієнтський і сесії не бачить. Вона підставляється в поле, але
+ * **підтвердження не скасовує**: адреса реєстрації підтвердженою в нас не
+ * вважається (див. `app/services/email_link.py`), тож лист із посиланням іде
+ * так само, як для будь-якої іншої. Підставлену адресу видно й словами в описі
+ * поля — інакше вона виглядала б як щось, що ввели за людину без спитку.
  */
-export function ConnectEmail() {
+export function ConnectEmail({ accountEmail }: { accountEmail?: string }) {
   const router = useRouter();
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  // Чи стоїть у полі підставлена адреса акаунта. Керує лише текстом опису й
+  // кнопкою-перемикачем: саме значення поля живе в react-hook-form.
+  const [usingAccountEmail, setUsingAccountEmail] = useState(Boolean(accountEmail));
 
   const form = useForm<EmailChannelInput, unknown, EmailChannelValues>({
     resolver: zodResolver(emailChannelSchema),
-    defaultValues: { email: "" },
+    defaultValues: { email: accountEmail ?? "" },
   });
+
+  /** Перемкнути поле між поштою акаунта й довільною адресою. */
+  const switchAccountEmail = (enabled: boolean) => {
+    setUsingAccountEmail(enabled);
+    form.clearErrors("email");
+    form.setValue("email", enabled ? (accountEmail ?? "") : "", { shouldDirty: true });
+    form.setFocus("email");
+  };
 
   const onSubmit = async (values: EmailChannelValues) => {
     setFormError(null);
@@ -70,7 +88,10 @@ export function ConnectEmail() {
             type="button"
             onClick={() => {
               setSentTo(null);
-              form.reset();
+              // Одну адресу вже спробували — друга напевно інша, тож поле
+              // лишається порожнім, а не з поштою акаунта.
+              form.reset({ email: "" });
+              setUsingAccountEmail(false);
             }}
             className="text-foreground underline underline-offset-4"
           >
@@ -93,7 +114,37 @@ export function ConnectEmail() {
             inputMode="email"
             autoComplete="email"
             placeholder="you@example.com"
-            description="Ми надішлемо лист із посиланням — доки не підтвердите, нічого не надсилаємо."
+            description={
+              usingAccountEmail ? (
+                <>
+                  Підставили пошту вашого акаунта. Ми все одно надішлемо лист із посиланням — доки
+                  не підтвердите, нічого не надсилаємо.{" "}
+                  <button
+                    type="button"
+                    onClick={() => switchAccountEmail(false)}
+                    className="text-foreground underline underline-offset-4"
+                  >
+                    Ввести іншу адресу
+                  </button>
+                </>
+              ) : (
+                <>
+                  Ми надішлемо лист із посиланням — доки не підтвердите, нічого не надсилаємо.
+                  {accountEmail ? (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        onClick={() => switchAccountEmail(true)}
+                        className="text-foreground underline underline-offset-4"
+                      >
+                        Використати пошту акаунта
+                      </button>
+                    </>
+                  ) : null}
+                </>
+              )
+            }
           />
         </FieldGroup>
         <Button

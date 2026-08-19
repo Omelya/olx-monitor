@@ -8,6 +8,7 @@ import { ConnectEmail } from "@/components/channels/connect-email";
 import { ConnectTelegram } from "@/components/channels/connect-telegram";
 import { PushChannel } from "@/components/channels/push-channel";
 import { InfoNote } from "@/components/info-note";
+import { readAccountEmail } from "@/lib/auth/me";
 import { listChannels, readWebPushKey } from "@/lib/channels/data";
 
 export const metadata: Metadata = { title: "Сповіщення — OLX Monitor" };
@@ -17,9 +18,15 @@ export const metadata: Metadata = { title: "Сповіщення — OLX Monitor
 export const dynamic = "force-dynamic";
 
 export default async function ChannelsPage() {
-  // Ключ VAPID читається паралельно зі списком: він не залежить від каналів, а
-  // послідовні запити тут коштували б зайвого оберту до API на кожне відкриття.
-  const [result, publicKey] = await Promise.all([listChannels(), readWebPushKey()]);
+  // Ключ VAPID і пошта акаунта читаються паралельно зі списком: вони не
+  // залежать від каналів, а послідовні запити тут коштували б зайвих обертів до
+  // API на кожне відкриття. `/me` при цьому не додає запиту — його вже зробив
+  // layout, і `readAccountEmail` бере відповідь із кешу того самого рендеру.
+  const [result, publicKey, accountEmail] = await Promise.all([
+    listChannels(),
+    readWebPushKey(),
+    readAccountEmail(),
+  ]);
 
   if (!result.ok) {
     return <ApiErrorState failure={result.failure} title="Не вдалося завантажити канали" />;
@@ -32,6 +39,19 @@ export default async function ChannelsPage() {
   // `PushChannel`).
   const pushChannels = channels.filter((channel) => channel.type === "webpush");
   const linkedChannels = channels.filter((channel) => channel.type !== "webpush");
+
+  // Пошту акаунта підставляємо у форму тільки якщо вона ще нікуди не підключена:
+  // на вже підтверджену адресу бекенд відповість `email_already_confirmed`, і
+  // пропонувати натиснути кнопку, яка гарантовано впреться в помилку, — гірше,
+  // ніж не пропонувати нічого. Порівняння в нижньому регістрі: саме так адреса
+  // нормалізується при збереженні.
+  const connectedEmails = new Set(
+    channels.flatMap((channel) =>
+      channel.type === "email" && channel.email ? [channel.email.toLowerCase()] : [],
+    ),
+  );
+  const emailPrefill =
+    accountEmail && !connectedEmails.has(accountEmail.toLowerCase()) ? accountEmail : undefined;
 
   return (
     <div className="space-y-6">
@@ -76,7 +96,7 @@ export default async function ChannelsPage() {
             Лист із фото, ціною й посиланням. Адресу треба підтвердити — ми надішлемо посилання, і
             доти на неї нічого не піде.
           </p>
-          <ConnectEmail />
+          <ConnectEmail accountEmail={emailPrefill} />
         </div>
       ) : null}
 
