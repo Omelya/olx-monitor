@@ -579,13 +579,22 @@ class ChannelService:
             await self.deactivate(channel, reason=f"тестове повідомлення відхилено ({exc})")
             raise TelegramChannelBlockedError from exc
         except TelegramAuthError as exc:
-            raise TelegramUnavailableError(str(exc)) from exc
+            logger.warning("Telegram-бот не налаштований: %s", exc)
+            raise TelegramUnavailableError() from exc
         except TelegramError as exc:
-            raise TelegramSendFailedError(f"Telegram не прийняв повідомлення: {exc}") from exc
+            logger.warning("Telegram не прийняв тестове повідомлення: %s", exc)
+            raise TelegramSendFailedError() from exc
 
     async def _send_email_test(
         self, channel: NotificationChannel, transport: MailTransport | None
     ) -> None:
+        """Тестовий лист у свій канал.
+
+        `reason` деактивації навмисно тягне за собою текст винятку: він іде
+        рівно в `logger.warning` всередині `deactivate()` і нікуди більше —
+        ні у відповідь, ні в БД. А от в APIError текст SMTP не потрапляє
+        взагалі, і чому — у докстрінгу `_email_api_error`.
+        """
         if transport is None:
             raise EmailUnavailableError
         address = channel_email(channel)
@@ -617,9 +626,11 @@ class ChannelService:
             await self.deactivate(channel, reason=f"підписка більше не діє ({exc})")
             raise WebPushSubscriptionGoneError from exc
         except (WebPushAuthError, WebPushNotConfiguredError, WebPushConfigError) as exc:
-            raise WebPushUnavailableError(str(exc)) from exc
+            logger.warning("Web-push не налаштований: %s", exc)
+            raise WebPushUnavailableError() from exc
         except WebPushError as exc:
-            raise WebPushSendFailedError(f"Push-сервіс не прийняв повідомлення: {exc}") from exc
+            logger.warning("Push-сервіс не прийняв тестове повідомлення: %s", exc)
+            raise WebPushSendFailedError() from exc
 
     async def active_channels(
         self, user_id: int, *, types: Sequence[ChannelType]
@@ -749,7 +760,16 @@ def _email_api_error(exc: MailError) -> APIError:
 
     Недійсний SMTP-доступ — це 503 «функції немає в цій конфігурації», а не
     502: винен не поштовий сервер, а наше розгортання.
+
+    ⚠️ **Текст винятку в відповідь не потрапляє.** Це рядок від чужого сервісу
+    («535 5.7.8 Resend: invalid API key», «relay access denied»), і в ньому —
+    назва провайдера, коди релея й подробиці нашої конфігурації. Клієнту
+    вистачає стабільного `code` (`email_not_configured` / `email_send_failed`)
+    і дефолтного повідомлення класу; сирий текст іде в лог, де він і потрібен —
+    для розбору інцидентів.
     """
     if isinstance(exc, (MailConfigError, MailNotConfiguredError)):
-        return EmailUnavailableError(str(exc))
-    return EmailSendFailedError(f"Пошта не прийняла лист: {exc}")
+        logger.warning("Пошта не налаштована або відмовила через конфігурацію: %s", exc)
+        return EmailUnavailableError()
+    logger.warning("Пошта не прийняла лист: %s", exc)
+    return EmailSendFailedError()

@@ -17,6 +17,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.mail import MailConfigError, MailTemporaryError
 from app.models import ChannelType, EmailAddress, NotificationChannel
 from app.services.email_link import (
     ConfirmStatus,
@@ -172,6 +173,72 @@ async def test_request_without_smtp_is_503(client: AsyncClient) -> None:
 
     assert response.status_code == 503
     assert error_code(response) == "email_not_configured"
+
+
+#: Дослівна відповідь релея, яку Resend віддає на недійсний ключ. У тесті вона
+#: цінна саме дослівністю: назва провайдера, код SMTP і згадка ключа — рівно те,
+#: що не має доїхати до клієнта.
+RELAY_REJECTION = "535 5.7.8 Resend: invalid API key"
+
+
+async def test_smtp_error_text_never_reaches_the_client(
+    client: AsyncClient, mail: FakeMailTransport
+) -> None:
+    """Відповідь релея — не для очей користувача, і навіть не частинами.
+
+    Провайдер на проді — Resend через SMTP-шлюз, тож у сирому тексті їдуть його
+    назва, код релея й натяк на нашу конфігурацію. Клієнту лишається `code`, за
+    яким він і має розрізняти випадки (README, «Формат помилок»); текст —
+    у логах.
+    """
+    tokens = await create_user_with_tokens(client, "leaky@example.com")
+    mail.always = MailTemporaryError(RELAY_REJECTION)
+
+    response = await client.post(
+        "/channels/email", headers=auth_headers(tokens["access_token"]), json={"email": ADDRESS}
+    )
+
+    assert response.status_code == 502
+    assert error_code(response) == "email_send_failed"
+    # Не «немає підрядка цілком», а «немає жодної з його прикмет»: витік
+    # частинами — той самий витік.
+    assert "Resend" not in response.text
+    assert "535" not in response.text
+    assert RELAY_REJECTION not in response.text
+
+
+async def test_smtp_config_error_text_never_reaches_the_client(
+    client: AsyncClient, mail: FakeMailTransport
+) -> None:
+    """Те саме для 503: у `MailConfigError` прямо згадані Resend і Mailpit."""
+    tokens = await create_user_with_tokens(client, "leaky-config@example.com")
+    mail.always = MailConfigError("STARTTLS not supported by mailpit:1025")
+
+    response = await client.post(
+        "/channels/email", headers=auth_headers(tokens["access_token"]), json={"email": ADDRESS}
+    )
+
+    assert response.status_code == 503
+    assert error_code(response) == "email_not_configured"
+    assert "mailpit" not in response.text.lower()
+    assert "STARTTLS" not in response.text
+
+
+async def test_email_test_message_hides_the_relay_answer(
+    client: AsyncClient, db_session: AsyncSession, mail: FakeMailTransport
+) -> None:
+    """`POST /channels/{id}/test` — той самий шлях і та сама вимога."""
+    tokens = await create_user_with_tokens(client, "test-leak@example.com")
+    headers = auth_headers(tokens["access_token"])
+    channel_id = await connect_email(client, db_session, headers, "test-leak-box@example.com")
+    mail.always = MailTemporaryError(RELAY_REJECTION)
+
+    response = await client.post(f"/channels/{channel_id}/test", headers=headers)
+
+    assert response.status_code == 502
+    assert error_code(response) == "email_send_failed"
+    assert "Resend" not in response.text
+    assert "535" not in response.text
 
 
 async def test_requests_require_authentication(client: AsyncClient) -> None:
