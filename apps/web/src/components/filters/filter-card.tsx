@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import type { FilterRead } from "@/lib/api/types";
 import { setFilterActiveAction } from "@/lib/filters/actions";
 import type { CategoryFilterLabels } from "@/lib/filters/category-params";
+import type { LocationNames } from "@/lib/filters/locations";
 import { summarizeParams, type ParamSummaryItem } from "@/lib/filters/params";
 import { formatCheckInterval, plural } from "@/lib/format";
 import { LOGIN_ROUTE, filterRoute } from "@/lib/routes";
@@ -38,15 +39,22 @@ function badgeTitle(item: ParamSummaryItem): string {
 export function FilterCard({
   filter,
   categoryFilterLabels,
+  locationNames,
 }: {
   filter: FilterRead;
   /** Назви категорійних фільтрів; без них ярлики підписуються сирими іменами OLX. */
   categoryFilterLabels?: CategoryFilterLabels;
+  /**
+   * Назви категорії й гео; без них (і для id, якого немає в довіднику) ярлик
+   * показує `#id`. Мапи будує сторінка списку — по одному разу на рендер, а не
+   * на картку.
+   */
+  locationNames?: LocationNames;
 }) {
   const router = useRouter();
   const [isActive, setOptimisticActive] = useOptimistic(filter.is_active);
   const [pending, startTransition] = useTransition();
-  const summary = summarizeParams(filter.params, categoryFilterLabels);
+  const summary = summarizeParams(filter.params, categoryFilterLabels, locationNames);
   // `warnings` у схемі необов'язкові (у моделі є default), тож розгортаємо їх
   // один раз тут, а не перевіряємо на кожному вживанні.
   const warningCount = filter.warnings?.length ?? 0;

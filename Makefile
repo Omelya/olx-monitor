@@ -15,7 +15,7 @@ E2E_RUN      := $(COMPOSE_E2E) run --rm --build e2e
 
 .PHONY: help env vapid-keys up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
         mail health migrate migration downgrade shell psql redis-cli \
-        test test-verbose test-live test-e2e test-e2e-report seed-e2e-dictionaries \
+        test test-verbose test-web test-live test-e2e test-e2e-report seed-e2e-dictionaries \
         generate-api refresh-dictionaries \
         lint lint-api lint-web lint-e2e format typecheck check clean \
         prod-pull prod-migrate prod-up prod-down prod-logs prod-ps prod-health
@@ -112,6 +112,12 @@ test: ## Тести API (pytest) в контейнері
 
 test-verbose: ## Те саме, але з переліком кожного тесту
 	$(COMPOSE) run --rm --build api pytest -v
+
+# Вбудований тест-раннер Node (`node --test`) і його ж стирання типів: чисті
+# функції фронтенду перевіряються без окремого фреймворку й без збірки. Що саме
+# сюди годиться — у `apps/web/test/resolve-alias.mjs`.
+test-web: ## Юніт-тести фронтенду (node --test)
+	$(WEB_RUN) pnpm test
 
 # Живі запити в OLX (маркер `live`). У `make test` їх немає навмисно: чужий
 # продакшн не має отримувати трафік з кожного прогону тестів.

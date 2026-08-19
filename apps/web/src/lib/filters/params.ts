@@ -11,6 +11,7 @@ import {
   RANGE_TO,
   type CategoryFilterLabels,
 } from "./category-params";
+import { EMPTY_LOCATION_NAMES, locationLabel, numericParam, type LocationNames } from "./locations";
 
 /**
  * Міст між формою фільтра і `FilterParams` бекенду.
@@ -183,10 +184,18 @@ const OWNER_TYPE_LABELS: Record<string, string> = { private: "приватні",
  * `labels` — довідник категорії, якщо він під рукою (сторінка списку тягне
  * його разом із фільтрами). Без нього категорійні фільтри показуються сирими
  * іменами OLX: гірше за переклад, але краще, ніж змовчати про задане звуження.
+ *
+ * `names` — назви категорії, області, міста й району (`filterLocationNames`).
+ * Без них — і для кожного окремого id, якого в довіднику не знайшлося, —
+ * лишається `#id`: те саме fail-open, що й для категорійних фільтрів. Місто
+ * без області має назву лише зрідка (довідник міст параметризований областю —
+ * див. докстрінг `filterLocationNames`), тож `#id` тут не виняток, а
+ * передбачений стан.
  */
 export function summarizeParams(
   params: FilterParams | undefined,
   labels: CategoryFilterLabels = {},
+  names: LocationNames = EMPTY_LOCATION_NAMES,
 ): ParamSummaryItem[] {
   if (!params) {
     return [];
@@ -199,9 +208,12 @@ export function summarizeParams(
   };
 
   push("запит", typeof params.query === "string" ? params.query : undefined);
-  push("категорія", params.category_id ? `#${params.category_id}` : undefined);
-  push("регіон", params.region_id ? `#${params.region_id}` : undefined);
-  push("місто", params.city_id ? `#${params.city_id}` : undefined);
+  push("категорія", locationLabel(numericParam(params, "category_id"), names.categories));
+  push("регіон", locationLabel(numericParam(params, "region_id"), names.regions));
+  push("місто", locationLabel(numericParam(params, "city_id"), names.cities));
+  // Район у зведенні досі не показувався взагалі — а це задане звуження, і
+  // мовчати про нього не можна так само, як про місто.
+  push("район", locationLabel(numericParam(params, "district_id"), names.districts));
   push("ціна", formatPriceRange(params));
   push(
     "стан",
