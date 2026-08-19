@@ -6,7 +6,7 @@ import { ButtonLink } from "@/components/button-link";
 import { FilterCard } from "@/components/filters/filter-card";
 import { FiltersEmptyState } from "@/components/filters/filters-empty-state";
 import { hasCategoryParams } from "@/lib/filters/category-params";
-import { categoryFilterLabels, listFilters } from "@/lib/filters/data";
+import { categoryFilterLabels, filterLocationNames, listFilters } from "@/lib/filters/data";
 import { NEW_FILTER_ROUTE } from "@/lib/routes";
 
 export const metadata: Metadata = { title: "Мої фільтри — OLX Monitor" };
@@ -22,14 +22,20 @@ export default async function FiltersPage() {
   }
 
   const filters = result.data;
-  // Тільки для фільтрів із категорійними параметрами: решті довідник не
-  // потрібен, і зайвий запит на кожну сторінку списку теж.
-  const labels = await categoryFilterLabels(
-    filters
-      .filter((filter) => hasCategoryParams(filter.params))
-      .map((filter) => filter.params.category_id)
-      .filter((categoryId): categoryId is number => typeof categoryId === "number"),
-  );
+  // Обидва довідники — по одному разу на рендер списку, паралельно й незалежно:
+  // назви категорійних фільтрів і назви категорії з гео потрібні різним
+  // ярликам, але жоден із них не має права зупинити сторінку.
+  const [labels, locationNames] = await Promise.all([
+    // Тільки для фільтрів із категорійними параметрами: решті довідник не
+    // потрібен, і зайвий запит на кожну сторінку списку теж.
+    categoryFilterLabels(
+      filters
+        .filter((filter) => hasCategoryParams(filter.params))
+        .map((filter) => filter.params.category_id)
+        .filter((categoryId): categoryId is number => typeof categoryId === "number"),
+    ),
+    filterLocationNames(filters),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -55,7 +61,12 @@ export default async function FiltersPage() {
       ) : (
         <ul className="space-y-3">
           {filters.map((filter) => (
-            <FilterCard key={filter.id} filter={filter} categoryFilterLabels={labels} />
+            <FilterCard
+              key={filter.id}
+              filter={filter}
+              categoryFilterLabels={labels}
+              locationNames={locationNames}
+            />
           ))}
         </ul>
       )}

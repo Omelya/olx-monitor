@@ -73,6 +73,7 @@ apps/
         pwa/      # push у браузері: підтримка, дозвіл, підписка
         notifications/ # читання історії сповіщень і розбір її URL-параметрів
       middleware.ts  # редіректи за станом сесії + оновлення access-токена
+    test/           # юніт-тести чистих функцій (node --test), див. «Тести»
 docs/
   schema.md       # опис схеми БД: сутності, зв'язки, індекси, каскади
   deploy.md       # bootstrap VPS з нуля, GitHub Secrets, діагностика деплою
@@ -150,6 +151,7 @@ make health      # curl до /health
 make down        # зупинити (дані в томах лишаються)
 make clean       # зупинити І знести томи — дані буде втрачено
 make test        # тести API (pytest у контейнері)
+make test-web    # юніт-тести фронтенду (node --test у контейнері)
 make test-e2e    # e2e-тести фронтенду (Playwright у контейнері)
 make lint        # ruff + mypy + eslint + prettier + tsc
 ```
@@ -525,6 +527,7 @@ query-параметри, cookie, шлях `/uk/`, `Referer`) — жоден н�
 make test          # pytest у контейнері
 make test-verbose  # те саме, з переліком тестів
 make test-live     # тести, які реально ходять в OLX (маркер `live`)
+make test-web      # юніт-тести фронтенду (node --test)
 ```
 
 Тести працюють проти **справжньої** PostgreSQL (окрема база `<POSTGRES_DB>_test`,
@@ -542,6 +545,22 @@ make test-live     # тести, які реально ходять в OLX (ма
 пошта потрібна, бере фікстуру `mail` — підставний транспорт, який усе пам'ятає.
 
 Поза Docker: `cd apps/api && uv run pytest`, задавши `TEST_DATABASE_URL`.
+
+### Юніт-тести фронтенду
+
+```bash
+make test-web   # apps/web: node --test
+```
+
+Чисті функції `apps/web` перевіряються **вбудованим** тест-раннером Node
+(`node --test`) і його ж стиранням типів — без окремого фреймворку, конфіга й
+трансформа. Ціна рішення — один файл `apps/web/test/resolve-alias.mjs`: Node не
+читає `paths` із `tsconfig.json` і не домислює розширення, тож аліас `@/…` і
+`.ts` дописує цей резолвер.
+
+Межа навмисна: так тестуються модулі, які не тягнуть React, Next чи
+`server-only` (мапінг параметрів фільтра в стислий опис, назви гео замість
+`#id`). Усе, що потребує браузера чи сервера, лишається e2e.
 
 ### E2e-тести фронтенду (Playwright)
 
