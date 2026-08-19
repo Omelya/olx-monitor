@@ -1,10 +1,10 @@
 "use client";
 
-import { BellIcon, HistoryIcon, type LucideIcon } from "lucide-react";
+import { BellIcon, HistoryIcon, ListFilterIcon, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { CHANNELS_ROUTE, HISTORY_ROUTE } from "@/lib/routes";
+import { CHANNELS_ROUTE, FILTERS_ROUTE, HISTORY_ROUTE } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
 /**
@@ -13,9 +13,13 @@ import { cn } from "@/lib/utils";
  * ти зараз.
  *
  * Підписи ховаються на вузьких екранах, іконки лишаються завжди — на телефоні
- * поруч із поштою і темою три слова просто не вміщаються.
+ * поруч із темою і виходом три слова просто не вміщаються. Пошта до цієї
+ * тісноти не додається: її `max-md:hidden` (`site-header.tsx`) спрацьовує
+ * раніше за `max-sm`, тож на 360px у шапці лишаються логотип, три іконки й
+ * дві кнопки — це вміщається із запасом.
  */
 const SECTIONS: { href: string; label: string; icon: LucideIcon }[] = [
+  { href: FILTERS_ROUTE, label: "Фільтри", icon: ListFilterIcon },
   { href: HISTORY_ROUTE, label: "Історія", icon: HistoryIcon },
   { href: CHANNELS_ROUTE, label: "Сповіщення", icon: BellIcon },
 ];

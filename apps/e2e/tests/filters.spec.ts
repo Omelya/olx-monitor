@@ -133,4 +133,46 @@ test.describe("Фільтри", () => {
     await expect(page.getByRole("link", { name: filter.name, exact: true })).toBeVisible();
     expect(await listFilters(account)).toHaveLength(1);
   });
+
+  /**
+   * Шапка як спосіб дістатися фільтрів. До появи пункту «Фільтри» єдиним
+   * шляхом сюди був логотип, про що треба було здогадатися.
+   */
+  test("пункт «Фільтри» в шапці веде до списку й стає поточним", async ({ signedIn: page }) => {
+    await page.goto("/history");
+
+    const nav = page.getByRole("navigation", { name: "Розділи" });
+    const filters = nav.getByRole("link", { name: "Фільтри" });
+    // Поки ми в історії, поточний розділ — не «Фільтри».
+    await expect(filters).not.toHaveAttribute("aria-current", "page");
+
+    await filters.click();
+
+    await expect(page).toHaveURL(/\/filters$/);
+    await expect(filters).toHaveAttribute("aria-current", "page");
+    await expect(nav.getByRole("link", { name: "Історія" })).not.toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  /**
+   * Підсвічування працює за префіксом, тож вкладені сторінки фільтра лишаються
+   * у своєму розділі — інакше на `/filters/new` шапка показувала б, що ти ніде.
+   */
+  test("вкладені сторінки фільтра лишають «Фільтри» поточним розділом", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const filter = await createFilter(account, "Вкладена сторінка", { query: "намет" });
+    const filters = page
+      .getByRole("navigation", { name: "Розділи" })
+      .getByRole("link", { name: "Фільтри" });
+
+    await page.goto("/filters/new");
+    await expect(filters).toHaveAttribute("aria-current", "page");
+
+    await page.goto(`/filters/${filter.id}`);
+    await expect(filters).toHaveAttribute("aria-current", "page");
+  });
 });
