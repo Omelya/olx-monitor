@@ -280,7 +280,6 @@ async def test_row_carries_listing_filter_and_delivery(
             "channel_type": "telegram",
             "status": "sent",
             "sent_at": item["sent_at"],
-            "error": None,
             "failure": None,
         }
     ]
@@ -348,7 +347,57 @@ async def test_row_shows_every_channel_separately(
         ("telegram", "sent"),
         ("email", "failed"),
     ]
-    assert item["deliveries"][1]["error"] == "SMTP 550"
+    assert item["deliveries"][1]["failure"] == "send_failed"
+
+
+#: Дослівна відповідь релея на недійсний ключ Resend — те, що лежить у колонці
+#: `error` після реального інциденту й чого не має бути у відповіді.
+RELAY_REJECTION = "535 5.7.8 Resend: invalid API key"
+
+
+async def test_history_never_shows_the_relay_answer(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Сирий текст чужого сервісу лишається в БД, але не в тілі відповіді.
+
+    Колонка `notification_deliveries.error` навмисно збережена: без неї нічим
+    розбирати інциденти. А от у відповідь вона не йде — інакше історія
+    сповіщень стала б другим (і непомітнішим) шляхом того самого витоку, який
+    закритий у `POST /channels/email`. Клієнту вистачає `failure`.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 231)
+    email = await make_channel(db_session, owner.user, channel_type=ChannelType.EMAIL)
+    notification = await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        delivery_status=DeliveryStatus.FAILED,
+    )
+    delivery = await make_delivery(
+        db_session,
+        notification,
+        channel=email,
+        status=DeliveryStatus.FAILED,
+        error=RELAY_REJECTION,
+        failure=DeliveryFailure.SEND_FAILED,
+    )
+
+    response = await client.get("/notifications", headers=owner.headers)
+
+    assert response.status_code == 200, response.text
+    assert "Resend" not in response.text
+    assert "535" not in response.text
+    [item] = response.json()["items"]
+    assert "error" not in item
+    assert "error" not in item["deliveries"][0]
+    # Причина невдачі нікуди не поділася — лише стала машиночитною.
+    assert item["failure"] == "send_failed"
+
+    # У БД сирий текст лишається: він і є матеріал для розбору інциденту.
+    await db_session.refresh(delivery)
+    assert delivery.error == RELAY_REJECTION
 
 
 async def test_two_events_about_one_listing_are_two_rows(
@@ -782,7 +831,6 @@ async def test_failure_reason_separates_missing_channel_from_real_error(
 
     assert by_olx_id[602]["failure"] == "no_channel"
     assert by_olx_id[603]["failure"] == "send_failed"
-    assert by_olx_id[603]["error"] == "Telegram відповів 400"
 
 
 # ───────────────────────────── пагінація ─────────────────────────────
