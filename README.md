@@ -60,9 +60,11 @@ apps/
       icons/      # іконки PWA (джерело — icon.svg, решта його растеризації)
     src/
       app/        # (auth): /login, /register · (app): /filters*, /channels, /history
+                  #   /filters/[id]/listings — стрічка оголошень фільтра
                   # (public): /email/confirm, /email/unsubscribe — за посиланням
                   #           із листа, без сесії; /offline — сторінка з кешу SW
                   # manifest.ts: /manifest.webmanifest · api/auth: Route Handler-и
+                  # api/filters: наступні порції стрічки (токен у httpOnly-куці)
       components/ # ui/ (shadcn), form/, auth/, filters/, channels/, history/,
                   # pwa/ (реєстрація service worker'а, офлайн-сторінка)
       lib/

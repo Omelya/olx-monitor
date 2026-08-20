@@ -16,7 +16,7 @@ import type { CategoryFilterLabels } from "@/lib/filters/category-params";
 import type { LocationNames } from "@/lib/filters/locations";
 import { summarizeParams, type ParamSummaryItem } from "@/lib/filters/params";
 import { formatCheckInterval, plural } from "@/lib/format";
-import { LOGIN_ROUTE, filterRoute } from "@/lib/routes";
+import { LOGIN_ROUTE, filterListingsRoute, filterRoute } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
 /**
@@ -83,8 +83,14 @@ export function FilterCard({
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="leading-snug font-medium">
+            {/*
+              Назва веде у **стрічку**, а не у форму: «що цей фільтр наловив»
+              — питання, яке ставлять щодня, а умову правлять раз на місяць.
+              Редагування лишилося за олівцем нижче, а посилання «умова
+              застаріла» — теж у формі: воно саме про правку умови.
+            */}
             <Link
-              href={filterRoute(filter.id)}
+              href={filterListingsRoute(filter.id)}
               className="focus-visible:ring-ring rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
             >
               {filter.name}

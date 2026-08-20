@@ -1,5 +1,5 @@
 import { createAccount, createFilter } from "../src/backend";
-import { seedNotification } from "../src/db";
+import { seedFilterListing, seedNotification } from "../src/db";
 import { expect, test } from "../src/fixtures";
 
 /**
@@ -24,8 +24,31 @@ test.describe("Ізоляція користувачів", () => {
     await expect(page.getByRole("link", { name: "До списку фільтрів" })).toBeVisible();
   });
 
+  test("чужа стрічка оголошень за прямим URL — теж «не знайдено»", async ({ signedIn: page }) => {
+    const stranger = await createAccount("stranger");
+    const foreign = await createFilter(stranger, "Чужий фільтр", { query: "секрет" });
+    await seedFilterListing({
+      filterId: foreign.id,
+      title: "Чуже оголошення у стрічці",
+      price: 999,
+      currency: "UAH",
+    });
+
+    await page.goto(`/filters/${foreign.id}/listings`);
+
+    // Саме «не знайдено», а не екран помилки: бекенд на чужий фільтр віддає
+    // 404, і стрічка має виглядати рівно як неіснуюча сторінка.
+    await expect(page.getByRole("heading", { name: "Сторінку не знайдено" })).toBeVisible();
+    await expect(page.getByText("Чуже оголошення у стрічці")).toBeHidden();
+    await expect(page.getByText("Чужий фільтр")).toBeHidden();
+  });
+
   test("неіснуючий фільтр виглядає так само", async ({ signedIn: page }) => {
     await page.goto("/filters/999999999");
+
+    await expect(page.getByRole("heading", { name: "Сторінку не знайдено" })).toBeVisible();
+
+    await page.goto("/filters/999999999/listings");
 
     await expect(page.getByRole("heading", { name: "Сторінку не знайдено" })).toBeVisible();
   });
