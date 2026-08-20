@@ -101,6 +101,8 @@ src/
     form/           # поля, під'єднані до react-hook-form
     pwa/            # реєстрація service worker'а, кнопка на офлайн-сторінці
     auth/, filters/, channels/, history/, account/  # форми й екрани конкретних розділів
+    email-token-panel.tsx  # спільна панель сторінок за кодом із листа
+                    # (confirm, verify, unsubscribe) — тому лежить не в channels/
   lib/
     api/            # згенерована схема + клієнт + розбір помилок
     auth/           # куки, сесія, оновлення токена
@@ -112,6 +114,7 @@ src/
     notifications/  # читання історії та розбір її параметрів з URL
     validation/     # zod-схеми форм (українські повідомлення)
   middleware.ts     # воротар маршрутів
+test/               # юніт-тести чистих функцій (node --test, `pnpm test`)
 ```
 
 ## Шапка: коли з'являються підписи розділів
