@@ -3,7 +3,8 @@
 Чистий рівень доступу до даних: HTTP-клієнт (`client.py`), мапінг фільтрів у
 параметри OLX (`params.py`), типізовані моделі відповіді (`models.py`) і
 довідники — гео та дерево категорій (`dictionaries.py`), опис фільтрів
-категорії (`category_filters.py`).
+категорії (`category_filters.py`), розбір публічних посилань на оголошення
+(`links.py`).
 Ані Celery, ані запису в БД тут немає — цим пакетом користуються як бібліотекою.
 
 ```python
@@ -52,11 +53,18 @@ from app.olx.errors import (
     OlxBlockedError,
     OlxError,
     OlxHTTPError,
+    OlxLinkBadCodeError,
+    OlxLinkEmptyError,
+    OlxLinkError,
+    OlxLinkForeignCountryError,
+    OlxLinkForeignHostError,
+    OlxLinkNotAnOfferError,
     OlxParseError,
     OlxRateLimitError,
     OlxServerError,
     OlxTransportError,
 )
+from app.olx.links import decode_offer_code, encode_offer_id, parse_offer_id
 from app.olx.models import (
     DEFAULT_PHOTO_SIZE,
     Offer,
@@ -99,6 +107,12 @@ __all__ = [
     "OlxError",
     "OlxFilterValue",
     "OlxHTTPError",
+    "OlxLinkBadCodeError",
+    "OlxLinkEmptyError",
+    "OlxLinkError",
+    "OlxLinkForeignCountryError",
+    "OlxLinkForeignHostError",
+    "OlxLinkNotAnOfferError",
     "OlxParseError",
     "OlxRateLimitError",
     "OlxRegion",
@@ -108,11 +122,14 @@ __all__ = [
     "ShouldContinue",
     "build_search_params",
     "build_ssl_context",
+    "decode_offer_code",
+    "encode_offer_id",
     "extract_prerendered_state",
     "parse_categories",
     "parse_category_filters",
     "parse_cities",
     "parse_districts",
+    "parse_offer_id",
     "parse_price",
     "parse_regions",
     "render_photo_url",
