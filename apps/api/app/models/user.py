@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, String
+from sqlalchemy import Boolean, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -31,6 +32,20 @@ class User(IdMixin, TimestampMixin, Base):
     #: Деактивований користувач лишається в БД, але не логіниться і не
     #: отримує сповіщень — воркер має перевіряти цей прапорець.
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
+    #: Момент останньої зміни пароля. Токени, видані РАНІШЕ за цю мітку,
+    #: вважаються недійсними (`AuthService`) — саме так зміна пароля розлогінює
+    #: інші пристрої. `NULL` = пароль не міняли з моменту реєстрації, тож
+    #: відсіювати нема чого.
+    #:
+    #: Чому колонка, а не denylist у Redis: той fail-open (див.
+    #: `app/core/token_store.py`), тобто при недоступному Redis перевірка
+    #: мовчки пропускається. Для logout це прийнятний компроміс, а тут — ні:
+    #: пароль міняють саме тоді, коли підозрюють злам, і механізм не має
+    #: відмовляти рівно в цей момент. БД у цій перевірці й так на шляху —
+    #: `get_active_user` читає користувача на кожен запит.
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     telegram_accounts: Mapped[list[TelegramAccount]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
