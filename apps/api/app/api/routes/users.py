@@ -1,18 +1,26 @@
-"""`/me` — профіль поточного користувача і зміна пароля."""
+"""`/me` — профіль поточного користувача, зміна пароля й підтвердження пошти.
+
+Друга половина підтвердження пошти живе **не тут**, а в `/auth/email/confirm`:
+там немає й не може бути сесії (лист відкривають у поштовому клієнті на
+телефоні), і маршрут «поточного користувача» без поточного користувача був би
+брехнею в самій назві.
+"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Request, status
 
-from app.api.deps import AuthServiceDep, CurrentUser, RateLimiterDep
+from app.api.deps import AuthServiceDep, CurrentUser, MailDep, RateLimiterDep, SessionDep
+from app.core.config import settings
 from app.core.errors import error_responses
 from app.core.rate_limit import (
     PASSWORD_CHANGE_PER_IP,
     PASSWORD_CHANGE_PER_USER,
     client_ip,
 )
-from app.schemas.auth import PasswordChangeRequest, TokenPair
+from app.schemas.auth import EmailVerificationRead, PasswordChangeRequest, TokenPair
 from app.schemas.user import UserRead
+from app.services.email_verification import issue_verification
 
 router = APIRouter(tags=["users"])
 
@@ -76,3 +84,40 @@ async def change_password(
     # `password_changed_at` до секунди, інакше свіжа пара потрапила б під
     # власний же відсів старих токенів (див. `AuthService.change_password`).
     return await auth.change_password(user, payload.current_password, payload.new_password)
+
+
+@router.post(
+    "/me/email/verification",
+    response_model=EmailVerificationRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Надіслати лист підтвердження пошти акаунта",
+    description=(
+        "Кнопка «Надіслати ще раз» у налаштуваннях. Той самий лист іде автоматично при "
+        "реєстрації — цей маршрут потрібен, коли він не дійшов, згорів або людина "
+        "зареєструвалася ще до того, як підтвердження з'явилося в сервісі.\n\n"
+        f"Посилання живе **{settings.email_confirm_token_ttl_seconds // 3600} годин** і "
+        "гасне після першого використання. Попередній код перестає діяти: живий код у "
+        "користувача завжди один.\n\n"
+        "202, а не 200: підтвердження станеться, коли людина натисне кнопку в листі, а "
+        "не зараз.\n\n"
+        "Повторний запит частіше ніж раз на хвилину дає **429** з кодом "
+        "`email_confirmation_throttled` — інакше кнопка стала б способом завалити "
+        "скриньку листами циклом. Пауза рахується від **успішно** надісланого листа: "
+        "збій SMTP не замикає кнопку.\n\n"
+        "Уже підтверджена пошта — **409** `email_already_verified`."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_409_CONFLICT,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        status.HTTP_502_BAD_GATEWAY,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ),
+)
+async def send_email_verification(
+    user: CurrentUser, session: SessionDep, mail: MailDep
+) -> EmailVerificationRead:
+    # Саме `CurrentUser`, а не `VerifiedUser`: це той єдиний маршрут, яким
+    # непідтверджений користувач і виходить зі свого стану.
+    sent = await issue_verification(session, user, mail)
+    return EmailVerificationRead(email=sent.email, expires_at=sent.expires_at)

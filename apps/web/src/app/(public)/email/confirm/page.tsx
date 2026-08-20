@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 
-import { EmailTokenPanel } from "@/components/channels/email-token-panel";
+import { EmailTokenPanel } from "@/components/email-token-panel";
 
 export const metadata: Metadata = { title: "Підтвердження адреси — OLX Monitor" };
 

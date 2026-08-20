@@ -29,6 +29,16 @@ class FakeMailTransport:
             raise error
         self.sent.append(message)
 
+    def reset(self) -> None:
+        """Забути надіслане — «мова далі не про ці листи».
+
+        Потрібен там, де пролог тесту сам собою шле лист: реєстрація тепер
+        надсилає підтвердження пошти акаунта (`POST /auth/register`), і без
+        цього кожна перевірка «надіслали рівно один лист» рахувала б його теж.
+        Лічильник спроб лишається — він про транспорт, а не про вміст.
+        """
+        self.sent.clear()
+
     @property
     def recipients(self) -> list[str]:
         return [message.to for message in self.sent]

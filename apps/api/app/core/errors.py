@@ -266,9 +266,16 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
         "Токен відсутній, прострочений або відкликаний",
         {"code": "unauthorized", "message": "Токен недійсний або прострочений", "details": None},
     ),
+    # Єдиний 403 в API — непідтверджена пошта акаунта. Саме він і в прикладі:
+    # «forbidden» нічого не сказав би про те, що з цим робити. Про те, чому тут
+    # 403, а не 404 (наскрізне правило проєкту), — у `EmailNotVerifiedError`.
     status.HTTP_403_FORBIDDEN: (
-        "Доступ заборонено",
-        {"code": "forbidden", "message": "Доступ заборонено", "details": None},
+        "Дія недоступна в поточному стані акаунта",
+        {
+            "code": "email_not_verified",
+            "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна",
+            "details": None,
+        },
     ),
     status.HTTP_404_NOT_FOUND: (
         "Ресурс не знайдено",

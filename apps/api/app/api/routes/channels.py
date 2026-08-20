@@ -14,6 +14,11 @@
 сесії, і доводити доступ ні до чого не треба: `endpoint` видав push-сервіс
 саме цьому браузеру. Тому канал з'являється одним запитом `POST
 /channels/webpush` — і одразу активним.
+
+**Створення каналу вимагає підтвердженої пошти акаунта** (`VerifiedUser`) —
+усі три маршрути нижче, що заводять канал. Перевірка, від'єднання й відписка
+лишаються за `CurrentUser`: прибрати за собою людина має могти й без
+підтвердження.
 """
 
 from __future__ import annotations
@@ -26,12 +31,12 @@ from app.api.deps import (
     MailDep,
     SessionDep,
     TelegramDep,
+    VerifiedUser,
     WebPushDep,
     limit_telegram_link,
 )
 from app.core.config import settings
 from app.core.errors import error_responses
-from app.mail import MailSender
 from app.schemas.channel import (
     ChannelTestResult,
     EmailChannelCreate,
@@ -50,7 +55,6 @@ from app.services.channels import (
     ChannelView,
     EmailConfirmationExpiredError,
     EmailConfirmationNotFoundError,
-    EmailUnavailableError,
     WebPushSubscription,
     WebPushSubscriptionInvalidError,
     WebPushUnavailableError,
@@ -78,6 +82,16 @@ ChannelId = Path(description="Ідентифікатор каналу", ge=1, ex
 _OWNERSHIP_NOTE = (
     "\n\nКанал іншого користувача дає **404**, а не 403 — щоб не можна було "
     "перебором id дізнатися, що такий об'єкт існує."
+)
+
+#: Гейт підтвердженої пошти — на всіх трьох маршрутах, що **створюють** канал.
+#: Перевірка, від'єднання й відписка лишаються відкритими: прибрати за собою
+#: людина має могти й без підтвердження.
+_VERIFIED_NOTE = (
+    "\n\n⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом "
+    "`email_not_verified`. Лист замовляється в `POST /me/email/verification`. "
+    "Вимога стосується лише створення каналу — перевірити, вимкнути чи "
+    "від'єднати наявний можна й без підтвердження."
 )
 
 
@@ -138,14 +152,18 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
         "(немає `TELEGRAM_BOT_USERNAME` і Telegram недосяжний). Тоді покажіть "
         "користувачу код і попросіть надіслати боту `/start <token>`.\n\n"
         "**Обмеження частоти** — за користувачем і за адресою запиту; на "
-        "вичерпаному ліміті `429` із `Retry-After`."
+        "вичерпаному ліміті `429` із `Retry-After`." + _VERIFIED_NOTE
     ),
-    responses=error_responses(status.HTTP_401_UNAUTHORIZED, status.HTTP_429_TOO_MANY_REQUESTS),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_403_FORBIDDEN,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+    ),
     # Ліміт як залежність: обидва виміри відомі до тіла запиту (див. `deps.py`).
     dependencies=[Depends(limit_telegram_link)],
 )
 async def create_telegram_link_token(
-    user: CurrentUser, channels: ChannelServiceDep
+    user: VerifiedUser, channels: ChannelServiceDep
 ) -> TelegramLinkRead:
     link = await channels.issue_telegram_link_token(user.id)
     username, url = await build_deep_link(link.token)
@@ -168,10 +186,17 @@ async def create_telegram_link_token(
         "перестає діяти: живий код у користувача завжди один.\n\n"
         "202, а не 201: ресурс з'явиться, коли адресу підтвердять, а не зараз.\n\n"
         "Повторний запит частіше ніж раз на хвилину дає **429** — інакше форма "
-        "перетворилася б на спосіб слати листи на чужу адресу циклом."
+        "перетворилася б на спосіб слати листи на чужу адресу циклом.\n\n"
+        "**Виняток — власна адреса логіна.** Якщо вона збігається з **підтвердженою** "
+        "поштою акаунта, листа немає взагалі: канал створюється одразу, і у відповіді "
+        "приходить `confirmed: true` з `expires_at: null`. Доступ до цієї скриньки "
+        "людина вже довела підтвердженням акаунта, і другий лист нічого б не додав. "
+        "Статус лишається 202 і в цьому разі — щоб не роздвоювати контракт одного "
+        "маршруту; що саме сталося, видно з `confirmed`." + _VERIFIED_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_403_FORBIDDEN,
         status.HTTP_409_CONFLICT,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         status.HTTP_429_TOO_MANY_REQUESTS,
@@ -180,17 +205,20 @@ async def create_telegram_link_token(
     ),
 )
 async def create_email_channel(
-    user: CurrentUser,
+    user: VerifiedUser,
     channels: ChannelServiceDep,
     mail: MailDep,
     payload: EmailChannelCreate,
 ) -> EmailConfirmationRead:
-    if mail is None:
-        raise EmailUnavailableError
-    invitation = await channels.issue_email_confirmation(
-        user.id, str(payload.email), MailSender(mail)
+    # `mail` віддається сервісу як є, разом з `None`: 503 «пошта не налаштована»
+    # має прийти лише тоді, коли лист справді потрібен. Підключення власної
+    # підтвердженої адреси листа не потребує й без SMTP.
+    invitation = await channels.issue_email_confirmation(user, str(payload.email), mail)
+    return EmailConfirmationRead(
+        email=invitation.email,
+        expires_at=invitation.expires_at,
+        confirmed=invitation.confirmed,
     )
-    return EmailConfirmationRead(email=invitation.email, expires_at=invitation.expires_at)
 
 
 @router.post(
@@ -277,16 +305,17 @@ async def read_webpush_key(user: CurrentUser) -> WebPushKeyRead:
         "ноутбуком чекає сповіщення на обидва. Повторний запит ще й вмикає "
         "канал назад, якщо його було вимкнено.\n\n"
         "Підтвердження тут немає навмисно — на відміну від пошти: `endpoint` "
-        "видав push-сервіс саме цьому браузеру, і доводити доступ ні до чого."
+        "видав push-сервіс саме цьому браузеру, і доводити доступ ні до чого." + _VERIFIED_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_403_FORBIDDEN,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         status.HTTP_503_SERVICE_UNAVAILABLE,
     ),
 )
 async def subscribe_webpush(
-    user: CurrentUser,
+    user: VerifiedUser,
     channels: ChannelServiceDep,
     payload: WebPushSubscriptionCreate,
 ) -> NotificationChannelRead:

@@ -69,9 +69,17 @@ type BrowserState =
 export function PushChannel({
   channels,
   publicKey,
+  canConnect = true,
 }: {
   channels: NotificationChannelRead[];
   publicKey: string | null;
+  /**
+   * Чи можна **заводити** підписку. `false` — пошту акаунта ще не підтверджено,
+   * і бекенд відповість `403` (`VerifiedUser`). Уже підписані пристрої при
+   * цьому лишаються керованими: вимкнути телефон, який загубився, має бути
+   * можливо й без підтвердження.
+   */
+  canConnect?: boolean;
 }) {
   const router = useRouter();
   const [browser, setBrowser] = useState<BrowserState>({ status: "checking" });
@@ -229,6 +237,7 @@ export function PushChannel({
           browser={browser}
           thisDevice={thisDevice}
           pending={pending}
+          canConnect={canConnect}
           onEnable={enable}
           onDisable={disable}
           onTest={sendTest}
@@ -254,6 +263,7 @@ function Body({
   browser,
   thisDevice,
   pending,
+  canConnect,
   onEnable,
   onDisable,
   onTest,
@@ -261,6 +271,7 @@ function Body({
   browser: BrowserState;
   thisDevice: NotificationChannelRead | undefined;
   pending: boolean;
+  canConnect: boolean;
   onEnable: (options?: { fresh?: boolean }) => void;
   onDisable: () => void;
   onTest: (channelId: number) => void;
@@ -334,13 +345,28 @@ function Body({
 
   return (
     <div className="space-y-3">
-      <Button size="lg" onClick={() => onEnable()} disabled={pending} className="max-sm:w-full">
+      <Button
+        size="lg"
+        onClick={() => onEnable()}
+        disabled={pending || !canConnect}
+        title={canConnect ? undefined : "Спершу підтвердіть пошту акаунта"}
+        className="max-sm:w-full"
+      >
         {pending ? <Spinner aria-hidden /> : <BellIcon aria-hidden data-icon="inline-start" />}
         {pending ? "Вмикаємо…" : "Увімкнути сповіщення"}
       </Button>
       <p className="text-muted-foreground text-xs leading-relaxed">
-        Браузер спитає дозвіл. Підписка прив&apos;язана саме до цього браузера — на телефоні її
-        треба ввімкнути окремо.
+        {canConnect ? (
+          <>
+            Браузер спитає дозвіл. Підписка прив&apos;язана саме до цього браузера — на телефоні її
+            треба ввімкнути окремо.
+          </>
+        ) : (
+          <>
+            Спершу підтвердіть пошту акаунта — кнопка вище під врізкою веде в налаштування. Дозвіл
+            браузера просити зарано: підписку однаково не збережемо.
+          </>
+        )}
       </p>
     </div>
   );

@@ -5,6 +5,8 @@ import { ApiErrorState } from "@/components/api-error-state";
 import { ButtonLink } from "@/components/button-link";
 import { FilterCard } from "@/components/filters/filter-card";
 import { FiltersEmptyState } from "@/components/filters/filters-empty-state";
+import { VerifyEmailNotice } from "@/components/verify-email-notice";
+import { isEmailVerified } from "@/lib/auth/me";
 import { hasCategoryParams } from "@/lib/filters/category-params";
 import { categoryFilterLabels, filterLocationNames, listFilters } from "@/lib/filters/data";
 import { NEW_FILTER_ROUTE } from "@/lib/routes";
@@ -15,7 +17,9 @@ export const metadata: Metadata = { title: "Мої фільтри — OLX Monito
 export const dynamic = "force-dynamic";
 
 export default async function FiltersPage() {
-  const result = await listFilters();
+  // `/me` тут не додає запиту — layout уже зробив його, і `isEmailVerified`
+  // бере відповідь із кешу того самого рендеру (`lib/auth/me.ts`).
+  const [result, canCreate] = await Promise.all([listFilters(), isEmailVerified()]);
 
   if (!result.ok) {
     return <ApiErrorState failure={result.failure} title="Не вдалося завантажити фільтри" />;
@@ -49,15 +53,30 @@ export default async function FiltersPage() {
           ) : null}
         </div>
         {filters.length > 0 ? (
-          <ButtonLink href={NEW_FILTER_ROUTE}>
+          // Непідтверджена пошта — кнопка є, але неактивна: прибрати її означало
+          // б лишити людину гадати, куди подівся «Новий фільтр». Чому саме так —
+          // у `VerifyEmailNotice` нижче.
+          <ButtonLink
+            href={NEW_FILTER_ROUTE}
+            aria-disabled={!canCreate}
+            title={canCreate ? undefined : "Спершу підтвердіть пошту акаунта"}
+            className={canCreate ? undefined : "pointer-events-none opacity-50"}
+          >
             <PlusIcon aria-hidden data-icon="inline-start" />
             <span className="max-sm:sr-only">Новий фільтр</span>
           </ButtonLink>
         ) : null}
       </div>
 
+      {canCreate ? null : (
+        <VerifyEmailNotice>
+          Щоб створювати фільтри, підтвердіть пошту акаунта. Наявні фільтри працюють як завжди — їх
+          можна редагувати, вимикати й видаляти.
+        </VerifyEmailNotice>
+      )}
+
       {filters.length === 0 ? (
-        <FiltersEmptyState />
+        <FiltersEmptyState canCreate={canCreate} />
       ) : (
         <ul className="space-y-3">
           {filters.map((filter) => (

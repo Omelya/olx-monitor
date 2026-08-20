@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { verifyAccountEmail } from "./db";
+
 /**
  * Прямий клієнт до API — те, чим тести **готують** собі дані.
  *
@@ -99,13 +101,28 @@ async function call<T>(path: string, init: RequestInit & { token?: string } = {}
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
-/** Зареєструвати користувача й одразу отримати пару токенів. */
-export async function createAccount(prefix?: string): Promise<Account> {
+/**
+ * Зареєструвати користувача й одразу отримати пару токенів.
+ *
+ * Пошта акаунта за замовчуванням **підтверджена** (прямим UPDATE, див.
+ * `verifyAccountEmail`): інакше гейт на створення закривав би фільтри й канали
+ * майже в кожному спеку, і замість своєї теми кожен перевіряв би `403`.
+ *
+ * `verified: false` — для тих, хто перевіряє сам гейт і справжній шлях
+ * підтвердження (`tests/account-email.spec.ts`).
+ */
+export async function createAccount(
+  prefix?: string,
+  options: { verified?: boolean } = {},
+): Promise<Account> {
   const email = uniqueEmail(prefix);
   const user = await call<{ id: number; email: string }>("/auth/register", {
     method: "POST",
     body: JSON.stringify({ email, password: PASSWORD }),
   });
+  if (options.verified ?? true) {
+    await verifyAccountEmail(user.email);
+  }
   const tokens = await login(email, PASSWORD);
   return { id: user.id, email: user.email, password: PASSWORD, tokens };
 }

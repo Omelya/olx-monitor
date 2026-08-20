@@ -36,6 +36,44 @@ export async function closeDb(): Promise<void> {
   pool = undefined;
 }
 
+/**
+ * Проставити `users.email_verified_at` — «людина підтвердила пошту».
+ *
+ * Без цього гейт (`VerifiedUser` в `app/api/deps.py`) закрив би створення
+ * фільтрів і каналів, тобто пролог майже кожного спека («зареєструвався →
+ * створив фільтр») почав би падати з `403`. Проходити справжній шлях
+ * підтвердження в кожному тесті означало б перевіряти одне й те саме десятки
+ * разів; сам шлях — від листа до знятого гейта — перевіряє
+ * `tests/account-email.spec.ts`.
+ *
+ * Прямий UPDATE, а не API: ендпоінта «підтвердити за мене» немає й бути не
+ * повинно, а код із листа в тестах читається звідси ж (`verificationToken`).
+ */
+export async function verifyAccountEmail(email: string): Promise<void> {
+  await db().query("UPDATE users SET email_verified_at = now() WHERE email = $1", [
+    email.toLowerCase(),
+  ]);
+}
+
+/**
+ * Код підтвердження пошти акаунта — той самий, що поїхав людині в листі.
+ *
+ * Читати його з бази, а не з Mailpit, — свідомо: тест перевіряє **шлях
+ * підтвердження**, а не доставку пошти, і залежність від поштового сервера
+ * зробила б його крихким там, де він нічого не доводить.
+ */
+export async function verificationToken(email: string): Promise<string> {
+  const result = await db().query<{ email_verify_token: string | null }>(
+    "SELECT email_verify_token FROM users WHERE email = $1",
+    [email.toLowerCase()],
+  );
+  const token = result.rows[0]?.email_verify_token;
+  if (!token) {
+    throw new Error(`коду підтвердження для ${email} немає — лист не надсилався?`);
+  }
+  return token;
+}
+
 export type ListingStatus = "active" | "removed" | "unknown";
 export type DeliveryStatus = "pending" | "sent" | "failed";
 

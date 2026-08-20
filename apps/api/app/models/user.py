@@ -47,6 +47,32 @@ class User(IdMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
 
+    #: Момент, коли людина довела, що ця скринька її. `NULL` — не доведено, і
+    #: тоді закриті **створення** (`VerifiedUser` у `app/api/deps.py`): нових
+    #: фільтрів і каналів, поки пошта не підтверджена, не з'являється.
+    #:
+    #: Читати, редагувати, вимикати й видаляти можна й без підтвердження — див.
+    #: докстрінг `get_verified_user`.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Одноразовий код підтвердження з листа. `NULL` після використання —
+    #: рівно як `email_addresses.confirm_token` (гарантії ті самі, див.
+    #: `app/services/email_verification.py`).
+    email_verify_token: Mapped[str | None] = mapped_column(String(64), unique=True)
+    email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Коли **успішно** пішов останній лист підтвердження. На цій мітці стоїть
+    #: пауза між листами (`_VERIFICATION_MIN_INTERVAL`), тому вона окрема, а не
+    #: обчислена з `email_verify_token_expires_at`: строк коду міряється
+    #: годинами, пауза — секундами, і зв'язувати їх означало б ламати одне,
+    #: правлячи інше. Невдала відправка мітку не чіпає — інакше збій SMTP
+    #: замикав би кнопку «надіслати ще раз» на хвилину даремно.
+    email_verify_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     telegram_accounts: Mapped[list[TelegramAccount]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
@@ -62,6 +88,10 @@ class User(IdMixin, TimestampMixin, Base):
     notifications: Mapped[list[Notification]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
+
+    @property
+    def is_email_verified(self) -> bool:
+        return self.email_verified_at is not None
 
     def __repr__(self) -> str:
         return f"<User id={self.id} email={self.email!r}>"

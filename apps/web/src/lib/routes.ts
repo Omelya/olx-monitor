@@ -8,6 +8,8 @@ export const CHANNELS_ROUTE = "/channels";
 export const HISTORY_ROUTE = "/history";
 export const SETTINGS_ROUTE = "/settings";
 export const EMAIL_CONFIRM_ROUTE = "/email/confirm";
+/** Підтвердження пошти **акаунта** — не плутати з `/email/confirm` (адреса сповіщень). */
+export const EMAIL_VERIFY_ROUTE = "/email/verify";
 export const EMAIL_UNSUBSCRIBE_ROUTE = "/email/unsubscribe";
 export const OFFLINE_ROUTE = "/offline";
 
@@ -31,7 +33,12 @@ export const GUEST_ROUTES = [LOGIN_ROUTE, REGISTER_ROUTE] as const;
  * кешовану відповідь на `redirected`, а таку не можна віддати з
  * `respondWith()` на навігацію — офлайн-сторінка просто не показалася б.
  */
-export const PUBLIC_ROUTES = [EMAIL_CONFIRM_ROUTE, EMAIL_UNSUBSCRIBE_ROUTE, OFFLINE_ROUTE] as const;
+export const PUBLIC_ROUTES = [
+  EMAIL_CONFIRM_ROUTE,
+  EMAIL_VERIFY_ROUTE,
+  EMAIL_UNSUBSCRIBE_ROUTE,
+  OFFLINE_ROUTE,
+] as const;
 
 export function filterRoute(id: number): string {
   return `${FILTERS_ROUTE}/${id}`;

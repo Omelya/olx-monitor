@@ -157,16 +157,37 @@ class EmailChannelCreate(BaseModel):
 
 
 class EmailConfirmationRead(BaseModel):
-    """Відповідь `POST /channels/email` — лист поїхав."""
+    """Відповідь `POST /channels/email` — лист поїхав або канал уже готовий."""
 
     model_config = ConfigDict(
         json_schema_extra={
-            "examples": [{"email": "vlad@example.com", "expires_at": "2026-08-15T18:30:00Z"}]
+            "examples": [
+                {
+                    "email": "vlad@example.com",
+                    "expires_at": "2026-08-15T18:30:00Z",
+                    "confirmed": False,
+                }
+            ]
         }
     )
 
     email: str = Field(description="Адреса, на яку надіслано лист", examples=["vlad@example.com"])
-    expires_at: datetime = Field(description="Коли посилання в листі перестане діяти (UTC)")
+    expires_at: datetime | None = Field(
+        default=None,
+        description=(
+            "Коли посилання в листі перестане діяти (UTC). `null`, якщо листа не було — "
+            "тобто при `confirmed: true`."
+        ),
+    )
+    confirmed: bool = Field(
+        default=False,
+        description=(
+            "`true` — канал уже створено й активовано, листа не надсилали. Так буває рівно "
+            "в одному випадку: підтверджений користувач підключив **власну адресу логіна**, "
+            "доступ до якої вже доведено підтвердженням акаунта."
+        ),
+        examples=[False],
+    )
 
 
 class EmailTokenRequest(BaseModel):
