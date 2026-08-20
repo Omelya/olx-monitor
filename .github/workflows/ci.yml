@@ -153,6 +153,18 @@ jobs:
       - name: tsc --noEmit
         run: pnpm typecheck
 
+      # Юніт-тести чистих функцій фронтенду. Це те саме, що локально робить
+      # `make test-web`, але без контейнера: у `make` крок загорнутий у
+      # `docker compose run web` лише щоб не вимагати Node на хості, а тут
+      # Node 22 уже стоїть кроком вище — той самий, на якому працюють lint і
+      # typecheck цієї ж джоби.
+      #
+      # Версія Node критична: раннер спирається на стирання типів Node 22
+      # (`node --test` читає `.ts` без транспіляції) і на резолвер аліасів
+      # `test/resolve-alias.mjs`. NODE_VERSION нижче 22 зламає цей крок.
+      - name: node --test
+        run: pnpm test
+
   lint-e2e:
     name: lint-e2e
     runs-on: ubuntu-latest

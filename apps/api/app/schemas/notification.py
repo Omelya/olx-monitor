@@ -65,6 +65,20 @@ class NotificationDeliveryRead(BaseModel):
     `channel_id` — `null`, якщо канал уже від'єднали (або доставляти не було
     куди взагалі). Саме тому поруч є `channel_type`: «поїхало в Telegram» —
     історичний факт, і він має пережити від'єднання каналу.
+
+    ⚠️ **Тексту помилки тут немає навмисно, хоч у БД він є.** У колонці
+    `notification_deliveries.error` лежить сирий рядок від чужого сервісу
+    («535 5.7.8 Resend: invalid API key», відповідь push-сервісу), і для
+    розбору інцидентів він безцінний — тому колонка лишається як є. А от
+    клієнту цей рядок називав би провайдера, коди релея й подробиці нашої
+    конфігурації, тобто був би витоком через історію сповіщень.
+
+    З двох варіантів — «не віддавати колонку» і «писати в колонку наше
+    коротке формулювання» — обрано перший, бо він єдиний нічого не втрачає:
+    другий зіпсував би саме ту діагностику, заради якої колонка існує.
+    Клієнту від цього не гірше: причина невдачі віддається машиночитним
+    `failure`, і README прямо вимагає, щоб фронтенд не порівнював тексти
+    (`DeliveryFailure`). Тексти помилок доставки живуть у логах.
     """
 
     model_config = ConfigDict(
@@ -75,7 +89,6 @@ class NotificationDeliveryRead(BaseModel):
                     "channel_type": "telegram",
                     "status": "sent",
                     "sent_at": "2026-08-13T18:30:04Z",
-                    "error": None,
                     "failure": None,
                 }
             ]
@@ -97,7 +110,6 @@ class NotificationDeliveryRead(BaseModel):
         examples=[DeliveryStatus.SENT],
     )
     sent_at: datetime | None = Field(default=None, description="Коли доставили в цей канал (UTC)")
-    error: str | None = Field(default=None, description="Текст помилки доставки в цей канал")
     failure: DeliveryFailure | None = Field(
         default=None,
         description="Причина невдачі, машиночитно",
@@ -196,7 +208,6 @@ class NotificationRead(BaseModel):
                     "type": "new_listing",
                     "delivery_status": "sent",
                     "sent_at": "2026-08-13T18:30:04Z",
-                    "error": None,
                     "failure": None,
                     "deliveries": [
                         {
@@ -204,7 +215,6 @@ class NotificationRead(BaseModel):
                             "channel_type": "telegram",
                             "status": "sent",
                             "sent_at": "2026-08-13T18:30:04Z",
-                            "error": None,
                             "failure": None,
                         }
                     ],
@@ -250,11 +260,6 @@ class NotificationRead(BaseModel):
     sent_at: datetime | None = Field(
         default=None,
         description="Коли доставили вперше (UTC). `null` — ще нікуди не доставлено.",
-    )
-    error: str | None = Field(
-        default=None,
-        description="Текст останньої помилки доставки; по каналах — у `deliveries`",
-        examples=["Немає активного каналу доставки: жоден канал не підключений"],
     )
     failure: DeliveryFailure | None = Field(
         default=None,

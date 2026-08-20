@@ -11,6 +11,7 @@ import {
   RANGE_TO,
   type CategoryFilterLabels,
 } from "./category-params";
+import { EMPTY_LOCATION_NAMES, locationLabel, numericParam, type LocationNames } from "./locations";
 
 /**
  * Міст між формою фільтра і `FilterParams` бекенду.
@@ -42,6 +43,7 @@ const EDITABLE_PARAM_KEYS = [
   "region_id",
   "city_id",
   "district_id",
+  "distance",
   "price_from",
   "price_to",
   "currency",
@@ -80,6 +82,9 @@ export function paramsToFormFields(
     region_id: asText(params?.region_id),
     city_id: asText(params?.city_id),
     district_id: asText(params?.district_id),
+    // `0` у `params` не зберігається (див. `formFieldsToParams`), тож сюди він
+    // прилітає хіба що з ручного виклику API — і тоді має бути видимим у полі.
+    distance: asText(params?.distance),
     price_from: asText(params?.price_from),
     price_to: asText(params?.price_to),
     currency: (params?.currency ?? "") as "" | Currency,
@@ -115,6 +120,10 @@ export function formFieldsToParams(values: FilterFormValues, base?: FilterParams
   apply("region_id", values.region_id);
   apply("city_id", values.city_id);
   apply("district_id", values.district_id);
+  // `0` ≡ «без радіуса» (§3.6.2 розвідки: `visible_total_count` при `0` і без
+  // параметра однаковий), тому нулем його не зберігаємо — прибираємо ключ. Та
+  // сама доктрина, що для `filter_bool_*`: «без фільтра» — відсутність ключа.
+  apply("distance", values.distance === 0 ? null : values.distance);
   apply("price_from", values.price_from);
   apply("price_to", values.price_to);
   apply("currency", values.currency);
@@ -131,10 +140,11 @@ export function formFieldsToParams(values: FilterFormValues, base?: FilterParams
     applyExtraParam(params, key, value);
   }
 
-  // Бекенд відхиляє район без міста — прибираємо разом із містом,
+  // Бекенд відхиляє район і радіус без міста — прибираємо разом із містом,
   // інакше очищення поля «місто» давало б 422 на ровному місці.
   if (params.city_id === undefined) {
     delete params.district_id;
+    delete params.distance;
   }
 
   return params as FilterParams;
@@ -183,10 +193,18 @@ const OWNER_TYPE_LABELS: Record<string, string> = { private: "приватні",
  * `labels` — довідник категорії, якщо він під рукою (сторінка списку тягне
  * його разом із фільтрами). Без нього категорійні фільтри показуються сирими
  * іменами OLX: гірше за переклад, але краще, ніж змовчати про задане звуження.
+ *
+ * `names` — назви категорії, області, міста й району (`filterLocationNames`).
+ * Без них — і для кожного окремого id, якого в довіднику не знайшлося, —
+ * лишається `#id`: те саме fail-open, що й для категорійних фільтрів. Місто
+ * без області має назву лише зрідка (довідник міст параметризований областю —
+ * див. докстрінг `filterLocationNames`), тож `#id` тут не виняток, а
+ * передбачений стан.
  */
 export function summarizeParams(
   params: FilterParams | undefined,
   labels: CategoryFilterLabels = {},
+  names: LocationNames = EMPTY_LOCATION_NAMES,
 ): ParamSummaryItem[] {
   if (!params) {
     return [];
@@ -199,9 +217,13 @@ export function summarizeParams(
   };
 
   push("запит", typeof params.query === "string" ? params.query : undefined);
-  push("категорія", params.category_id ? `#${params.category_id}` : undefined);
-  push("регіон", params.region_id ? `#${params.region_id}` : undefined);
-  push("місто", params.city_id ? `#${params.city_id}` : undefined);
+  push("категорія", locationLabel(numericParam(params, "category_id"), names.categories));
+  push("регіон", locationLabel(numericParam(params, "region_id"), names.regions));
+  push("місто", locationLabel(numericParam(params, "city_id"), names.cities));
+  // Район у зведенні досі не показувався взагалі — а це задане звуження, і
+  // мовчати про нього не можна так само, як про місто.
+  push("район", locationLabel(numericParam(params, "district_id"), names.districts));
+  push("радіус", formatDistance(params));
   push("ціна", formatPriceRange(params));
   push(
     "стан",
@@ -286,6 +308,16 @@ function describeGroup(
   }
   const values = (Array.isArray(raw) ? raw : [raw]).map((item) => String(item));
   return values.map((value) => known?.values?.[value] ?? value).join(", ") || undefined;
+}
+
+/**
+ * Радіус — «+30 км». `0` не показуємо: це «тільки моє місто», тобто рівно те,
+ * що вже сказав ярлик міста. Форма нуль і не зберігає (`formFieldsToParams`),
+ * але у `params` з ручного виклику API він трапитись може.
+ */
+function formatDistance(params: FilterParams): string | undefined {
+  const distance = numericParam(params, "distance");
+  return distance === undefined || distance === 0 ? undefined : `+${distance} км`;
 }
 
 function formatPriceRange(params: FilterParams): string | undefined {

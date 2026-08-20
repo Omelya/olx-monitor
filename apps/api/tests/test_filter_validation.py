@@ -216,6 +216,110 @@ async def test_district_without_city_is_rejected(
     assert response.status_code == 422
 
 
+# ───────────────────────────── радіус ──────────────────────────────
+
+
+async def test_distance_without_city_is_rejected(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Радіус без міста — гарантовані 400 від OLX (§3.6.3), ловимо їх у себе."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"query": "iphone", "distance": 30}),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+    assert error_code(response) == "validation_error"
+    assert "params" in _fields(response)
+
+
+async def test_distance_with_region_only_is_rejected(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Область як якір не годиться — OLX хоче саме `city_id` (§3.6.3)."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"region_id": 25, "distance": 50}),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+
+
+async def test_zero_distance_without_city_is_allowed(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """`0` — це «без радіуса» (§3.6.2), і в запит до OLX він не поїде взагалі."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"query": "iphone", "distance": 0}),
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+
+
+async def test_fractional_distance_is_rejected(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """`distance=10.5` OLX відхиляє 400-кою — «не ціле число» (§3.6.3)."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"city_id": 268, "distance": 10.5}),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+
+
+async def test_negative_distance_is_rejected(client: AsyncClient, headers: dict[str, str]) -> None:
+    """`distance=-5` — 400 `Distance be a digit greater or equal zero` (§3.6.3)."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"city_id": 268, "distance": -5}),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+
+
+async def test_distance_with_district_is_allowed(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Радіус разом із районом — дозволений, хоч і міряється від району (§3.6.4).
+
+    Технічно такий фільтр працює: 30 км від Печерського — це просто інше коло,
+    ніж 30 км від центру Києва (14927 проти 15373). Відхиляти його означало б
+    порушити наскрізне правило «збережені `params` не чіпаємо». Розводить їх
+    форма, де людині є кому пояснити різницю.
+    """
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"city_id": 268, "district_id": 11, "distance": 30}),
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+
+
+async def test_distance_survives_save_and_read(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Радіус має дожити до читання фільтра — і числом, а не рядком."""
+    created = await client.post(
+        "/filters",
+        json=filter_payload(params={"category_id": 85, "city_id": 268, "distance": 30}),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+
+    read = await client.get(f"/filters/{created.json()['id']}", headers=headers)
+
+    assert read.status_code == 200
+    assert read.json()["params"]["distance"] == 30
+
+
 async def test_unknown_param_key_is_rejected(client: AsyncClient, headers: dict[str, str]) -> None:
     """Друкарська помилка в назві параметра не має тихо осідати в БД.
 

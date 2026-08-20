@@ -277,6 +277,8 @@ async def test_test_letter_reaches_the_address(
     user = await db_session.get(User, int((await client.get("/me", headers=headers)).json()["id"]))
     assert user is not None
     channel = await make_email_channel(db_session, user)
+    # Лист підтвердження пошти акаунта з реєстрації — не той, який тут міряють.
+    mail.reset()
 
     response = await client.post(f"/channels/{channel.id}/test", headers=headers)
 
@@ -349,6 +351,7 @@ async def test_test_letter_on_a_foreign_channel_is_404(
     """Ізоляція користувачів: чужий канал — 404, і жодного листа."""
     channel_id = await _own_email_channel(client, db_session, "owner-mail@example.com")
     attacker = await create_user_with_tokens(client, "thief-mail@example.com")
+    mail.reset()
 
     response = await client.post(
         f"/channels/{channel_id}/test", headers=auth_headers(attacker["access_token"])

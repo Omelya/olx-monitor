@@ -9,9 +9,17 @@
 
 **Навіщо взагалі підтвердження.** Без нього користувач вписує будь-яку чужу
 адресу й починає слати туди оголошення від нашого імені — тобто сервіс стає
-готовим інструментом розсилання спаму, а домен банять. Адреса реєстрації
-підтвердженою теж не вважається: підтвердження пошти при реєстрації ми не
-робили (беклог хвилі 1), і вважати її доведеною було б самообманом.
+готовим інструментом розсилання спаму, а домен банять.
+
+**Адреса реєстрації — єдиний виняток, і лише підтверджена.** Відколи пошту
+акаунта підтверджують окремо (`app/services/email_verification.py`), доказ
+доступу до неї в нас є — той самий одноразовий код у листі, з тими самими
+гарантіями. Тому підтверджений користувач, який подає у формі сповіщень свою ж
+адресу логіна, отримує канал **одразу, без другого листа**
+(`ChannelService.issue_email_confirmation`), а в момент підтвердження акаунта
+ми підбираємо непідтверджене запрошення на ту саму адресу, якщо воно висить
+(`confirm_invitation` нижче). Для будь-якої **іншої** адреси не змінилося
+нічого: лист і перехід за посиланням обов'язкові.
 
 Гарантії — ті самі, що в прив'язці Telegram:
 
@@ -86,6 +94,28 @@ async def confirm_email_address(session: AsyncSession, *, token: str) -> Confirm
         logger.info("Підтвердження пошти: код прострочений (user_id=%s)", invitation.user_id)
         return ConfirmResult(status=ConfirmStatus.EXPIRED)
 
+    await confirm_invitation(session, invitation)
+    await session.commit()
+
+    logger.info("Пошту підтверджено: user_id=%s", invitation.user_id)
+    return ConfirmResult(status=ConfirmStatus.CONFIRMED, email=invitation.email)
+
+
+async def confirm_invitation(session: AsyncSession, invitation: EmailAddress) -> None:
+    """Перетворити запрошення на підтверджену адресу й увімкнути канал.
+
+    Входів у цю дію три, і всі мають лишити базу в однаковому стані: перехід за
+    посиланням із листа (`confirm_email_address` вище), підтвердження пошти
+    **акаунта**, яке заразом підбирає непідтверджене запрошення на ту саму
+    адресу (`app/services/email_verification.py`), і підключення власної
+    підтвердженої адреси логіна без листа (`ChannelService`). Другий екземпляр
+    цієї логіки, який робить «майже те саме», рано чи пізно дав би активний
+    канал без `confirmed_at` — тобто розсилку на непідтверджену адресу.
+
+    Транзакцію не закриває навмисно: підтвердження акаунта записує в тій самій
+    транзакції ще й `users.email_verified_at`, і розривати це на два коміти
+    означало б залишити при збої акаунт підтвердженим, а канал — ні.
+    """
     # Адреса в користувача одна: підтвердивши нову, він замінює стару, а не
     # починає отримувати два однакові листи на кожну новинку.
     await session.execute(
@@ -97,12 +127,7 @@ async def confirm_email_address(session: AsyncSession, *, token: str) -> Confirm
     invitation.confirm_token = None
     invitation.confirm_token_expires_at = None
     await session.flush()
-
     await _activate_channel(session, invitation)
-    await session.commit()
-
-    logger.info("Пошту підтверджено: user_id=%s", invitation.user_id)
-    return ConfirmResult(status=ConfirmStatus.CONFIRMED, email=invitation.email)
 
 
 async def unsubscribe_by_token(session: AsyncSession, *, token: str) -> str | None:

@@ -22,20 +22,47 @@ import {
 /**
  * Форма «підключити пошту».
  *
- * Каналу після відправки ще немає — є лише лист із посиланням, тож форма
- * змінюється на «перевірте пошту», а не на «готово». Обіцяти підключення до
- * підтвердження було б брехнею: до переходу за посиланням на цю адресу не піде
- * жодного сповіщення.
+ * Для чужої адреси каналу після відправки ще немає — є лише лист із
+ * посиланням, тож форма змінюється на «перевірте пошту», а не на «готово».
+ * Обіцяти підключення до підтвердження було б брехнею: до переходу за
+ * посиланням на цю адресу не піде жодного сповіщення.
+ *
+ * `accountEmail` — адреса, якою людина увійшла; сторінка передає її пропом, бо
+ * компонент клієнтський і сесії не бачить. Підставлену адресу видно й словами в
+ * описі поля — інакше вона виглядала б як щось, що ввели за людину без спитку.
+ *
+ * `accountEmailVerified` міняє **обіцянку форми**, а не її вигляд: для
+ * підтвердженої пошти акаунта листа не буде взагалі — канал з'явиться одразу
+ * (доступ до цієї скриньки вже доведено підтвердженням акаунта, див.
+ * `app/services/email_link.py`). Для будь-якої іншої адреси все як було: лист
+ * і перехід за посиланням.
  */
-export function ConnectEmail() {
+export function ConnectEmail({
+  accountEmail,
+  accountEmailVerified = false,
+}: {
+  accountEmail?: string;
+  accountEmailVerified?: boolean;
+}) {
   const router = useRouter();
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  // Чи стоїть у полі підставлена адреса акаунта. Керує лише текстом опису й
+  // кнопкою-перемикачем: саме значення поля живе в react-hook-form.
+  const [usingAccountEmail, setUsingAccountEmail] = useState(Boolean(accountEmail));
 
   const form = useForm<EmailChannelInput, unknown, EmailChannelValues>({
     resolver: zodResolver(emailChannelSchema),
-    defaultValues: { email: "" },
+    defaultValues: { email: accountEmail ?? "" },
   });
+
+  /** Перемкнути поле між поштою акаунта й довільною адресою. */
+  const switchAccountEmail = (enabled: boolean) => {
+    setUsingAccountEmail(enabled);
+    form.clearErrors("email");
+    form.setValue("email", enabled ? (accountEmail ?? "") : "", { shouldDirty: true });
+    form.setFocus("email");
+  };
 
   const onSubmit = async (values: EmailChannelValues) => {
     setFormError(null);
@@ -54,6 +81,12 @@ export function ConnectEmail() {
       setFormError(result.message);
       return;
     }
+    if (result.confirmation.confirmed) {
+      // Листа не було — канал уже є. Сторінка має показати його карткою, а не
+      // «перевірте пошту»: перевіряти нічого.
+      router.refresh();
+      return;
+    }
     setSentTo(result.confirmation.email);
   };
 
@@ -70,7 +103,10 @@ export function ConnectEmail() {
             type="button"
             onClick={() => {
               setSentTo(null);
-              form.reset();
+              // Одну адресу вже спробували — друга напевно інша, тож поле
+              // лишається порожнім, а не з поштою акаунта.
+              form.reset({ email: "" });
+              setUsingAccountEmail(false);
             }}
             className="text-foreground underline underline-offset-4"
           >
@@ -93,7 +129,39 @@ export function ConnectEmail() {
             inputMode="email"
             autoComplete="email"
             placeholder="you@example.com"
-            description="Ми надішлемо лист із посиланням — доки не підтвердите, нічого не надсилаємо."
+            description={
+              usingAccountEmail ? (
+                <>
+                  Підставили пошту вашого акаунта.{" "}
+                  {accountEmailVerified
+                    ? "Вона вже підтверджена, тому листа не буде — сповіщення почнуть приходити одразу."
+                    : "Ми все одно надішлемо лист із посиланням — доки не підтвердите, нічого не надсилаємо."}{" "}
+                  <button
+                    type="button"
+                    onClick={() => switchAccountEmail(false)}
+                    className="text-foreground underline underline-offset-4"
+                  >
+                    Ввести іншу адресу
+                  </button>
+                </>
+              ) : (
+                <>
+                  Ми надішлемо лист із посиланням — доки не підтвердите, нічого не надсилаємо.
+                  {accountEmail ? (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        onClick={() => switchAccountEmail(true)}
+                        className="text-foreground underline underline-offset-4"
+                      >
+                        Використати пошту акаунта
+                      </button>
+                    </>
+                  ) : null}
+                </>
+              )
+            }
           />
         </FieldGroup>
         <Button
@@ -107,9 +175,17 @@ export function ConnectEmail() {
           ) : (
             <MailIcon aria-hidden data-icon="inline-start" />
           )}
-          {form.formState.isSubmitting ? "Надсилаємо…" : "Надіслати підтвердження"}
+          {submitLabel(form.formState.isSubmitting, usingAccountEmail && accountEmailVerified)}
         </Button>
       </form>
     </FormProvider>
   );
+}
+
+/** Підпис кнопки: «надіслати лист» чи «підключити одразу» — це різні обіцянки. */
+function submitLabel(submitting: boolean, direct: boolean): string {
+  if (submitting) {
+    return direct ? "Підключаємо…" : "Надсилаємо…";
+  }
+  return direct ? "Підключити пошту" : "Надіслати підтвердження";
 }

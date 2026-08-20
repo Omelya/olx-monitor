@@ -29,9 +29,17 @@ from app.mail.errors import (
     MailRejectedError,
     MailTemporaryError,
 )
-from app.mail.links import CONFIRM_PATH, UNSUBSCRIBE_PATH, confirm_url, unsubscribe_url
+from app.mail.links import (
+    CONFIRM_PATH,
+    UNSUBSCRIBE_PATH,
+    VERIFY_PATH,
+    confirm_url,
+    unsubscribe_url,
+    verify_url,
+)
 from app.mail.messages import (
     PHOTO_SIZE,
+    build_account_verification_email,
     build_confirmation_email,
     build_listing_email,
     build_test_email,
@@ -50,6 +58,7 @@ __all__ = [
     "CONFIRM_PATH",
     "PHOTO_SIZE",
     "UNSUBSCRIBE_PATH",
+    "VERIFY_PATH",
     "MailAuthError",
     "MailConfigError",
     "MailError",
@@ -60,6 +69,7 @@ __all__ = [
     "MailTransport",
     "OutgoingEmail",
     "SmtpTransport",
+    "build_account_verification_email",
     "build_confirmation_email",
     "build_listing_email",
     "build_mime",
@@ -68,4 +78,5 @@ __all__ = [
     "confirm_url",
     "unsubscribe_headers",
     "unsubscribe_url",
+    "verify_url",
 ]

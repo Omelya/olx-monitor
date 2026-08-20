@@ -268,6 +268,46 @@ REGISTER_PER_ACCOUNT: Final = RateLimitRule(
     private=True,
 )
 
+#: Зміна пароля, вимір користувача. Ендпоінт перевіряє поточний пароль, тобто
+#: це та сама поверхня для перебору, що й `/auth/login`, — тільки атакуючий уже
+#: має access-токен. Без ліміту викрадений токен перетворювався б на офлайн-
+#: оракул: 15 хвилин життя токена вистачить на дуже багато спроб.
+#: Вимір саме за користувачем (id із токена), а не за email: тут особу вже
+#: встановлено, приховувати існування акаунта нема від кого.
+PASSWORD_CHANGE_PER_USER: Final = RateLimitRule(
+    "password-change:user",
+    settings.password_change_rate_limit_per_user,
+    settings.password_change_rate_limit_window_seconds,
+)
+
+#: Той самий ендпоінт за IP: пачка вкрадених токенів з однієї машини не має
+#: обходити акаунтний ліміт простим перемиканням між жертвами.
+PASSWORD_CHANGE_PER_IP: Final = RateLimitRule(
+    "password-change:ip",
+    settings.password_change_rate_limit_per_ip,
+    settings.password_change_rate_limit_window_seconds,
+)
+
+#: Відновлення видаленого акаунта, вимір «до кого». `POST /auth/restore`
+#: перевіряє пароль так само, як логін, — тобто це друга така сама поверхня
+#: для перебору, і без власного ліміту вона просто обходила б перший.
+#: Рахується **надісланий** email, а не знайдений користувач: інакше саме
+#: спрацювання ліміту розповідало б, що видалений акаунт із такою адресою є.
+ACCOUNT_RESTORE_PER_ACCOUNT: Final = RateLimitRule(
+    "restore:account",
+    settings.account_restore_rate_limit_per_account,
+    settings.account_restore_rate_limit_window_seconds,
+    private=True,
+)
+
+#: Той самий ендпоінт за IP — з тією ж роллю, що й у логіні: спіймати перебір
+#: по багатьох адресах з однієї машини.
+ACCOUNT_RESTORE_PER_IP: Final = RateLimitRule(
+    "restore:ip",
+    settings.account_restore_rate_limit_per_ip,
+    settings.account_restore_rate_limit_window_seconds,
+)
+
 #: Видача кодів прив'язки Telegram, вимір користувача. Кожен виклик гасить
 #: попередній код, тож нескінченна видача — це ще й спосіб не дати людині
 #: прив'язати бота.

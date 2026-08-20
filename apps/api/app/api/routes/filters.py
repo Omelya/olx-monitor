@@ -1,4 +1,4 @@
-"""`/filters/*` — CRUD фільтрів користувача.
+"""`/filters/*` — CRUD фільтрів користувача та стрічка знайдених оголошень.
 
 Кожен маршрут отримує власника з токена (`CurrentUser`) і передає його id у
 сервіс. Ідентифікатор із URL сам по собі нічого не відкриває: якщо фільтр
@@ -14,13 +14,25 @@
   користувач його не міняв — змінився OLX;
 * довідник **недоступний** → перевірка мовчки пропускається, бо падіння чужого
   API не має ламати наш CRUD.
+
+**`GET /{id}/listings` — стрічка знайденого — теж тут**, хоч віддає вона
+оголошення, а не фільтр: це під-ресурс конкретного фільтра, і власника йому
+перевіряють тим самим `get_owned`, що й решті маршрутів. Пагінація в ній
+курсорна, а не `limit`/`offset`, як в історії сповіщень — чому саме так,
+розписано в `app/services/filter_listings.py`.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Path, Response, status
+from fastapi import APIRouter, Path, Query, Response, status
 
-from app.api.deps import CurrentUser, FilterServiceDep, FilterValueValidatorDep
+from app.api.deps import (
+    CurrentUser,
+    FilterListingServiceDep,
+    FilterServiceDep,
+    FilterValueValidatorDep,
+    VerifiedUser,
+)
 from app.core.config import settings
 from app.core.errors import error_responses
 from app.models import Filter
@@ -31,6 +43,7 @@ from app.schemas.filter import (
     FilterRead,
     FilterUpdate,
 )
+from app.schemas.filter_listing import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, FilterListingPage
 from app.services.filter_values import FilterValueValidator
 
 router = APIRouter(prefix="/filters", tags=["filters"])
@@ -41,6 +54,16 @@ FilterId = Path(description="Ідентифікатор фільтра", ge=1, e
 _OWNERSHIP_NOTE = (
     "\n\nФільтр іншого користувача дає **404**, а не 403 — щоб не можна було "
     "перебором id дізнатися, що такий об'єкт існує."
+)
+
+#: Гейт підтвердженої пошти — тільки на створенні. Решта маршрутів фільтра
+#: (читання, редагування, вимикання, видалення) працює й без підтвердження:
+#: людина має могти прибрати за собою.
+_VERIFIED_NOTE = (
+    "\n\n⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом "
+    "`email_not_verified`. Лист замовляється в `POST /me/email/verification`. "
+    "Це єдиний маршрут фільтрів із такою вимогою — редагувати, вимикати й "
+    "видаляти наявні фільтри можна й без підтвердження."
 )
 
 #: Теж повторюється — у всіх маршрутів, що віддають `FilterRead`.
@@ -97,17 +120,18 @@ async def list_filters(
         "на невідоме значення відповідає `200` і **порожньою видачею**, тобто без цієї "
         "перевірки фільтр виглядав би робочим і мовчки не знаходив би нічого. Якщо "
         "довідник саме зараз недоступний, перевірка пропускається — падіння OLX не має "
-        "блокувати створення фільтра." + _WARNINGS_NOTE
+        "блокувати створення фільтра." + _WARNINGS_NOTE + _VERIFIED_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_403_FORBIDDEN,
         status.HTTP_409_CONFLICT,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
     ),
 )
 async def create_filter(
     payload: FilterCreate,
-    user: CurrentUser,
+    user: VerifiedUser,
     filters: FilterServiceDep,
     validator: FilterValueValidatorDep,
 ) -> FilterRead:
@@ -238,3 +262,56 @@ async def delete_filter(
 ) -> Response:
     await filters.delete(user.id, filter_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+CursorQuery = Query(
+    default=None,
+    description=(
+        "Курсор із `next_cursor` попередньої відповіді. Без нього віддається початок "
+        "стрічки. Непрозорий рядок — розбирати його на клієнті не можна."
+    ),
+    examples=["MjAyNi0wOC0xM1QxODozMDowMCswMDowMHwxNDI"],
+)
+ListingsLimitQuery = Query(
+    default=DEFAULT_PAGE_SIZE,
+    description="Скільки оголошень повернути",
+    ge=1,
+    le=MAX_PAGE_SIZE,
+)
+
+
+@router.get(
+    "/{filter_id}/listings",
+    response_model=FilterListingPage,
+    summary="Оголошення, знайдені фільтром",
+    description=(
+        "Усе, що цей фільтр колись знайшов, — найсвіжіші знахідки згори, порціями під "
+        "нескінченне підвантаження.\n\n"
+        "⚠️ **Пагінація тут курсорна, а не `limit`/`offset`, як у `/notifications`** — і це "
+        "навмисна відмінність. Стрічка поповнюється **згори**: поки людина гортає, воркер "
+        "дописує нові збіги. `offset` рахує номер рядка від початку вибірки, тож кожна "
+        "вставка згори зсуває вікно — рядки дублюються або пропадають. Курсор описує "
+        "**місце** в порядку `(matched_at, id)`, і вставки згори на нього не впливають.\n\n"
+        "Як гортати: перший запит — без `cursor`; далі передавати `next_cursor` з попередньої "
+        "відповіді, доки він не стане `null` — це кінець стрічки. Сам курсор **непрозорий**: "
+        "його формат внутрішній, розбирати чи складати його на клієнті не можна. Нечитаний "
+        "курсор — **422** з кодом `invalid_cursor`.\n\n"
+        "`total` тут немає: нескінченне підвантаження його не показує, а рахувати його "
+        "довелося б окремим запитом на кожну порцію — і все одно застарілим до наступної.\n\n"
+        "Порожній список — **нормальна відповідь**: щойно створений фільтр ще нічого не "
+        "знайшов. 404 стосується лише самого фільтра." + _OWNERSHIP_NOTE
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_404_NOT_FOUND,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ),
+)
+async def list_filter_listings(
+    user: CurrentUser,
+    listings: FilterListingServiceDep,
+    filter_id: int = FilterId,
+    cursor: str | None = CursorQuery,
+    limit: int = ListingsLimitQuery,
+) -> FilterListingPage:
+    return await listings.page(user.id, filter_id, cursor=cursor, limit=limit)

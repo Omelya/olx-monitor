@@ -21,11 +21,20 @@ from app.core.config import settings
 #: Сторінки фронтенду. Публічні (не за автентифікацією) — див. `middleware.ts`.
 CONFIRM_PATH = "/email/confirm"
 UNSUBSCRIBE_PATH = "/email/unsubscribe"
+#: Підтвердження пошти **акаунта** — окрема сторінка й окремий код. Плутати її
+#: з `/email/confirm` не можна: та підтверджує адресу для сповіщень, ця —
+#: доводить, що скринька, якою людина увійшла, справді її.
+VERIFY_PATH = "/email/verify"
 
 
 def confirm_url(token: str) -> str:
     """Посилання підтвердження адреси."""
     return f"{settings.web_url}{CONFIRM_PATH}?token={quote(token, safe='')}"
+
+
+def verify_url(token: str) -> str:
+    """Посилання підтвердження пошти акаунта."""
+    return f"{settings.web_url}{VERIFY_PATH}?token={quote(token, safe='')}"
 
 
 def unsubscribe_url(token: str) -> str:

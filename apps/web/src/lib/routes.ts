@@ -6,7 +6,10 @@ export const FILTERS_ROUTE = "/filters";
 export const NEW_FILTER_ROUTE = "/filters/new";
 export const CHANNELS_ROUTE = "/channels";
 export const HISTORY_ROUTE = "/history";
+export const SETTINGS_ROUTE = "/settings";
 export const EMAIL_CONFIRM_ROUTE = "/email/confirm";
+/** Підтвердження пошти **акаунта** — не плутати з `/email/confirm` (адреса сповіщень). */
+export const EMAIL_VERIFY_ROUTE = "/email/verify";
 export const EMAIL_UNSUBSCRIBE_ROUTE = "/email/unsubscribe";
 export const OFFLINE_ROUTE = "/offline";
 
@@ -15,6 +18,19 @@ export const DEFAULT_AUTHED_ROUTE = FILTERS_ROUTE;
 
 /** Маршрути тільки для неавторизованих: авторизованого звідси відкидає middleware. */
 export const GUEST_ROUTES = [LOGIN_ROUTE, REGISTER_ROUTE] as const;
+
+/**
+ * Причини, з якими застосунок сам приводить людину на `/login`.
+ *
+ * Обидві означають одне: **токени в куках більше не працюють**, хоч і
+ * виглядають придатними. `expired` ставить той, хто отримав 401 від бекенда
+ * (middleware після відмови в оновленні, `apiQuery` під час рендеру, Server
+ * Action), `deleted` — видалення власного акаунта.
+ *
+ * Перелік потрібен саме middleware: без нього авторизованого з `/login` він
+ * відкидає назад у застосунок, і виходить цикл (див. його докстрінг).
+ */
+export const SESSION_ENDED_REASONS = ["expired", "deleted"] as const;
 
 /**
  * Маршрути, відкриті **всім** — і гостю, і авторизованому.
@@ -30,10 +46,28 @@ export const GUEST_ROUTES = [LOGIN_ROUTE, REGISTER_ROUTE] as const;
  * кешовану відповідь на `redirected`, а таку не можна віддати з
  * `respondWith()` на навігацію — офлайн-сторінка просто не показалася б.
  */
-export const PUBLIC_ROUTES = [EMAIL_CONFIRM_ROUTE, EMAIL_UNSUBSCRIBE_ROUTE, OFFLINE_ROUTE] as const;
+export const PUBLIC_ROUTES = [
+  EMAIL_CONFIRM_ROUTE,
+  EMAIL_VERIFY_ROUTE,
+  EMAIL_UNSUBSCRIBE_ROUTE,
+  OFFLINE_ROUTE,
+] as const;
 
+/** Форма редагування фільтра. */
 export function filterRoute(id: number): string {
   return `${FILTERS_ROUTE}/${id}`;
+}
+
+/**
+ * Стрічка оголошень фільтра — усе, що він знайшов.
+ *
+ * Окремий сегмент під формою редагування, а не `?tab=`: це різні сторінки з
+ * різними даними, і посилання на стрічку має пережити пересилання та «назад».
+ * Клік на назву фільтра в списку веде саме сюди, а редагування лишилося за
+ * олівцем — читають стрічку значно частіше, ніж правлять умову.
+ */
+export function filterListingsRoute(id: number): string {
+  return `${FILTERS_ROUTE}/${id}/listings`;
 }
 
 /**

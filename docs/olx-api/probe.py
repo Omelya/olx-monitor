@@ -768,6 +768,154 @@ def probe_html_fallback(cache: bool) -> None:
                     trim_data=None)
 
 
+def probe_distance(cache: bool) -> None:
+    """Is there a native radius filter — "my city and N km around it" (README §3.6)?
+
+    Judged the same way as every other group: an unknown top-level parameter is
+    answered with 200 and silently dropped (§3.2), so only a changed
+    `visible_total_count` (vtc) proves anything. Four candidate names are probed
+    against a Kyiv baseline; the winner is then mapped out in full.
+
+    The name is not guessed: OLX's own web UI spells the radius `search[dist]=30`
+    in the page URL, and the API translates that family to bare parameters
+    (`search[district_id]` -> `district_id`), which is what points at `distance`.
+    """
+    print("\n== distance / radius filter ==")
+    f = lambda p, q=None: fetch(p, q, use_cache=cache)  # noqa: E731
+
+    cat, city, district = 85, 268, 11  # smartphones, Kyiv, Pecherskyi
+    findings: dict = {}
+
+    def vtc(label: str, extra, *, keep: bool = False):
+        """One probe against the Kyiv/category-85 anchor; prints and returns vtc."""
+        params = {"category_id": cat, "limit": 50 if keep else 1}
+        params.update(extra)
+        res = f("/api/v1/offers/", params)
+        data = as_json(res)
+        count = ((data or {}).get("metadata") or {}).get("visible_total_count")
+        note = f"vtc={count}"
+        if res["status"] != 200:
+            # A 400 here is a *result*: `distance` is one of the very few
+            # parameters OLX validates strictly (§3.2 exception).
+            note = ((data or {}).get("error") or {}).get("detail", res["body"][:70])
+        report(label, res, note=note)
+        return count, data
+
+    def outcome(label: str, extra) -> dict:
+        """Same probe, but recorded as status + vtc/error — for the 400 cases."""
+        count, data = vtc(label, extra)
+        if count is not None:
+            return {"http_status": 200, "visible_total_count": count}
+        return {"http_status": 400, "error": (data or {}).get("error")}
+
+    # ------------------------------------------------- 1. which name is real
+    print("\n  -- candidate names (baseline = Kyiv, no radius) --")
+    base, _ = vtc("city=268 baseline", {"city_id": city})
+    names = {}
+    for name in ("distance", "dist", "radius", "search[dist]", "d"):
+        small, _ = vtc(f"{name}=5", {"city_id": city, name: 5})
+        big, _ = vtc(f"{name}=100", {"city_id": city, name: 100})
+        works = small != base or big != base
+        names[name] = {"vtc_5": small, "vtc_100": big, "changes_the_result_set": works}
+        print(f"       {name:<14} -> {'WORKS' if works else 'ignored (silently dropped)'}")
+    findings["candidate_names"] = names
+    findings["baseline_no_param"] = base
+
+    # ------------------------------------------- 2. units, range, monotonicity
+    # The web dropdown offers 0/2/5/10/15/30/50/75/100 km, but the API is not
+    # limited to that list — arbitrary integers are accepted (42, 101, 1000).
+    print("\n  -- value curve (km) --")
+    curve = {}
+    for value in (0, 1, 2, 3, 5, 7, 10, 15, 30, 42, 50, 75, 99, 100, 101, 200, 1000):
+        curve[str(value)], _ = vtc(f"distance={value}", {"city_id": city, "distance": value})
+    findings["value_curve_kyiv_cat85"] = curve
+    monotonic = all(
+        (curve[a] or 0) <= (curve[b] or 0)
+        for a, b in zip(list(curve)[:-1], list(curve)[1:])
+    )
+    print(f"       monotonic (bigger radius never returns fewer): {monotonic}")
+    findings["monotonic"] = monotonic
+
+    # ------------------------------------------------------ 3. what it anchors on
+    print("\n  -- anchor: distance needs a city --")
+    findings["requires_city_id"] = {
+        key: outcome(label, extra)
+        for key, label, extra in (
+            ("no_geo", "no geo + distance=50", {"distance": 50}),
+            ("region_only", "region only + distance=50", {"region_id": 25, "distance": 50}),
+            ("city", "city + distance=50", {"city_id": city, "distance": 50}),
+        )
+    }
+
+    # With a district set, the radius is measured from the DISTRICT, not the
+    # city: district+d=30 (14927) stays below city+d=30 (15373).
+    print("\n  -- district wins over city as the anchor --")
+    anchor = {}
+    anchor["district_only"], _ = vtc("district=11", {"city_id": city, "district_id": district})
+    for value in (5, 30):
+        anchor[f"district_d{value}"], _ = vtc(
+            f"district=11 distance={value}",
+            {"city_id": city, "district_id": district, "distance": value},
+        )
+    anchor["city_d30"], _ = vtc("city distance=30", {"city_id": city, "distance": 30})
+    findings["district_overrides_city_as_anchor"] = anchor
+
+    # ---------------------------------------------------- 4. invalid values
+    print("\n  -- invalid values (this parameter IS validated) --")
+    findings["invalid_values"] = {
+        (value or "(empty)"): outcome(f"distance={value!r}", {"city_id": city, "distance": value})
+        for value in ("-5", "abc", "10.5", "")
+    }
+
+    # A small town, to show this is not a big-city quirk: at 100 km Bila Tserkva
+    # swallows Kyiv, and the count jumps ~36x. Relevant when sizing the traffic.
+    print("\n  -- small city: Bila Tserkva (60) --")
+    small: dict = {}
+    for value in (None, 0, 10, 50, 100):
+        extra = {"city_id": 60} if value is None else {"city_id": 60, "distance": value}
+        small["base" if value is None else str(value)], _ = vtc(
+            f"city=60 distance={value}", extra
+        )
+    findings["small_city_bila_tserkva_60"] = small
+
+    # ------------------------------- 5. the decisive evidence: data[] contents
+    # vtc alone cannot show *which* offers were added. Neighbouring towns show
+    # up, and at 100 km the selection crosses the region border.
+    print("\n  -- result-set contents (cities and regions in data[]) --")
+    contents = {}
+    for label, extra in (
+        ("no_distance", {}),
+        ("distance_30", {"distance": 30}),
+        ("distance_100", {"distance": 100}),
+    ):
+        count, data = vtc(
+            f"contents: {label}",
+            {"city_id": city, "sort_by": "created_at:desc", **extra},
+            keep=True,
+        )
+        cities: dict[str, int] = {}
+        regions: dict[str, int] = {}
+        for offer in (data or {}).get("data") or []:
+            loc = offer.get("location") or {}
+            name = (loc.get("city") or {}).get("name")
+            cities[name] = cities.get(name, 0) + 1
+            region = (loc.get("region") or {}).get("name")
+            regions[region] = regions.get(region, 0) + 1
+        print(f"       cities:  {cities}")
+        print(f"       regions: {regions}")
+        contents[label] = {"visible_total_count": count,
+                           "cities_in_data": cities, "regions_in_data": regions}
+    findings["result_set_contents"] = contents
+
+    save_sample("search-distance.json",
+                {"_note": "Does /api/v1/offers/ support a distance/radius filter. Judged by "
+                          "metadata.visible_total_count and the contents of data[], never by "
+                          "the HTTP status (README §3.2). See README §3.6.",
+                 "anchor": {"category_id": cat, "city_id": city, "city": "Київ"},
+                 **findings},
+                trim_data=None)
+
+
 GROUPS = {
     "offers": probe_offers,
     "single": probe_single,
@@ -776,6 +924,7 @@ GROUPS = {
     "multivalue": probe_multivalue,
     "protection": probe_protection,
     "html": probe_html_fallback,
+    "distance": probe_distance,
 }
 
 
