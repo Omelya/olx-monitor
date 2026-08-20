@@ -587,6 +587,11 @@ make test-web   # apps/web: node --test
 `server-only` (мапінг параметрів фільтра в стислий опис, назви гео замість
 `#id`). Усе, що потребує браузера чи сервера, лишається e2e.
 
+У CI цей набір ганяє джоба `web` (`.github/workflows/ci.yml`) кроком `node
+--test` — поруч із `eslint`, `prettier --check` і `tsc --noEmit`, на тому ж
+Node 22 з `NODE_VERSION`. Контейнер там не потрібен: ні БД, ні API ці тести не
+піднімають, а стирання типів і резолвер аліасів дає сам Node.
+
 ### E2e-тести фронтенду (Playwright)
 
 ```bash
