@@ -26,6 +26,7 @@ def test_every_filter_field_maps_to_its_olx_name() -> None:
         region_id=25,
         city_id=268,
         district_id=17,
+        distance=30,
         price_from=5000,
         price_to=20000,
         currency=Currency.UAH,
@@ -40,6 +41,7 @@ def test_every_filter_field_maps_to_its_olx_name() -> None:
         "region_id": "25",
         "city_id": "268",
         "district_id": "17",
+        "distance": "30",
         "filter_float_price:from": "5000",
         "filter_float_price:to": "20000",
         "currency": "UAH",
@@ -66,6 +68,28 @@ def test_state_list_is_indexed() -> None:
         "filter_enum_state[0]": "new",
         "filter_enum_state[1]": "used",
     }
+
+
+def test_distance_goes_as_is_in_kilometres() -> None:
+    """`distance` зветься так само в нас і в OLX — окремого мапінгу немає (§3.6.1).
+
+    Ім'я тут не дрібниця: веб OLX пише радіус в адресі як `search[dist]=30`, і
+    саме `dist`/`radius`/`search[dist]` розвідка перевірила — усі чотири дали
+    200 і **не змінили вибірки** (§3.2). Помилитися можна тихо, тож звіряємо
+    зібраний набір.
+    """
+    params = FilterParams(city_id=268, distance=30)
+
+    assert build_search_params(params) == {"city_id": "268", "distance": "30"}
+
+
+def test_zero_distance_is_not_sent() -> None:
+    """`distance=0` ≡ відсутність параметра (§3.6.2) — ключ не кладемо взагалі.
+
+    Та сама доктрина, що для `filter_bool_*`: «без фільтра» — це відсутність
+    ключа, а не нуль у ньому.
+    """
+    assert build_search_params(FilterParams(city_id=268, distance=0)) == {"city_id": "268"}
 
 
 def test_empty_state_list_means_no_restriction() -> None:
@@ -169,6 +193,27 @@ def test_round_trip_build_then_validate(extra: dict[str, object]) -> None:
     round_tripped = FilterParams.model_validate(built)
 
     assert round_tripped.category_id == 108
+
+
+def test_distance_uses_the_only_name_that_changed_the_result_set(
+    distance_probes: dict[str, Any],
+) -> None:
+    """Ім'я радіуса звіряється зі зразком розвідки, а не з нашою пам'яттю.
+
+    Розвідка перевірила п'ять кандидатів (`distance`, `dist`, `radius`,
+    `search[dist]`, `d`) — усі п'ять дали 200, і рівно один змінив
+    `visible_total_count` (§3.6.1). Тобто одруківка тут не впаде тестом на
+    «запит пройшов»: єдиний надійний еталон — той самий зразок.
+    """
+    probes = distance_probes["candidate_names"]
+    working = {name for name, probe in probes.items() if probe["changes_the_result_set"]}
+    assert working == {"distance"}, "зразок розвідки змінився — перечитай §3.6.1"
+
+    built = build_search_params(FilterParams(city_id=268, distance=30))
+
+    assert working <= built.keys()
+    # Решта кандидатів — тиха пастка §3.2: 200 і жодного впливу на вибірку.
+    assert not (probes.keys() - working) & built.keys()
 
 
 def test_paging_and_return_filters_are_optional() -> None:

@@ -1552,6 +1552,7 @@ export interface components {
      *       "category_id": 85,
      *       "city_id": 268,
      *       "currency": "UAH",
+     *       "distance": 30,
      *       "owner_type": "private",
      *       "price_from": 5000,
      *       "price_to": 20000,
@@ -1593,6 +1594,12 @@ export interface components {
        * @example 17
        */
       district_id?: number | null;
+      /**
+       * Distance
+       * @description Радіус пошуку навколо міста, **кілометри**. Вимагає `city_id`: без нього OLX відповідає 400 `Distance without location not allowed` — `region_id` як якір не годиться. `0` та `null` рівнозначні («тільки моє місто»). Тільки ціле: дробове OLX відхиляє 400-кою.
+       * @example 30
+       */
+      distance?: number | null;
       /**
        * Price From
        * @description Ціна від, у валюті оголошення

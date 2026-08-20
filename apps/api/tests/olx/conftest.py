@@ -82,6 +82,13 @@ def filtered_response() -> dict[str, Any]:
 
 
 @pytest.fixture(scope="session")
+def distance_probes() -> dict[str, Any]:
+    """Проби радіуса (§3.6): які імена параметра справді змінюють вибірку."""
+    payload: dict[str, Any] = load_sample("search-distance")
+    return payload
+
+
+@pytest.fixture(scope="session")
 def liveness_states() -> dict[str, Any]:
     """200 / 410 / 404 поруч — основа трекінгу стану оголошення."""
     payload: dict[str, Any] = load_sample("offer-liveness-states")["outcomes"]
