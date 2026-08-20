@@ -25,6 +25,8 @@ from app.core.errors import AuthenticationError
 from app.core.rate_limit import (
     TELEGRAM_LINK_PER_IP,
     TELEGRAM_LINK_PER_USER,
+    WATCH_CREATE_PER_IP,
+    WATCH_CREATE_PER_USER,
     RateLimiter,
     client_ip,
     get_rate_limiter,
@@ -35,6 +37,7 @@ from app.core.token_store import TokenDenylist, get_token_denylist
 from app.mail import MailNotConfiguredError, MailTransport
 from app.mail import build_transport as build_mail_transport
 from app.models import User
+from app.olx import OlxClient
 from app.services import (
     AuthService,
     ChannelService,
@@ -42,6 +45,7 @@ from app.services import (
     FilterListingService,
     FilterService,
     NotificationService,
+    WatchService,
 )
 from app.services.auth import EmailNotVerifiedError
 from app.services.channels import WebPushUnavailableError
@@ -83,6 +87,33 @@ def get_channel_service(session: SessionDep) -> ChannelService:
 
 def get_notification_service(session: SessionDep) -> NotificationService:
     return NotificationService(session)
+
+
+async def get_watch_service(session: SessionDep) -> AsyncIterator[WatchService]:
+    """Стеження. Єдиний сервіс HTTP-шару з власним клієнтом до OLX.
+
+    Клієнт живе рівно на час запиту й закривається разом з ним — так само, як
+    транспорт Telegram вище. Обійтися без нього не вийде: `POST /watches`
+    зобов'язаний з'ясувати, чи оголошення взагалі існує, бо `listing_id` у
+    `listing_watches` — NOT NULL.
+
+    ⚠️ **Слот `OlxRequestSlot` тут навмисно НЕ береться** — і це рішення, а не
+    недогляд. Слот обмежує сумарний фоновий трафік воркера (опитування
+    фільтрів + трекінг), де «зачекати до наступного проходу» нічого не коштує.
+    Тут же на іншому кінці **чекає жива людина**, яка щойно вставила
+    посилання: поставити її в чергу за пачкою фонових запитів означало б
+    віддати таймаут замість стеження. Обсяг цього трафіку обмежений з іншого
+    боку — обмеженням частоти (`limit_watch_create`) і лімітом стежень на
+    користувача, тобто одним запитом на свідому дію людини, а не проходом по
+    сотнях рядків.
+
+    Створюється **на кожен запит до `/watches/*`**, включно з читанням, де OLX
+    не потрібен: клієнт — це лише `httpx.AsyncClient` без з'єднань до першого
+    запиту, тож ціна порожнього створення менша за ціну другої залежності й
+    розгалуження по маршрутах.
+    """
+    async with OlxClient() as olx:
+        yield WatchService(session, olx)
 
 
 def get_dictionary_service(redis: RedisDep) -> DictionaryService:
@@ -135,6 +166,7 @@ FilterListingServiceDep = Annotated[FilterListingService, Depends(get_filter_lis
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
+WatchServiceDep = Annotated[WatchService, Depends(get_watch_service)]
 
 
 def get_filter_value_validator(dictionaries: DictionaryServiceDep) -> FilterValueValidator:
@@ -215,3 +247,27 @@ async def limit_telegram_link(request: Request, user: CurrentUser, limiter: Rate
         (TELEGRAM_LINK_PER_USER, str(user.id)),
         (TELEGRAM_LINK_PER_IP, client_ip(request)),
     )
+
+
+async def _limit_watch_create(request: Request, user: CurrentUser, limiter: RateLimiterDep) -> None:
+    """Обмеження на створення стежень — залежність, за зразком link-token.
+
+    ⚠️ Причина тут інша, ніж у решти лімітів проєкту. Ті стережуть перебір
+    пароля або наш власний ресурс; `POST /watches` **ходить у чужий API**, і
+    без цієї межі він був би готовим способом ганяти OLX нашими руками — з
+    будь-якого підтвердженого акаунта, скільки завгодно разів. Виміри парні,
+    як і скрізь: користувач із токена й адреса з'єднання.
+
+    Ліміт лічить **спроби**, а не створені стеження, і це навмисно: у OLX ми
+    йдемо ще до того, як стало відомо, чи оголошення існує, тож невдала спроба
+    коштує чужому API рівно стільки ж, скільки вдала.
+    """
+    await limiter.guard(
+        (WATCH_CREATE_PER_USER, str(user.id)),
+        (WATCH_CREATE_PER_IP, client_ip(request)),
+    )
+
+
+#: Готова до підстановки в `dependencies=[...]` маршруту — щоб у самому
+#: маршруті не з'являвся другий імпорт `Depends` заради одного рядка.
+limit_watch_create = Depends(_limit_watch_create)
