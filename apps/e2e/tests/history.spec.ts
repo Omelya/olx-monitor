@@ -224,3 +224,52 @@ test.describe("Історія: чипси й пагінація", () => {
     await expect(page.getByRole("link", { name: "Підключити канал" })).toBeVisible();
   });
 });
+
+test.describe("Історія: джерело події", () => {
+  test("подія стеження видима й підписана не як фільтр", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Смартфони");
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Знайдено фільтром: iPhone 15 Pro",
+      price: 25000,
+      currency: "UAH",
+      ageSeconds: 120,
+    });
+    // Без `filterId` — джерелом стає стеження за оголошенням.
+    await seedNotification({
+      userId: account.id,
+      title: "Стежу сам: Canon EOS R6 Mark II body",
+      price: 62000,
+      currency: "UAH",
+      ageSeconds: 60,
+    });
+
+    await page.goto("/history");
+
+    await expect(page.getByRole("link", { name: /Стежу сам/ })).toBeVisible();
+    await expect(page.getByText("стеження за оголошенням")).toBeVisible();
+    // Рядок фільтра лишається рівно таким, як був, — і тільки в події фільтра.
+    await expect(page.getByText("фільтр «Смартфони»")).toBeVisible();
+    await expect(page.getByText("фільтр «Стежу сам")).toBeHidden();
+
+    await page.screenshot({ path: "screenshots/nw556-history-sources.png", fullPage: true });
+  });
+
+  test("вибірка за фільтром не показує подій стеження", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Тільки цей фільтр");
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Рядок фільтра",
+      price: 100,
+      currency: "UAH",
+    });
+    await seedNotification({ userId: account.id, title: "Рядок стеження", price: 200 });
+
+    await page.goto(`/history?filter_id=${filter.id}`);
+
+    await expect(page.getByRole("link", { name: "Рядок фільтра" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Рядок стеження" })).toBeHidden();
+  });
+});
