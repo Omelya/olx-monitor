@@ -35,6 +35,7 @@ from app.services import (
     AuthService,
     ChannelService,
     DictionaryService,
+    FilterListingService,
     FilterService,
     NotificationService,
 )
@@ -65,6 +66,10 @@ def get_auth_service(session: SessionDep, denylist: DenylistDep) -> AuthService:
 
 def get_filter_service(session: SessionDep) -> FilterService:
     return FilterService(session)
+
+
+def get_filter_listing_service(session: SessionDep) -> FilterListingService:
+    return FilterListingService(session)
 
 
 def get_channel_service(session: SessionDep) -> ChannelService:
@@ -121,6 +126,7 @@ def get_webpush_transport() -> WebPushTransport | None:
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
+FilterListingServiceDep = Annotated[FilterListingService, Depends(get_filter_listing_service)]
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
