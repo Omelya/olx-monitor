@@ -83,6 +83,7 @@ from app.models import (
     NotificationType,
     User,
 )
+from app.notifications import PriceShift
 from app.services.channels import ChannelService
 from app.services.price_drop import PriceDrop
 
@@ -513,6 +514,7 @@ def _payload(notification: Notification) -> NotificationPayload:
         source_kind=kind,
         photo_url=_first_photo(notification.listing),
         price_drop=_price_drop(notification),
+        price_shift=_price_shift(notification),
     )
 
 
@@ -546,6 +548,30 @@ def _price_drop(notification: Notification) -> PriceDrop | None:
             notification.event_key,
         )
     return drop
+
+
+def _price_shift(notification: Notification) -> PriceShift | None:
+    """Зміна ціни з ключа події `price_change` — і жодного зайвого запиту в базу.
+
+    Дослівно те саме рішення, що в `_price_drop()` вище, і навмисно те саме:
+    подія стеження несе обидві ціни в `event_key`, канал складає «було →
+    стало», не питаючи ні зліпків, ні сусідніх сповіщень.
+
+    Нечитабельний ключ — **не привід не доставити**: повідомлення піде в
+    загальному вигляді (з поточною ціною й без напрямку), а рядок у лозі
+    покаже, що саме зламалося. Мовчазна втрата сповіщення коштувала б людині
+    більше, ніж повідомлення без цінового блоку.
+    """
+    if notification.type is not NotificationType.PRICE_CHANGE:
+        return None
+    shift = PriceShift.parse(notification.event_key)
+    if shift is None:
+        logger.warning(
+            "Подія %s: ключ зміни ціни %r не читається — шлю як звичайне сповіщення",
+            notification.id,
+            notification.event_key,
+        )
+    return shift
 
 
 def _first_photo(listing: Listing) -> str | None:

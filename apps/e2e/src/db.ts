@@ -78,6 +78,18 @@ export type ListingStatus = "active" | "removed" | "unknown";
 export type DeliveryStatus = "pending" | "sent" | "failed";
 
 /**
+ * Типи подій — ті самі шість, що в `app/models/enums.py`. Перші два належать
+ * фільтрам, решта чотири — стеженням за окремим оголошенням.
+ */
+export type NotificationType =
+  | "new_listing"
+  | "price_drop"
+  | "price_change"
+  | "content_change"
+  | "listing_removed"
+  | "listing_restored";
+
+/**
  * Текст помилки, який записує сервіс доставки, коли надсилати нікуди.
  *
  * Мусить збігатися з `NO_CHANNEL_ERROR` у `app/services/delivery.py`, бо саме
@@ -113,6 +125,20 @@ export interface SeedNotification {
   descriptionAtNotification?: string | null;
   /** Зсув назад у часі — щоб керувати порядком у списку й пагінацією. */
   ageSeconds?: number;
+  /**
+   * Тип події. Не задано — `new_listing` для фільтра й `price_change` для
+   * стеження, тобто рівно те, що було до появи решти типів.
+   *
+   * ⚠️ Разом із `price_change` має сенс задавати й `eventKey`: обидві ціни
+   * «було → стало» історія бере саме з нього, а не з оголошення.
+   */
+  type?: NotificationType;
+  /**
+   * Ключ події. Для `price_change` це `«було→стало ВАЛЮТА»`
+   * (`app/services/watches.py`), для решти — будь-який рядок: він лише
+   * розрізняє події між собою.
+   */
+  eventKey?: string;
 }
 
 /** Скільки сповіщень уже засіяно цим процесом — заготовка унікальних `olx_id`. */
@@ -198,8 +224,9 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
     const deliveryStatus = seed.deliveryStatus ?? "sent";
     const notification = await client.query<{ id: string }>(
       `INSERT INTO notifications (user_id, filter_id, watch_id, listing_id, type,
-                                  delivery_status, sent_at, error, created_at)
-       VALUES ($1, $2, $3, $4, $5::notification_type, $6::notification_delivery_status,
+                                  event_key, delivery_status, sent_at, error, created_at)
+       VALUES ($1, $2, $3, $4, $5::notification_type, $9,
+               $6::notification_delivery_status,
                CASE WHEN $6::notification_delivery_status = 'sent'
                     THEN $7::timestamptz ELSE NULL END, $8, $7::timestamptz)
        RETURNING id`,
@@ -208,10 +235,11 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
         seed.filterId ?? null,
         watchId,
         listingId,
-        watchId === null ? "new_listing" : "price_change",
+        seed.type ?? (watchId === null ? "new_listing" : "price_change"),
         deliveryStatus,
         createdAt,
         seed.error ?? null,
+        seed.eventKey ?? "",
       ],
     );
     const notificationId = notification.rows[0]!.id;

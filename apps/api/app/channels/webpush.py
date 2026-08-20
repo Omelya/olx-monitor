@@ -94,7 +94,7 @@ class WebPushChannelSender:
             description_limit=DESCRIPTION_LIMIT,
             photo_size=PHOTO_SIZE,
         )
-        message = build_listing_push(view)
+        message = build_listing_push(view, event_type=payload.type, price_shift=payload.price_shift)
         try:
             await self._sender.send(subscription, message.payload)
         except WebPushGoneError as exc:

@@ -31,6 +31,7 @@ from app.models import (
     NotificationSourceKind,
     NotificationType,
 )
+from app.notifications import PriceShift
 from app.services.price_drop import PriceDrop
 
 
@@ -62,6 +63,11 @@ class NotificationPayload:
     #: оголошення: воно могло подешевшати ще раз, поки подія стояла в черзі, а
     #: повідомлення має відповідати тому, що ми вирішили надіслати.
     price_drop: PriceDrop | None = None
+    #: Про яку зміну ціни йдеться — лише для `price_change` (подія стеження).
+    #: Окреме поле від `price_drop`, бо це різні події: там падіння у фільтра з
+    #: порогами проти спаму, тут зміна в **будь-який** бік у стеження. Ціни так
+    #: само приходять із самої події, а не з оголошення.
+    price_shift: PriceShift | None = None
 
 
 class ChannelSender(Protocol):

@@ -12,8 +12,14 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from app.models import Listing, NotificationSourceKind
-from app.telegram import CAPTION_LIMIT, MESSAGE_LIMIT, build_listing_message, build_test_message
+from app.models import Listing, NotificationSourceKind, NotificationType
+from app.notifications import NBSP, PriceShift
+from app.telegram import (
+    CAPTION_LIMIT,
+    MESSAGE_LIMIT,
+    build_listing_message,
+    build_test_message,
+)
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
 
@@ -278,3 +284,163 @@ def test_test_message_is_plain_text() -> None:
 
     assert message.photo_url is None
     assert "OLX Monitor" in message.text
+
+
+# ─────────────────────────── події стеження ───────────────────────────
+#
+# Чотири типи подій, і на кожен — що саме повідомлення каже і чого в ньому
+# НЕМАЄ. Друге не менш важливе: «оголошення знято» з позначкою 🆕 і поточною
+# ціною — це рівно та брехня, проти якої ці тести й стоять.
+
+
+def watch_message(event_type: NotificationType, key: str | None = None, **overrides: Any) -> Any:
+    """Повідомлення про подію стеження — так, як його складає канал."""
+    listing = make_listing(**overrides)
+    return build_listing_message(
+        listing,
+        source_name=listing.title,
+        source_kind=NotificationSourceKind.WATCH,
+        event_type=event_type,
+        price_shift=PriceShift.parse(key) if key is not None else None,
+    )
+
+
+def test_price_drop_in_a_watch_shows_both_prices_and_the_difference() -> None:
+    """Ціни — з події, а не з оголошення: воно могло змінитися ще раз у черзі."""
+    message = watch_message(
+        NotificationType.PRICE_CHANGE, "29500.00→27800.00 UAH", price=Decimal("26000.00")
+    )
+
+    assert "📉" in message.text
+    assert "Ціна впала" in message.text
+    assert f"29{NBSP}500{NBSP}грн" in message.text
+    assert f"27{NBSP}800{NBSP}грн" in message.text
+    assert f"Дешевше на 1{NBSP}700{NBSP}грн (5,8%)" in message.text
+    # Поточна ціна оголошення в повідомленні не з'являється взагалі.
+    assert f"26{NBSP}000" not in message.text
+    assert "🆕" not in message.text
+
+
+def test_price_rise_says_it_got_more_expensive() -> None:
+    """Подорожчання — теж подія, і воно не має вдавати знижку."""
+    message = watch_message(NotificationType.PRICE_CHANGE, "27800.00→29500.00 UAH")
+
+    assert "📈" in message.text
+    assert "Ціна зросла" in message.text
+    assert f"Дорожче на 1{NBSP}700{NBSP}грн (6,1%)" in message.text
+    assert "Дешевше" not in message.text
+    assert "📉" not in message.text
+
+
+def test_currency_change_shows_both_sides_without_inventing_a_difference() -> None:
+    """500 USD → 500 UAH: різниці немає, бо порівнювати нема чого."""
+    message = watch_message(NotificationType.PRICE_CHANGE, "500.00 USD→500.00 UAH")
+
+    assert f"500{NBSP}$" in message.text
+    assert f"500{NBSP}грн" in message.text
+    assert "Дешевше" not in message.text
+    assert "Дорожче" not in message.text
+
+
+def test_content_change_marks_the_edit_and_keeps_the_current_price() -> None:
+    """Ціна лишається поточною: змінився опис, а не вона."""
+    message = watch_message(NotificationType.CONTENT_CHANGE)
+
+    assert "Опис змінено" in message.text
+    assert f"25{NBSP}000{NBSP}грн" in message.text
+    # Ні цінового «було → стало», ні позначки новинки.
+    assert "→" not in message.text
+    assert "🆕" not in message.text
+
+
+def test_removed_listing_promises_that_checks_continue() -> None:
+    """🔴 Головне тут — 24 години: без них людина вирішить, що сервіс зламався."""
+    message = watch_message(NotificationType.LISTING_REMOVED)
+
+    assert "Оголошення знято" in message.text
+    assert "24 години" in message.text
+    assert "повернеться" in message.text
+    # Найголовніше: це не «знайшли нове».
+    assert "🆕" not in message.text
+    assert "Знайдено нове" not in message.text
+
+
+def test_restored_listing_shows_the_current_price() -> None:
+    """Ціна могла змінитися, поки оголошення було відсутнє."""
+    message = watch_message(NotificationType.LISTING_RESTORED, price=Decimal("24000.00"))
+
+    assert "Оголошення повернулося" in message.text
+    assert f"24{NBSP}000{NBSP}грн" in message.text
+    assert "🆕" not in message.text
+    # Про відстрочку тут не пишемо: оголошення вже повернулося.
+    assert "24 години" not in message.text
+
+
+def test_watch_events_keep_the_rest_of_the_layout_untouched() -> None:
+    """Решта макета — місце, продавець, час, посилання — не змінюється.
+
+    Різниця між подіями має означати різницю по суті, а не інший шаблон.
+    """
+    listing = make_listing()
+    common = ["📍 Київ, Солом'янський", "👤 Приватна особа", "🕒 13 серпня", "Відкрити на OLX"]
+
+    for event_type in (
+        NotificationType.CONTENT_CHANGE,
+        NotificationType.LISTING_REMOVED,
+        NotificationType.LISTING_RESTORED,
+    ):
+        message = build_listing_message(
+            listing,
+            source_name=listing.title,
+            source_kind=NotificationSourceKind.WATCH,
+            event_type=event_type,
+        )
+        for line in common:
+            assert line in message.text
+
+
+def test_unreadable_price_key_still_delivers_a_message() -> None:
+    """Нечитабельний ключ — не привід не доставити (як у `delivery._price_drop()`)."""
+    message = watch_message(NotificationType.PRICE_CHANGE, "зовсім не ключ")
+
+    assert message.text
+    # Загальний вигляд: поточна ціна оголошення й нейтральний підпис.
+    assert "Ціна змінилася" in message.text
+    assert f"25{NBSP}000{NBSP}грн" in message.text
+    assert "Дешевше" not in message.text
+
+
+def test_watch_event_caption_fits_the_telegram_limit() -> None:
+    """Підпис до фото — 1024 символи; довший Telegram просто не прийме."""
+    message = build_listing_message(
+        make_listing(title="Дуже довгий заголовок " * 20, description="опис. " * 300),
+        source_name="Ф" * 200,
+        source_kind=NotificationSourceKind.WATCH,
+        photo_url=PHOTO_TEMPLATE,
+        event_type=NotificationType.LISTING_REMOVED,
+    )
+
+    assert message.photo_url is not None
+    assert len(message.text) <= CAPTION_LIMIT
+    # Обрізання не має з'їдати сам сенс події.
+    assert "Оголошення знято" in message.text
+
+
+def test_watch_event_message_without_photo_fits_its_own_limit() -> None:
+    message = build_listing_message(
+        make_listing(title="Заголовок " * 40, description="опис. " * 500),
+        source_name="Стеження",
+        source_kind=NotificationSourceKind.WATCH,
+        event_type=NotificationType.PRICE_CHANGE,
+        price_shift=PriceShift.parse("29500.00→27800.00 UAH"),
+    )
+
+    assert len(message.text) <= MESSAGE_LIMIT
+
+
+def test_event_title_is_escaped_like_everything_else() -> None:
+    """Заголовок оголошення поруч із підписом події — обидва екрануються."""
+    message = watch_message(NotificationType.LISTING_REMOVED, title="Xiaomi <Note 12> & чохол")
+
+    assert "&lt;Note 12&gt;" in message.text
+    assert "<Note" not in message.text

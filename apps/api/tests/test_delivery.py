@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -760,3 +761,97 @@ async def test_watch_and_filter_events_travel_in_one_run(db_session: AsyncSessio
     texts = [message.text for message in transport.sent]
     assert any("Фільтр: «iPhone 15»" in text for text in texts)
     assert any("👁 Стеження за оголошенням" in text for text in texts)
+
+
+# ─────────────────────── події стеження в доставці ───────────────────────
+#
+# Доставка не розбирає тип події — вона лише передає його каналу разом із
+# цінами з `event_key`. Тут перевіряється саме ця передача: канал має отримати
+# те, що лежить у базі, а не зведене до «знайшли нове».
+
+
+async def test_watch_event_reaches_the_channel_with_its_type_and_prices(
+    db_session: AsyncSession,
+) -> None:
+    """Ціни приходять із самої події, а не з поточного стану оголошення."""
+    user = await make_user(db_session, "shift@example.com")
+    await make_email_channel(db_session, user)
+    listing = await make_listing(db_session, 7100, price=Decimal("26000.00"))
+    watch = await make_watch(db_session, user, listing)
+    await make_watch_notification(
+        db_session,
+        user,
+        watch,
+        listing,
+        type=NotificationType.PRICE_CHANGE,
+        event_key="29500.00→27800.00 UAH",
+    )
+    channel = FakeChannelSender(ChannelType.EMAIL)
+
+    await NotificationDispatcher(db_session, ChannelRegistry([channel])).run()
+
+    [sent] = channel.sent
+    assert sent.event_type is NotificationType.PRICE_CHANGE
+    assert sent.price_shift is not None
+    assert sent.price_shift.was.amount == Decimal("29500.00")
+    assert sent.price_shift.now.amount == Decimal("27800.00")
+    assert sent.price_shift.is_drop
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        NotificationType.CONTENT_CHANGE,
+        NotificationType.LISTING_REMOVED,
+        NotificationType.LISTING_RESTORED,
+    ],
+)
+async def test_events_without_prices_carry_no_shift(
+    db_session: AsyncSession, event_type: NotificationType
+) -> None:
+    """Ціновий блок є лише в події про ціну — решта його не отримує взагалі."""
+    user = await make_user(db_session, f"{event_type.value}@example.com")
+    await make_email_channel(db_session, user)
+    listing = await make_listing(db_session, 7200 + list(NotificationType).index(event_type))
+    watch = await make_watch(db_session, user, listing)
+    await make_watch_notification(
+        db_session, user, watch, listing, type=event_type, event_key="2026-08-13T18:00:00+00:00"
+    )
+    channel = FakeChannelSender(ChannelType.EMAIL)
+
+    await NotificationDispatcher(db_session, ChannelRegistry([channel])).run()
+
+    [sent] = channel.sent
+    assert sent.event_type is event_type
+    assert sent.price_shift is None
+
+
+async def test_unreadable_price_key_is_still_delivered(db_session: AsyncSession) -> None:
+    """🔴 Нечитабельний ключ — не привід не доставити.
+
+    Повідомлення йде в загальному вигляді (без цінового блоку), а рядок у лозі
+    показує, що зламалося. Так само зроблено для `price_drop`.
+    """
+    user = await make_user(db_session, "broken-key@example.com")
+    await make_email_channel(db_session, user)
+    listing = await make_listing(db_session, 7300)
+    watch = await make_watch(db_session, user, listing)
+    notification = await make_watch_notification(
+        db_session,
+        user,
+        watch,
+        listing,
+        type=NotificationType.PRICE_CHANGE,
+        event_key="зовсім не ключ",
+    )
+    channel = FakeChannelSender(ChannelType.EMAIL)
+
+    report = await NotificationDispatcher(db_session, ChannelRegistry([channel])).run()
+
+    assert report.sent == 1
+    [sent] = channel.sent
+    assert sent.event_type is NotificationType.PRICE_CHANGE
+    # Подія доставлена, просто без подробиць про ціну.
+    assert sent.price_shift is None
+    [delivery] = await deliveries_of(db_session, notification)
+    assert delivery.status is DeliveryStatus.SENT

@@ -12,15 +12,23 @@ from dataclasses import dataclass
 from typing import Final
 
 from app.channels import NotificationPayload
-from app.models import ChannelType, NotificationChannel
+from app.models import ChannelType, NotificationChannel, NotificationType
+from app.notifications import PriceShift
 
 
 @dataclass(frozen=True, slots=True)
 class SentPayload:
-    """Одна відправка, як її побачив канал."""
+    """Одна відправка, як її побачив канал.
+
+    `event_type` і `price_shift` тут не для краси: саме за ними видно, що
+    доставка передала каналу подію такою, якою вона лежить у базі, а не
+    звела все до «знайшли нове».
+    """
 
     destination: str
     title: str
+    event_type: NotificationType | None = None
+    price_shift: PriceShift | None = None
 
 
 class FakeChannelSender:
@@ -62,4 +70,11 @@ class FakeChannelSender:
             raise error
         destination = self.destination(channel)
         assert destination is not None
-        self.sent.append(SentPayload(destination=destination, title=payload.listing.title))
+        self.sent.append(
+            SentPayload(
+                destination=destination,
+                title=payload.listing.title,
+                event_type=payload.type,
+                price_shift=payload.price_shift,
+            )
+        )
