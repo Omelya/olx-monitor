@@ -46,6 +46,24 @@ class ListingStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
+class WatchStatus(StrEnum):
+    """Стан стеження за окремим оголошенням (`listing_watches.status`).
+
+    ⚠️ Перехід у `gone` робить **тільки 410**. 404 стану не міняє — це та сама
+    доктрина, що й у `ListingStatus`: 410 означає «оголошення точно було і
+    зникло», 404 — «id не резолвиться», і з другого не випливає нічого.
+    """
+
+    #: Перевіряємо за періодом, який обрала людина.
+    ACTIVE = "active"
+    #: OLX відповів 410; `removed_at` проставлено, і наступні 24 години
+    #: оголошення перевіряється далі — його можуть відновити.
+    GONE = "gone"
+    #: Відстрочка минула, оголошення не повернулося. Більше не перевіряється
+    #: **ніколи**, але рядок лишається: людина має бачити в списку, що сталося.
+    DELETED = "deleted"
+
+
 class DeliveryStatus(StrEnum):
     """Стан доставки.
 
@@ -67,12 +85,30 @@ class NotificationType(StrEnum):
     саме тому типів може бути кілька на одне оголошення: `new_listing` — один
     раз на фільтр, `price_drop` — на кожне падіння ціни, про яке варто написати
     (правила — в `app/services/price_drop.py`).
+
+    Джерел події два, і типи між ними не перетинаються: перші два належать
+    **фільтрам**, останні чотири — **стеженням** за окремим оголошенням
+    (`listing_watches`). Рівно одне з двох джерел заповнене в кожному рядку —
+    за цим стежить `CHECK (num_nonnulls(filter_id, watch_id) = 1)`.
     """
 
     #: Фільтр знайшов оголошення, якого раніше не бачив.
     NEW_LISTING = "new_listing"
     #: Ціна відомого оголошення знизилася.
     PRICE_DROP = "price_drop"
+
+    #: Ціна оголошення, за яким стежать, змінилася **в будь-який бік**.
+    #: Свідомо окремий тип від `price_drop`: той належить фільтрам, рахується
+    #: від уже сповіщеної ціни й має пороги проти спаму. Тут людина обрала
+    #: конкретне оголошення й хоче знати про зміну, а не про «достатньо велику
+    #: знижку».
+    PRICE_CHANGE = "price_change"
+    #: Змінився опис або заголовок — одна подія на двох.
+    CONTENT_CHANGE = "content_change"
+    #: Оголошення зняли (OLX відповів 410).
+    LISTING_REMOVED = "listing_removed"
+    #: Оголошення повернулося протягом 24-годинної відстрочки.
+    LISTING_RESTORED = "listing_restored"
 
 
 class DeliveryFailure(StrEnum):
@@ -92,6 +128,7 @@ class DeliveryFailure(StrEnum):
 #: Імена типів у БД. Винесені в константи, бо потрібні ще й у міграції.
 CHANNEL_TYPE_ENUM = "notification_channel_type"
 LISTING_STATUS_ENUM = "listing_status"
+WATCH_STATUS_ENUM = "watch_status"
 DELIVERY_STATUS_ENUM = "notification_delivery_status"
 NOTIFICATION_TYPE_ENUM = "notification_type"
 DELIVERY_FAILURE_ENUM = "notification_delivery_failure"
