@@ -52,8 +52,16 @@ from app.schemas.notification import (
     NotificationSourceRef,
 )
 from app.schemas.user import UserRead
+from app.schemas.watch import (
+    CHECK_INTERVAL_PRESETS,
+    WatchCreate,
+    WatchListing,
+    WatchRead,
+    WatchUpdate,
+)
 
 __all__ = [
+    "CHECK_INTERVAL_PRESETS",
     "CategoryFilterKind",
     "CategoryFilterList",
     "CategoryFilterRead",
@@ -91,4 +99,8 @@ __all__ = [
     "TelegramLinkRead",
     "TokenPair",
     "UserRead",
+    "WatchCreate",
+    "WatchListing",
+    "WatchRead",
+    "WatchUpdate",
 ]
