@@ -14,12 +14,17 @@ from app.models.enums import (
     DeliveryStatus,
     ListingStatus,
     NotificationType,
+    WatchStatus,
 )
 from app.models.filter import Filter
 from app.models.filter_match import FilterMatch
 from app.models.listing import Listing
 from app.models.listing_photo import ListingPhoto
 from app.models.listing_snapshot import ListingSnapshot
+from app.models.listing_watch import (
+    DEFAULT_CHECK_INTERVAL_SECONDS as WATCH_DEFAULT_CHECK_INTERVAL_SECONDS,
+)
+from app.models.listing_watch import REMOVED_GRACE_PERIOD, ListingWatch
 from app.models.notification import Notification
 from app.models.notification_channel import NotificationChannel
 from app.models.notification_delivery import NotificationDelivery
@@ -28,6 +33,8 @@ from app.models.user import User
 
 __all__ = [
     "EMAIL_MAX_LENGTH",
+    "REMOVED_GRACE_PERIOD",
+    "WATCH_DEFAULT_CHECK_INTERVAL_SECONDS",
     "Base",
     "ChannelType",
     "DeliveryFailure",
@@ -39,10 +46,12 @@ __all__ = [
     "ListingPhoto",
     "ListingSnapshot",
     "ListingStatus",
+    "ListingWatch",
     "Notification",
     "NotificationChannel",
     "NotificationDelivery",
     "NotificationType",
     "TelegramAccount",
     "User",
+    "WatchStatus",
 ]

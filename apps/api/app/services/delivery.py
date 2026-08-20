@@ -481,11 +481,19 @@ def _summary_status(deliveries: list[NotificationDelivery]) -> DeliveryStatus:
 
 
 def _payload(notification: Notification) -> NotificationPayload:
-    """Подія у вигляді, який зрозуміє будь-який канал."""
+    """Подія у вигляді, який зрозуміє будь-який канал.
+
+    ⚠️ `filter_name` порожнє, коли джерело події — стеження, а не фільтр
+    (`filter_id` став nullable разом із `listing_watches`). Зараз таких подій
+    не створює ніхто: сервіс стеження — наступна задача хвилі, і саме вона має
+    дати каналам людську назву замість заглушки. Порожній рядок тут — щоб
+    доставка фільтрів працювала рівно як раніше, а не щоб це виглядало
+    завершеним.
+    """
     return NotificationPayload(
         type=notification.type,
         listing=notification.listing,
-        filter_name=notification.filter.name,
+        filter_name=notification.filter.name if notification.filter else "",
         photo_url=_first_photo(notification.listing),
         price_drop=_price_drop(notification),
     )

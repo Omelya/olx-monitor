@@ -32,14 +32,18 @@ erDiagram
     users ||--o{ email_addresses : "підтверджені адреси"
     users ||--o{ notification_channels : "канали доставки"
     users ||--o{ filters : "створює"
+    users ||--o{ listing_watches : "стежить"
     users ||--o{ notifications : "отримує"
 
     filters ||--o{ filter_matches : "знайшов"
     filters ||--o{ notifications : "спричинив"
 
+    listing_watches ||--o{ notifications : "спричинило"
+
     listings ||--o{ filter_matches : "потрапило під"
     listings ||--o{ listing_photos : "фото"
     listings ||--o{ listing_snapshots : "історія змін"
+    listings ||--o{ listing_watches : "за ним стежать"
     listings ||--o{ notifications : "про що"
     listings ||--o{ listings : "duplicate_of"
 
@@ -54,6 +58,11 @@ erDiagram
 * оголошення не належать користувачеві й **не видаляються разом з ним**;
 * зв'язок «кого чим знайшли» винесений в окрему таблицю `filter_matches`;
 * жоден FK з `listings` на `users` не веде.
+
+Друга ідея, молодша: **сповіщення має рівно одне джерело з двох**. Подію
+породжує або фільтр (пошуковий запит), або `listing_watches` — стеження за
+конкретним оголошенням. Це різні сутності навмисно, і чому саме — у розділі
+[`listing_watches`](#listing_watches).
 
 ---
 
@@ -324,6 +333,67 @@ Telegram-чат, прив'язаний до облікового запису.
 Унікальність робить прохід воркера ідемпотентним: `INSERT ... ON CONFLICT DO
 NOTHING`, і кількість вставлених рядків = кількість новинок.
 
+### `listing_watches`
+
+Стеження за **конкретним оголошенням**: людина відкрила оголошення й попросила
+сказати, якщо в ньому щось зміниться.
+
+| Колонка | Тип | Примітки |
+| --- | --- | --- |
+| `id` | bigint PK | |
+| `user_id` | bigint → `users.id` **CASCADE** | |
+| `listing_id` | bigint → `listings.id` **CASCADE** | NOT NULL |
+| `check_interval_seconds` | int = `1800` | `CHECK > 0` |
+| `notify_price` | bool = `true` | будь-яка зміна ціни, і вниз, і вгору |
+| `notify_content` | bool = `true` | опис **і заголовок** — одна подія на двох |
+| `notify_removed` | bool = `true` | зняття (і, як наслідок, відновлення) |
+| `is_active` | bool = `true` | людина може призупинити стеження |
+| `status` | enum `watch_status` = `active` | `active` \| `gone` \| `deleted` |
+| `removed_at` | timestamptz, nullable | коли отримали 410 — початок 24-годинної відстрочки |
+| `last_checked_at` | timestamptz, nullable | `NULL` — жодного разу; такі перевіряються першими |
+| `created_at`, `updated_at` | timestamptz = `now()` | |
+| | | **UNIQUE** `(user_id, listing_id)` |
+| | | `CHECK` хоча б один `notify_*` увімкнений |
+
+**Чому окрема сутність, а не режим фільтра.** Фільтр — це пошуковий запит:
+`params`, звірка значень проти довідника категорій, `warnings`, п'ять рубежів
+новизни в `app/services/polling.py` і власна форма. Для стеження за одним
+оголошенням не має сенсу жоден із цих механізмів, і спроба вкласти його у
+фільтр розповзлася б `if kind == …` по всьому тому коду.
+
+**`listing_id` NOT NULL, і `olx_id` тут не дублюється.** Рядок створюється вже
+після того, як ендпоінт сходив в OLX, переконався, що оголошення існує, і
+записав його через `ListingStore`, — тобто `listing_id` відомий у момент
+створення. Друга копія `olx_id` економила б один індексований join у вибірці
+воркера й натомість давала б два джерела правди, які можуть розійтися.
+
+Оголошення спільне для сервісу, тож двоє різних людей стежать за ним
+незалежно — кожен зі своїм періодом і своїми прапорцями. `UNIQUE (user_id,
+listing_id)` при цьому не дає одній людині завести друге стеження за тим самим
+оголошенням: друга спроба має бути `409`, а не другий рядок.
+
+`CHECK` на прапорці існує тому, що стеження, яке не сповіщає ні про що, — це
+витрачені запити в OLX і мовчання замість фічі.
+
+**Стани** (`watch_status`):
+
+* `active` — перевіряємо за періодом, який обрала людина;
+* `gone` — OLX відповів 410; `removed_at` проставлено, і наступні 24 години
+  оголошення перевіряється далі, бо його можуть відновити;
+* `deleted` — 24 години минули, оголошення не повернулося. Більше не
+  перевіряється **ніколи**, але рядок лишається: людина має бачити в списку,
+  що сталося.
+
+🔴 **404 стану не міняє.** Це наскрізна доктрина репозиторію (див.
+`app/services/tracking.py` і §7 розвідки в `docs/olx-api/`): 410 означає
+«оголошення точно було і зникло», 404 — «id не резолвиться», і з другого не
+випливає нічого. Відстрочку запускає **тільки 410**; 404 лишає `status` і
+`removed_at` як були — рівно як будь-яка інша невдала перевірка.
+
+⚠️ Логіки поки немає: сервіс стеження, маршрути й прохід воркера — наступна
+хвиля. Ця таблиця й типи подій до неї існують, щоб тій хвилі не довелося
+переробляти живу базу.
+
 ### `notifications`
 
 **Подія**: що сталося, про що варто написати. Куди саме це поїхало — окрема
@@ -333,21 +403,44 @@ NOTHING`, і кількість вставлених рядків = кількі
 | --- | --- | --- |
 | `id` | bigint PK | |
 | `user_id` | bigint → `users.id` **CASCADE** | |
-| `filter_id` | bigint → `filters.id` **CASCADE** | |
+| `filter_id` | bigint → `filters.id` **CASCADE**, nullable | `NULL` — джерелом події було стеження |
+| `watch_id` | bigint → `listing_watches.id` **CASCADE**, nullable | `NULL` — джерелом події був фільтр |
 | `listing_id` | bigint → `listings.id` **CASCADE** | |
-| `type` | enum `notification_type` = `new_listing` | `new_listing` \| `price_drop` |
+| `type` | enum `notification_type` = `new_listing` | фільтри: `new_listing` \| `price_drop`; стеження: `price_change` \| `content_change` \| `listing_removed` \| `listing_restored` |
 | `event_key` | text = `''` | ключ ідемпотентності **в межах типу** |
 | `delivery_status` | enum `notification_delivery_status` = `pending` | **підсумок** по всіх доставках |
 | `sent_at` | timestamptz, nullable | коли доїхало вперше |
 | `error` | text, nullable | текст останньої помилки доставки |
 | `created_at` | timestamptz = `now()` | |
-| | | **UNIQUE** `(filter_id, listing_id, type, event_key)` |
+| | | `CHECK (num_nonnulls(filter_id, watch_id) = 1)` |
+| | | **UNIQUE** `(filter_id, listing_id, type, event_key)` *(частковий: `WHERE filter_id IS NOT NULL`)* |
+| | | **UNIQUE** `(watch_id, listing_id, type, event_key)` *(частковий: `WHERE watch_id IS NOT NULL`)* |
+
+**Джерел два, і рівно одне з них заповнене.** Подію породжує або фільтр, або
+стеження за окремим оголошенням; за це відповідає `CHECK`. Обидва `NULL` — це
+подія-сирота без адресата й без ключа ідемпотентності; обидва заповнені — два
+різні приводи, склеєні в один рядок.
 
 Унікальність — не гігієна, а сам механізм захисту від дублів: рядок
 створюється зі статусом `pending` **до** відправки, і конфлікт на цьому індексі
 означає «про це вже сповіщали, другий раз не треба». Тому рядок **не
 видаляється** навіть після провалу доставки — інакше ретрай перетворився б на
 спам.
+
+🔴 **Індексів ідемпотентності два, і обидва часткові — це обов'язково.** У
+складеному UNIQUE **NULL не конфліктує сам із собою**, тож щойно `filter_id`
+став nullable, події стеження з одним лише `uq_notifications_event` втратили б
+цей захист повністю й **мовчки**: перший же повторний прохід воркера почав би
+слати дублі. Тому в стежень свій `uq_notifications_watch_event`, а кожен з двох
+індексів обмежений `WHERE <своє джерело> IS NOT NULL` — щоб вони не
+перекривалися й кожен відповідав рівно за своє. Доведено тестом
+`tests/test_listing_watches.py`.
+
+⚠️ **Наслідок для `ON CONFLICT`.** Частковий індекс PostgreSQL не впізнає без
+його ж умови, тож будь-яка вставка події мусить повторити `index_where`
+(`filter_id IS NOT NULL` або `watch_id IS NOT NULL`) — інакше «there is no
+unique or exclusion constraint matching the ON CONFLICT specification». Так це
+й зроблено в `app/services/polling.py` і `app/services/price_drop.py`.
 
 Ключ на **подію**, а не на пару «фільтр+оголошення», — щоб про одне оголошення
 можна було сповістити двічі з різних приводів. Для `new_listing` `event_key`
@@ -407,11 +500,12 @@ NOTHING`, і кількість вставлених рядків = кількі
 
 | Видаляємо | Зникає | Виживає |
 | --- | --- | --- |
-| `users` | `filters`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
+| `users` | `filters`, `listing_watches`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
 | `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | усе інше |
+| `listing_watches` | його `notifications` (а з ними — доставки) | **оголошення** — воно спільне, і стеження на нього лише посилається |
 | `notifications` | свої `notification_deliveries` | канали й оголошення |
 | `notification_channels` | нічого | `notification_deliveries` лишаються з `channel_id = NULL` і збереженим `channel_type` |
-| `listings` | його `photos`, `snapshots`, `filter_matches`, `notifications` (а з ними — доставки); у клонів `duplicate_of_id → NULL` | користувачі й фільтри |
+| `listings` | його `photos`, `snapshots`, `filter_matches`, `listing_watches`, `notifications` (а з ними — доставки); у клонів `duplicate_of_id → NULL` | користувачі й фільтри |
 
 Оголошення видаляти не передбачено — вони спільні й накопичуються. `CASCADE` з
 `listings` існує не для щоденної роботи, а щоб майбутня чистка архіву не
@@ -438,7 +532,12 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `uq_filter_matches_filter_listing` | filter_matches | `ON CONFLICT DO NOTHING` при вставці збігів |
 | `ix_filter_matches_filter_id_matched_at` | filter_matches | стрічка фільтра, найсвіжіші згори |
 | `ix_filter_matches_listing_id` | filter_matches | зворотний бік: які фільтри зачепило оголошення |
-| `uq_notifications_event` | notifications | захист від повторної відправки: `(filter_id, listing_id, type, event_key)` |
+| `uq_notifications_event` *(частковий)* | notifications | захист від повторної відправки для подій **фільтра**: `(filter_id, listing_id, type, event_key)`, `WHERE filter_id IS NOT NULL` |
+| `uq_notifications_watch_event` *(частковий)* | notifications | те саме для подій **стеження**: `(watch_id, listing_id, type, event_key)`, `WHERE watch_id IS NOT NULL`. Окремий індекс, бо NULL у складеному UNIQUE не конфліктує сам із собою |
+| `ix_listing_watches_due` *(частковий)* | listing_watches | головний запит воркера стеження; `WHERE is_active AND status <> 'deleted'` — призупинені й фінальні його не цікавлять ніколи |
+| `uq_listing_watches_user_listing` | listing_watches | одна людина не стежить за одним оголошенням двічі |
+| `ix_listing_watches_user_id` | listing_watches | список стежень користувача |
+| `ix_listing_watches_listing_id` | listing_watches | зворотний бік: хто стежить за цим оголошенням |
 | `ix_notifications_user_id_created_at` | notifications | історія сповіщень користувача за датою — головний запит UI |
 | `ix_notifications_undelivered` *(частковий)* | notifications | черга розведення по каналах; `WHERE delivery_status <> 'sent'`, бо `sent` — це 99% таблиці |
 | `uq_notification_deliveries_channel` *(частковий)* | notification_deliveries | одна доставка на пару «подія × канал»; `WHERE channel_id IS NOT NULL` |
@@ -454,7 +553,8 @@ NOTHING`, і кількість вставлених рядків = кількі
 Плюс звичайні індекси за FK там, де вони не покриті складеними:
 `ix_telegram_accounts_user_id`, `ix_email_addresses_user_id`,
 `ix_notification_channels_user_id`,
-`ix_notifications_listing_id`, `ix_notification_deliveries_channel_id`.
+`ix_notifications_listing_id`, `ix_notifications_watch_id`,
+`ix_notification_deliveries_channel_id`.
 
 ---
 
@@ -462,7 +562,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 
 ### Нативні enum, а не varchar + CHECK
 
-Обрано **нативні PostgreSQL enum** (`listing_status`,
+Обрано **нативні PostgreSQL enum** (`listing_status`, `watch_status`,
 `notification_channel_type`, `notification_delivery_status`,
 `notification_type`, `notification_delivery_failure`).
 
@@ -477,7 +577,15 @@ NOTHING`, і кількість вставлених рядків = кількі
   з PostgreSQL 12 виконується миттєво й у транзакції.
 * Що справді незручно — `DROP VALUE` не існує: прибрати значення можна лише
   перестворенням типу. Для наших наборів прийнятно: значення додаються, а не
-  зникають.
+  зникають. Коли це все ж потрібно у відкаті — тип перестворюється чесно, з
+  переїздом колонки (`ALTER COLUMN ... TYPE`); зразок — `downgrade` міграції
+  `d4a91f7c3e26`.
+
+⚠️ **`ADD VALUE` і транзакція.** Додати значення всередині транзакції можна, а
+**використати** його в тій самій транзакції — ні (`unsafe use of new value ...
+of enum type`). Alembic виконує міграцію в транзакції, тож міграція, яка додає
+значення, не може в собі ж ним щось заповнити: бекфіл доведеться робити
+окремою.
 
 У Python усі — `StrEnum`; у БД пишеться `value` (нижній регістр), а не
 `name`, за це відповідає `values_callable` у `pg_enum()`
@@ -514,7 +622,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 | Що | Для чого |
 | --- | --- |
 | `listings.address_normalized` | нечіткого пошуку за адресою поки немає, і GIN-індексу під неї теж: `map.lat/lon` в OLX розмиті до району, а сам рядок — це «область, місто, район», під який у Києві підпадають десятки тисяч оголошень. Для порівняння вже знайдених кандидатів індекс не потрібен |
-| `listing_snapshots` (уся таблиця) | сповіщення «змінилася ціна / опис» |
+| `listing_watches` (уся таблиця) + типи подій `price_change`, `content_change`, `listing_removed`, `listing_restored` | стеження за окремим оголошенням: схема є, сервіс, маршрути й прохід воркера — наступна хвиля |
 | `notifications.type` = `price_drop` | той самий тип події: схема вже вміє другу подію про одне оголошення, лишилося навчити поллер її створювати |
 | `notification_channels.type` = `webpush` | третій канал доставки: модуль каналу (`app/channels/`) + рядок у реєстрі. `email` уже реалізований |
 | `listings.refreshed_at` | відрізняти реально нові оголошення від піднятих |
