@@ -2483,6 +2483,14 @@ export interface components {
       description_changed: boolean;
       /** @description Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` (падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
       price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
+      /**
+       * Removed Grace Period Seconds
+       * @description Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра.
+       *
+       *     `null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, яку дає саме ця подія («перевірятимемо ще 24 години»), і в решти рядків історії їй немає чого означати. Поле існує, щоб клієнт писав це число з відповіді, а не зі своєї копії константи: дублікат розсинхронізується мовчки, і побачить це тільки користувач.
+       * @example 86400
+       */
+      removed_grace_period_seconds?: number | null;
     };
     /**
      * NotificationSourceKind
@@ -2937,6 +2945,7 @@ export interface components {
      *       "notify_content": true,
      *       "notify_price": true,
      *       "notify_removed": true,
+     *       "removed_grace_period_seconds": 86400,
      *       "status": "active",
      *       "updated_at": "2026-08-20T18:30:00Z"
      *     }
@@ -2981,7 +2990,7 @@ export interface components {
        */
       is_active: boolean;
       /**
-       * @description Що зі стеженням: `active` — перевіряємо; `gone` — OLX відповів 410 і триває 24-годинна відстрочка (оголошення ще можуть відновити); `deleted` — відстрочка минула, оголошення не повернулося, і перевіряти його більше не будемо.
+       * @description Що зі стеженням: `active` — перевіряємо; `gone` — OLX відповів 410 і триває відстрочка (оголошення ще можуть відновити) завдовжки `removed_grace_period_seconds`; `deleted` — відстрочка минула, оголошення не повернулося, і перевіряти його більше не будемо.
        * @example active
        */
       status: components["schemas"]["WatchStatus"];
@@ -2990,6 +2999,15 @@ export interface components {
        * @description Коли отримали 410 — початок відстрочки. `null` — оголошення на місці.
        */
       removed_at?: string | null;
+      /**
+       * Removed Grace Period Seconds
+       * @description Скільки триває відстрочка після 410, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра. Однакове для всіх стежень і не залежить від статусу: це не властивість рядка, а правило сервісу.
+       *
+       *     Поле існує заради тексту: `removed_at` каже, коли відстрочка почалася, але без її довжини клієнт не може написати «перевіряємо ще 24 години», не продублювавши число в себе. Дублікат — це розсинхрон, який видно лише користувачеві.
+       * @default 86400
+       * @example 86400
+       */
+      removed_grace_period_seconds: number;
       /**
        * Last Checked At
        * @description Коли воркер востаннє ходив в OLX за цим стеженням. `null` — жодного разу.

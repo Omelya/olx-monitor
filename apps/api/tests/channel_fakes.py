@@ -60,7 +60,19 @@ class FakeChannelSender:
         return self._max_messages_per_run
 
     def destination(self, channel: NotificationChannel) -> str | None:
-        value = channel.config.get("address") if channel.config else None
+        """Адреса з `config` — тим самим ключем, що й справжня пошта.
+
+        ⚠️ **`email`, а не власний вигаданий ключ.** Раніше тут читалося
+        `config["address"]` — ключ, якого `ChannelService` у конфіг не кладе
+        ніколи (`docs/schema.md`: `{"email_address_id", "email",
+        "unsubscribe_token"}`). Наслідок був не «трохи неточно»: спільний
+        `tests/delivery_helpers.py::make_email_channel` збирає канал так, як
+        його лишає підтвердження адреси, і фейк на ньому мовчки віддавав
+        `None`, тобто «канал не налаштований». Тестам доводилося тримати власні
+        копії конструктора з ключем `address` — і перевіряли вони доставку на
+        даних, яких у проді не буває.
+        """
+        value = channel.config.get("email") if channel.config else None
         return str(value) if value else None
 
     async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:

@@ -38,7 +38,7 @@ from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models import ListingStatus, WatchStatus
+from app.models import REMOVED_GRACE_PERIOD_SECONDS, ListingStatus, WatchStatus
 
 #: Дозволені періоди перевірки, секунди: 15 хв / 1 год / 6 год / 24 год.
 #:
@@ -255,6 +255,7 @@ class WatchRead(BaseModel):
                     "is_active": True,
                     "status": "active",
                     "removed_at": None,
+                    "removed_grace_period_seconds": REMOVED_GRACE_PERIOD_SECONDS,
                     "last_checked_at": None,
                     "created_at": "2026-08-20T18:30:00Z",
                     "updated_at": "2026-08-20T18:30:00Z",
@@ -279,7 +280,8 @@ class WatchRead(BaseModel):
     status: WatchStatus = Field(
         description=(
             "Що зі стеженням: `active` — перевіряємо; `gone` — OLX відповів 410 і "
-            "триває 24-годинна відстрочка (оголошення ще можуть відновити); "
+            "триває відстрочка (оголошення ще можуть відновити) завдовжки "
+            "`removed_grace_period_seconds`; "
             "`deleted` — відстрочка минула, оголошення не повернулося, і "
             "перевіряти його більше не будемо."
         ),
@@ -288,6 +290,20 @@ class WatchRead(BaseModel):
     removed_at: datetime | None = Field(
         default=None,
         description="Коли отримали 410 — початок відстрочки. `null` — оголошення на місці.",
+    )
+    removed_grace_period_seconds: int = Field(
+        default=REMOVED_GRACE_PERIOD_SECONDS,
+        description=(
+            "Скільки триває відстрочка після 410, секунди. **Обчислюється при читанні з "
+            "`REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра. "
+            "Однакове для всіх стежень і не залежить від статусу: це не властивість "
+            "рядка, а правило сервісу.\n\n"
+            "Поле існує заради тексту: `removed_at` каже, коли відстрочка почалася, але "
+            "без її довжини клієнт не може написати «перевіряємо ще 24 години», не "
+            "продублювавши число в себе. Дублікат — це розсинхрон, який видно лише "
+            "користувачеві."
+        ),
+        examples=[REMOVED_GRACE_PERIOD_SECONDS],
     )
     last_checked_at: datetime | None = Field(
         default=None,

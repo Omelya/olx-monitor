@@ -40,15 +40,31 @@ export default async function WatchesPage() {
 
   const watches = result.data;
   const activeCount = watches.filter((watch) => watch.is_active).length;
+  // ⚠️ `deleted` теж рахується активним — і це не помилка лічильника, а
+  // навмисна згода з бекендом: `WatchService.count_active` рахує так само, і
+  // саме за цим числом упреться `MAX_ACTIVE_WATCHES_PER_USER`. Показати тут
+  // менше означало б пообіцяти людині слот, якого їй не дадуть.
+  //
+  // Брехала не цифра, а **обіцянка поруч із нею**: «перевіряємо зміни ціни…»
+  // на списку, де є `deleted`, суперечить його ж картці («перевірки
+  // завершено»). Тому обіцянку в такому списку не даємо взагалі — рахунок
+  // лишається, а рядок каже те, що правда для всіх трьох статусів.
+  const hasDeleted = watches.some((watch) => watch.status === "deleted");
+  // Тривалість відстрочки — правило сервісу, однакове для всіх стежень (див.
+  // опис поля в `WatchRead`), тож перший рядок анітрохи не гірший за решту.
+  // Порожній список врізки й так не показує.
+  const gracePeriod = watches[0]?.removed_grace_period_seconds;
 
   return (
     <div className="space-y-6">
       <div className="space-y-1">
         <h1 className="font-heading text-2xl font-semibold tracking-tight">Стеження</h1>
         <p className="text-muted-foreground text-sm">
-          {watches.length > 0
-            ? `${activeCount} з ${watches.length} активні — перевіряємо зміни ціни, опису й зняття з публікації.`
-            : "Окреме оголошення, за яким стежимо: ціна, опис і зняття з публікації."}
+          {watches.length === 0
+            ? "Окреме оголошення, за яким стежимо: ціна, опис і зняття з публікації."
+            : hasDeleted
+              ? `${activeCount} з ${watches.length} активні. Перевіряємо зміни ціни, опису й зняття з публікації — крім видалених.`
+              : `${activeCount} з ${watches.length} активні — перевіряємо зміни ціни, опису й зняття з публікації.`}
         </p>
       </div>
 
@@ -74,11 +90,11 @@ export default async function WatchesPage() {
         </ul>
       )}
 
-      {watches.length > 0 ? (
+      {gracePeriod !== undefined ? (
         <InfoNote>
           Кожна перевірка — окремий запит в OLX, тому періоди фіксовані. Якщо оголошення знімуть, ми
-          не викидаємо стеження одразу: ще {formatGracePeriod()} перевіряємо, чи воно повернеться, і
-          лише потім позначаємо як видалене.
+          не викидаємо стеження одразу: ще {formatGracePeriod(gracePeriod)} перевіряємо, чи воно
+          повернеться, і лише потім позначаємо як видалене.
         </InfoNote>
       ) : null}
     </div>

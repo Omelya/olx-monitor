@@ -106,6 +106,13 @@ test.describe("Стеження: список і статуси", () => {
       page.getByRole("button", { name: "Видалити стеження за «Видалено: Fujifilm X-T5»" }),
     ).toBeVisible();
 
+    // 🔴 Підзаголовок не має обіцяти перевірок тому, хто їх уже ніколи не
+    // отримає. Лічильник рахує `deleted` як активне навмисно — так само рахує
+    // `WatchService.count_active`, і саме за цим числом відмовить ліміт, — а
+    // от «перевіряємо зміни ціни…» на такому списку суперечило б картці, у
+    // якій написано «перевірки завершено».
+    await expect(page.getByText("3 з 3 активні. Перевіряємо зміни ціни")).toBeVisible();
+
     await page.screenshot({ path: "screenshots/nw562-watches-statuses.png", fullPage: true });
   });
 
