@@ -26,8 +26,10 @@ apps/
       bot.py      # entrypoint Telegram-бота (long polling)
       api/
         deps.py   # спільні залежності, зокрема get_current_user
-        routes/   # ендпоінти: health, auth, users, filters, channels, notifications
+        routes/   # ендпоінти: health, auth, users, filters, channels,
+                  # notifications, dictionaries
       core/       # config, db, redis, logging, security, errors, token_store,
+                  # rate_limit (ковзне вікно в Redis),
                   # locks (координація воркерів), loop (event loop воркера)
       models/     # SQLAlchemy-моделі (див. docs/schema.md)
       olx/        # клієнт до API OLX: client, params, models, tls, text
@@ -45,10 +47,12 @@ apps/
       webpush/    # межа з push-сервісами: crypto (VAPID + aes128gcm), keys,
                   # transport (HTTP → наслідки), sender (ретраї, темп), messages
       schemas/    # Pydantic: контракт HTTP-шару
-      services/   # бізнес-логіка, окремо від маршрутів: auth, filters,
-                  # polling, listings, tracking, channels, telegram_link,
-                  # email_link, delivery, notifications
-      tasks/      # Celery-задачі: polling, delivery, tracking, dedup
+      services/   # бізнес-логіка, окремо від маршрутів: auth, accounts (строк
+                  # відновлення), filters, filter_values, filter_listings
+                  # (стрічка), polling, listings, tracking, price_drop,
+                  # channels, telegram_link, email_link, email_verification
+                  # (пошта акаунта), delivery, notifications, dictionaries
+      tasks/      # Celery-задачі: polling, delivery, tracking, dedup, accounts
     alembic/      # міграції
     scripts/      # ручні інструменти: довідники OLX, звіт дедуплікації,
                   # генерація пари VAPID (make vapid-keys)
@@ -59,21 +63,30 @@ apps/
       sw.js       # service worker: приймання push і мінімальний офлайн
       icons/      # іконки PWA (джерело — icon.svg, решта його растеризації)
     src/
-      app/        # (auth): /login, /register · (app): /filters*, /channels, /history
+      app/        # (auth): /login, /register · (app): /filters*, /channels,
+                  #   /history, /settings — налаштування акаунта
                   #   /filters/[id]/listings — стрічка оголошень фільтра
-                  # (public): /email/confirm, /email/unsubscribe — за посиланням
-                  #           із листа, без сесії; /offline — сторінка з кешу SW
+                  # (public): /email/confirm, /email/verify, /email/unsubscribe —
+                  #           за посиланням із листа, без сесії;
+                  #           /offline — сторінка з кешу SW
                   # manifest.ts: /manifest.webmanifest · api/auth: Route Handler-и
                   # api/filters: наступні порції стрічки (токен у httpOnly-куці)
+                  # api/dictionaries: проксі довідників OLX
       components/ # ui/ (shadcn), form/, auth/, filters/, channels/, history/,
-                  # pwa/ (реєстрація service worker'а, офлайн-сторінка)
+                  # account/ (зміна пароля, видалення, підтвердження пошти),
+                  # pwa/ (реєстрація service worker'а, офлайн-сторінка),
+                  # email-token-panel.tsx — спільна для всіх сторінок за
+                  #   кодом із листа (confirm, verify, unsubscribe)
       lib/
         api/      # schema.d.ts (згенерований з /openapi.json) + клієнт + помилки
         auth/     # httpOnly-куки, сесія, оновлення токена
         filters/  # Server Actions і читання фільтрів
         channels/ # Server Actions і читання каналів сповіщень
+        account/  # Server Actions акаунта: пароль, видалення, строк відновлення
+        dictionaries/ # довідники OLX: хук із кешем, побудова варіантів списку
         pwa/      # push у браузері: підтримка, дозвіл, підписка
         notifications/ # читання історії сповіщень і розбір її URL-параметрів
+        validation/    # zod-схеми форм (українські повідомлення)
       middleware.ts  # редіректи за станом сесії + оновлення access-токена
     test/           # юніт-тести чистих функцій (node --test), див. «Тести»
 docs/
