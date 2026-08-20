@@ -39,6 +39,12 @@ export interface paths {
      *
      *     Токенів **не видає** — після реєстрації треба зробити `POST /auth/login`.
      *
+     *     На вказану адресу одразу йде **лист підтвердження**: поки пошта не підтверджена, у кабінеті не створюється нічого нового (`403 email_not_verified` на `POST /filters` і `POST /channels/*`). Якщо лист не дійшов — `POST /me/email/verification` надішле новий.
+     *
+     *     ⚠️ Невдала відправка листа реєстрацію **не скасовує**: без налаштованого SMTP (штатний стан локального стека) або при недоступному поштовому сервері акаунт усе одно створюється, а помилка йде в лог. Це те саме правило, що для Redis і OLX: падіння допоміжного шматка не ламає головний сценарій.
+     *
+     *     Зайнятий email — **409** `email_already_registered`. Окремий випадок: якщо адреса належить **видаленому** акаунту, який ще у вікні відновлення, код інший — `email_belongs_to_deleted_account`, і він веде людину увійти й відновити замість того, щоб починати з нуля. Оракула це не додає: 409 на зайняту адресу маршрут віддає й так, змінюється лише текст. Якщо ж строк відновлення того акаунта вже вийшов, адреса звільняється просто зараз і реєстрація проходить.
+     *
      *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["register"];
@@ -63,9 +69,39 @@ export interface paths {
      *
      *     На невірний email і на невірний пароль відповідь однакова — щоб не можна було перебором з'ясувати, які email зареєстровані.
      *
+     *     🔴 **Видалений акаунт — `403` з кодом `account_deleted`**, і тільки після того, як пароль зійшовся. Повідомлення містить дату, до якої акаунт ще можна повернути (`POST /auth/restore`). До перевірки пароля цей код не з'являється ніколи: інакше форма входу перетворилася б на перевірку «чи існує такий акаунт», заради уникнення якої тут і зроблено все решта. Невірний пароль до видаленого акаунта дає звичайний `401 invalid_credentials` — рівно як до живого.
+     *
+     *     Коли строк відновлення вийшов, відповідь теж `401 invalid_credentials`: відновлювати вже нічого, і сліду від акаунта лишатися не має.
+     *
      *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["login"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/auth/restore": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Відновити видалений обліковий запис
+     * @description Повертає у стрій акаунт, видалений не більше ніж **14 днів** тому, і одразу видає пару токенів — щоб людині не довелося робити вхід удруге тими самими даними.
+     *
+     *     Email і пароль — ті самі, що при вході. Стан акаунта повертається **той, що був**: підтверджена пошта лишається підтвердженою, фільтри — своїми, канали — підключеними. Знімається одна мітка, більше не змінюється нічого.
+     *
+     *     Невірні дані — `401 invalid_credentials`, дослівно як у логіні. Так само відповідає й акаунт, у якого строк відновлення вже вийшов: відновлювати нічого. **Не видалений** акаунт помилкою не вважається — людина хотіла опинитися в сесії й опиняється в ній.
+     *
+     *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
+     */
+    post: operations["restore_account"];
     delete?: never;
     options?: never;
     head?: never;
@@ -114,6 +150,30 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/auth/email/confirm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підтвердити пошту акаунта за кодом із листа
+     * @description **Без автентифікації**: лист відкривають у поштовому клієнті, де сесії немає, і єдиний доказ, хто ти, — сам код.
+     *
+     *     Успіх знімає гейт створення: після нього `POST /filters` і `POST /channels/*` працюють. Код гасне після використання, тож повторний запит дає **404** — так само, як вигаданий код; прострочений — **409**.
+     *
+     *     Якщо в людини висіло непідтверджене запрошення на **ту саму** адресу (`POST /channels/email` на пошту акаунта), воно підтверджується заразом і канал `email` вмикається — у відповіді це `channel_connected: true`. Просити друге підтвердження тієї самої скриньки не має сенсу.
+     */
+    post: operations["confirm_email"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/me": {
     parameters: {
       query?: never;
@@ -130,6 +190,72 @@ export interface paths {
     get: operations["read_me"];
     put?: never;
     post?: never;
+    /**
+     * Видалити обліковий запис
+     * @description **М'яке видалення з вікном відновлення.** Акаунт одразу перестає існувати для всього сервісу: усі раніше видані токени (і access, і refresh) перестають працювати, фільтри більше не опитуються, сповіщення не доставляються. Дані при цьому лишаються ще **14 днів** — саме стільки акаунт можна повернути входом (`POST /auth/restore`). Після строку його прибирає щоденна задача, і відновлювати стає нічого.
+     *
+     *     **Поточний пароль обов'язковий**, попри те що запит уже автентифікований — рівно як у `POST /me/password`: інакше викрадений access-токен зносив би чужий обліковий запис одним запитом. Невірний пароль — `401` з кодом `invalid_current_password`.
+     *
+     *     У відповіді — момент видалення й межа відновлення (UTC), щоб клієнт не рахував строк сам.
+     *
+     *     Оголошення (`listings`) не зникають ні зараз, ні при прибиранні: вони спільні для всього сервісу й нікому не належать.
+     */
+    delete: operations["delete_me"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/password": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Змінити пароль
+     * @description Змінює пароль і **розлогінює всі інші сесії**: усі токени, видані до цієї миті, перестають працювати — і access, і refresh.
+     *
+     *     Поточний пароль обов'язковий, попри те що запит уже автентифікований. Без нього викрадений access-токен дозволяв би забрати обліковий запис назавжди; з ним він лишається тим, чим є, — перепусткою на 15 хвилин. Невірний поточний пароль — `401` з кодом `invalid_current_password`.
+     *
+     *     Вимоги до нового пароля ті самі, що при реєстрації.
+     *
+     *     У відповіді — **нова пара токенів**. Інакше запит гасив би сесію, з якої його ж і зробили: клієнту довелося б відправляти людину на форму входу одразу після успішної зміни пароля.
+     *
+     *     **Обмеження частоти** — за користувачем і за адресою запиту, як на `POST /auth/login`: ендпоінт перевіряє поточний пароль, тобто придатний для перебору. На вичерпаному ліміті — `429` із заголовком `Retry-After`.
+     */
+    post: operations["change_password"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/email/verification": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Надіслати лист підтвердження пошти акаунта
+     * @description Кнопка «Надіслати ще раз» у налаштуваннях. Той самий лист іде автоматично при реєстрації — цей маршрут потрібен, коли він не дійшов, згорів або людина зареєструвалася ще до того, як підтвердження з'явилося в сервісі.
+     *
+     *     Посилання живе **24 годин** і гасне після першого використання. Попередній код перестає діяти: живий код у користувача завжди один.
+     *
+     *     202, а не 200: підтвердження станеться, коли людина натисне кнопку в листі, а не зараз.
+     *
+     *     Повторний запит частіше ніж раз на хвилину дає **429** з кодом `email_confirmation_throttled` — інакше кнопка стала б способом завалити скриньку листами циклом. Пауза рахується від **успішно** надісланого листа: збій SMTP не замикає кнопку.
+     *
+     *     Уже підтверджена пошта — **409** `email_already_verified`.
+     */
+    post: operations["send_email_verification"];
     delete?: never;
     options?: never;
     head?: never;
@@ -162,6 +288,8 @@ export interface paths {
      *     ⚠️ Значення категорійних фільтрів (`filter_enum_*`) звіряються з довідником категорії: невідоме значення дає **422** з переліком допустимих. Причина — OLX на невідоме значення відповідає `200` і **порожньою видачею**, тобто без цієї перевірки фільтр виглядав би робочим і мовчки не знаходив би нічого. Якщо довідник саме зараз недоступний, перевірка пропускається — падіння OLX не має блокувати створення фільтра.
      *
      *     Поле `warnings` обчислюється при читанні й у БД не зберігається: воно каже, що в цьому фільтрі розійшлося з поточним станом OLX (наприклад, значення enum, яке OLX прибрав). Це **не помилка** — фільтр працює, `params` недоторкані, а воркер продовжує його перевіряти. Порожній список означає і «все гаразд», і «довідник був недоступний».
+     *
+     *     ⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом `email_not_verified`. Лист замовляється в `POST /me/email/verification`. Це єдиний маршрут фільтрів із такою вимогою — редагувати, вимикати й видаляти наявні фільтри можна й без підтвердження.
      */
     post: operations["create_filter"];
     delete?: never;
@@ -240,6 +368,36 @@ export interface paths {
     patch: operations["set_filter_active"];
     trace?: never;
   };
+  "/filters/{filter_id}/listings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Оголошення, знайдені фільтром
+     * @description Усе, що цей фільтр колись знайшов, — найсвіжіші знахідки згори, порціями під нескінченне підвантаження.
+     *
+     *     ⚠️ **Пагінація тут курсорна, а не `limit`/`offset`, як у `/notifications`** — і це навмисна відмінність. Стрічка поповнюється **згори**: поки людина гортає, воркер дописує нові збіги. `offset` рахує номер рядка від початку вибірки, тож кожна вставка згори зсуває вікно — рядки дублюються або пропадають. Курсор описує **місце** в порядку `(matched_at, id)`, і вставки згори на нього не впливають.
+     *
+     *     Як гортати: перший запит — без `cursor`; далі передавати `next_cursor` з попередньої відповіді, доки він не стане `null` — це кінець стрічки. Сам курсор **непрозорий**: його формат внутрішній, розбирати чи складати його на клієнті не можна. Нечитаний курсор — **422** з кодом `invalid_cursor`.
+     *
+     *     `total` тут немає: нескінченне підвантаження його не показує, а рахувати його довелося б окремим запитом на кожну порцію — і все одно застарілим до наступної.
+     *
+     *     Порожній список — **нормальна відповідь**: щойно створений фільтр ще нічого не знайшов. 404 стосується лише самого фільтра.
+     *
+     *     Фільтр іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     */
+    get: operations["list_filter_listings"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/channels": {
     parameters: {
       query?: never;
@@ -280,6 +438,8 @@ export interface paths {
      *     `deep_link` буває `null` — якщо сервер не знає @username бота (немає `TELEGRAM_BOT_USERNAME` і Telegram недосяжний). Тоді покажіть користувачу код і попросіть надіслати боту `/start <token>`.
      *
      *     **Обмеження частоти** — за користувачем і за адресою запиту; на вичерпаному ліміті `429` із `Retry-After`.
+     *
+     *     ⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом `email_not_verified`. Лист замовляється в `POST /me/email/verification`. Вимога стосується лише створення каналу — перевірити, вимкнути чи від'єднати наявний можна й без підтвердження.
      */
     post: operations["create_telegram_link_token"];
     delete?: never;
@@ -306,6 +466,10 @@ export interface paths {
      *     202, а не 201: ресурс з'явиться, коли адресу підтвердять, а не зараз.
      *
      *     Повторний запит частіше ніж раз на хвилину дає **429** — інакше форма перетворилася б на спосіб слати листи на чужу адресу циклом.
+     *
+     *     **Виняток — власна адреса логіна.** Якщо вона збігається з **підтвердженою** поштою акаунта, листа немає взагалі: канал створюється одразу, і у відповіді приходить `confirmed: true` з `expires_at: null`. Доступ до цієї скриньки людина вже довела підтвердженням акаунта, і другий лист нічого б не додав. Статус лишається 202 і в цьому разі — щоб не роздвоювати контракт одного маршруту; що саме сталося, видно з `confirmed`.
+     *
+     *     ⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом `email_not_verified`. Лист замовляється в `POST /me/email/verification`. Вимога стосується лише створення каналу — перевірити, вимкнути чи від'єднати наявний можна й без підтвердження.
      */
     post: operations["create_email_channel"];
     delete?: never;
@@ -396,6 +560,8 @@ export interface paths {
      *     **Ідемпотентно за `endpoint`.** Той самий браузер не заводить другий канал, а різні пристрої заводять різні: людина з телефоном і ноутбуком чекає сповіщення на обидва. Повторний запит ще й вмикає канал назад, якщо його було вимкнено.
      *
      *     Підтвердження тут немає навмисно — на відміну від пошти: `endpoint` видав push-сервіс саме цьому браузеру, і доводити доступ ні до чого.
+     *
+     *     ⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом `email_not_verified`. Лист замовляється в `POST /me/email/verification`. Вимога стосується лише створення каналу — перевірити, вимкнути чи від'єднати наявний можна й без підтвердження.
      */
     post: operations["subscribe_webpush"];
     delete?: never;
@@ -656,6 +822,80 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /**
+     * AccountDeleteRequest
+     * @description Тіло `DELETE /me`.
+     *
+     *     Пароль обов'язковий рівно з тієї ж причини, що й у зміні пароля: без нього
+     *     викрадений access-токен зносив би обліковий запис одним запитом. Вимог до
+     *     довжини тут немає — це наявний пароль, а не новий, і обмеження лише
+     *     підказало б формат.
+     * @example {
+     *       "current_password": "correct-horse-battery"
+     *     }
+     */
+    AccountDeleteRequest: {
+      /**
+       * Current Password
+       * @description Поточний пароль
+       * @example correct-horse-battery
+       */
+      current_password: string;
+    };
+    /**
+     * AccountDeletionResult
+     * @description Відповідь `DELETE /me` — акаунт видалено, і ось до якої миті це оборотно.
+     *
+     *     Не 204: строк відновлення — головне, що людина має винести з цієї дії, і
+     *     порожня відповідь змусила б клієнт рахувати його самому (тобто дублювати
+     *     налаштування сервера у фронтенді).
+     * @example {
+     *       "deleted_at": "2026-08-20T14:50:00Z",
+     *       "restore_until": "2026-09-03T14:50:00Z"
+     *     }
+     */
+    AccountDeletionResult: {
+      /**
+       * Deleted At
+       * Format: date-time
+       * @description Коли акаунт видалено (UTC)
+       */
+      deleted_at: string;
+      /**
+       * Restore Until
+       * Format: date-time
+       * @description До якої миті вхід поверне акаунт (UTC). Після неї відновити його вже не можна, а дані прибирає щоденна задача.
+       */
+      restore_until: string;
+    };
+    /**
+     * AccountRestoreRequest
+     * @description Тіло `POST /auth/restore` — повернути видалений акаунт.
+     *
+     *     Поля ті самі, що в логіні, і це не збіг: відновлення **і є** вхід, просто
+     *     зі знятою міткою видалення. Окрема схема (а не `LoginRequest`) існує заради
+     *     прикладу в OpenAPI: клієнт, який бачить у Swagger «тіло як у логіна»,
+     *     однаково має зрозуміти, що це інший маршрут з іншими наслідками.
+     * @example {
+     *       "email": "me@example.com",
+     *       "password": "correct-horse-battery"
+     *     }
+     */
+    AccountRestoreRequest: {
+      /**
+       * Email
+       * Format: email
+       * @description Email користувача
+       * @example me@example.com
+       */
+      email: string;
+      /**
+       * Password
+       * @description Пароль
+       * @example correct-horse-battery
+       */
+      password: string;
+    };
     /**
      * CategoryFilterKind
      * @description Спосіб, у який фільтр категорії передається в запиті — і, отже, контрол у формі.
@@ -1074,8 +1314,9 @@ export interface components {
     };
     /**
      * EmailConfirmationRead
-     * @description Відповідь `POST /channels/email` — лист поїхав.
+     * @description Відповідь `POST /channels/email` — лист поїхав або канал уже готовий.
      * @example {
+     *       "confirmed": false,
      *       "email": "vlad@example.com",
      *       "expires_at": "2026-08-15T18:30:00Z"
      *     }
@@ -1089,10 +1330,16 @@ export interface components {
       email: string;
       /**
        * Expires At
-       * Format: date-time
-       * @description Коли посилання в листі перестане діяти (UTC)
+       * @description Коли посилання в листі перестане діяти (UTC). `null`, якщо листа не було — тобто при `confirmed: true`.
        */
-      expires_at: string;
+      expires_at?: string | null;
+      /**
+       * Confirmed
+       * @description `true` — канал уже створено й активовано, листа не надсилали. Так буває рівно в одному випадку: підтверджений користувач підключив **власну адресу логіна**, доступ до якої вже доведено підтвердженням акаунта.
+       * @default false
+       * @example false
+       */
+      confirmed: boolean;
     };
     /**
      * EmailTokenRequest
@@ -1130,6 +1377,68 @@ export interface components {
        * @example vlad@example.com
        */
       email?: string | null;
+    };
+    /**
+     * EmailVerificationConfirm
+     * @description Тіло публічного `POST /auth/email/confirm`.
+     *
+     *     Код — єдиний доказ, хто ти: маршрут доступний без автентифікації, бо лист
+     *     відкривають у поштовому клієнті, де сесії немає.
+     * @example {
+     *       "token": "8Xk2mQ9vRt4LpZ7nBc1WfY3s"
+     *     }
+     */
+    EmailVerificationConfirm: {
+      /**
+       * Token
+       * @description Код із посилання в листі
+       * @example 8Xk2mQ9vRt4LpZ7nBc1WfY3s
+       */
+      token: string;
+    };
+    /**
+     * EmailVerificationRead
+     * @description Відповідь `POST /me/email/verification` — лист із кодом поїхав.
+     * @example {
+     *       "email": "me@example.com",
+     *       "expires_at": "2026-08-21T09:41:03Z"
+     *     }
+     */
+    EmailVerificationRead: {
+      /**
+       * Email
+       * @description Адреса, на яку надіслано лист
+       * @example me@example.com
+       */
+      email: string;
+      /**
+       * Expires At
+       * Format: date-time
+       * @description Коли посилання в листі перестане діяти (UTC)
+       */
+      expires_at: string;
+    };
+    /**
+     * EmailVerificationResult
+     * @description Відповідь `POST /auth/email/confirm` — пошту акаунта підтверджено.
+     * @example {
+     *       "channel_connected": true,
+     *       "email": "me@example.com"
+     *     }
+     */
+    EmailVerificationResult: {
+      /**
+       * Email
+       * @description Підтверджена пошта акаунта
+       * @example me@example.com
+       */
+      email: string;
+      /**
+       * Channel Connected
+       * @description `true` — разом із акаунтом увімкнувся канал `email` на цю ж адресу: у людини висіло непідтверджене запрошення на неї, і другого підтвердження воно вже не потребує. Клієнту це потрібно, щоб сказати «сповіщення підуть сюди» замість «тепер підключіть канал».
+       * @example true
+       */
+      channel_connected: boolean;
     };
     /**
      * ErrorBody
@@ -1240,6 +1549,114 @@ export interface components {
       is_active: boolean;
     };
     /**
+     * FilterListingPage
+     * @description Порція стрічки та курсор на наступну.
+     *
+     *     `total` тут навмисно немає, на відміну від історії сповіщень. Нескінченне
+     *     підвантаження його не показує, а рахувати його довелося б окремим
+     *     `COUNT(*)` на **кожну** сторінку — і все одно застарілим до наступної,
+     *     бо стрічка поповнюється під час гортання.
+     * @example {
+     *       "items": [],
+     *       "limit": 20
+     *     }
+     */
+    FilterListingPage: {
+      /**
+       * Items
+       * @description Оголошення, найсвіжіші знахідки згори. Порожній список — фільтр ще нічого не знайшов.
+       */
+      items: components["schemas"]["FilterListingRead"][];
+      /**
+       * Next Cursor
+       * @description Непрозорий курсор на наступну порцію — передати як `cursor` у наступний запит. `null` — це був кінець стрічки. **Розбирати його на клієнті не можна**: формат внутрішній і може змінитися.
+       * @example MjAyNi0wOC0xM1QxODozMDowMCswMDowMHwxNDI
+       */
+      next_cursor?: string | null;
+      /**
+       * Limit
+       * @description Скільки рядків просили
+       * @example 20
+       */
+      limit: number;
+    };
+    /**
+     * FilterListingRead
+     * @description Одне оголошення, знайдене фільтром, — рівно те, з чого малюється картка.
+     * @example {
+     *       "currency": "UAH",
+     *       "id": 142,
+     *       "matched_at": "2026-08-13T18:30:00Z",
+     *       "olx_id": 930202706,
+     *       "photo_url": "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s=400x400",
+     *       "price": "24000.00",
+     *       "published_at": "2026-08-13T16:04:00Z",
+     *       "status": "active",
+     *       "title": "iPhone 15 Pro 256GB",
+     *       "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
+     *     }
+     */
+    FilterListingRead: {
+      /**
+       * Id
+       * @description Ідентифікатор оголошення в нашій базі
+       * @example 142
+       */
+      id: number;
+      /**
+       * Olx Id
+       * @description Ідентифікатор оголошення в OLX
+       * @example 930202706
+       */
+      olx_id: number;
+      /**
+       * Title
+       * @description Заголовок
+       * @example iPhone 15 Pro 256GB
+       */
+      title: string;
+      /**
+       * Url
+       * @description Посилання на оголошення в OLX
+       * @example https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html
+       */
+      url: string;
+      /**
+       * Photo Url
+       * @description Перше фото, готове до показу: розмір у шаблон CDN уже підставлено. `null` — фото немає.
+       * @example https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s=400x400
+       */
+      photo_url?: string | null;
+      /**
+       * Price
+       * @description Ціна зараз. `null` — оголошення без ціни (наприклад, «договірна»).
+       * @example 24000.00
+       */
+      price?: string | null;
+      /**
+       * Currency
+       * @description Валюта ціни
+       * @example UAH
+       */
+      currency?: string | null;
+      /**
+       * @description Стан на боці OLX: `active` — ще продається, `removed` — знято, `unknown` — перевірити не вдалося.
+       * @example active
+       */
+      status: components["schemas"]["ListingStatus"];
+      /**
+       * Published At
+       * @description Коли оголошення створили в OLX (UTC). `null` — OLX не віддав дати.
+       */
+      published_at?: string | null;
+      /**
+       * Matched At
+       * Format: date-time
+       * @description Коли цей фільтр знайшов оголошення (UTC)
+       */
+      matched_at: string;
+    };
+    /**
      * FilterParams
      * @description Параметри пошуку OLX.
      *
@@ -1251,6 +1668,7 @@ export interface components {
      *       "category_id": 85,
      *       "city_id": 268,
      *       "currency": "UAH",
+     *       "distance": 30,
      *       "owner_type": "private",
      *       "price_from": 5000,
      *       "price_to": 20000,
@@ -1292,6 +1710,12 @@ export interface components {
        * @example 17
        */
       district_id?: number | null;
+      /**
+       * Distance
+       * @description Радіус пошуку навколо міста, **кілометри**. Вимагає `city_id`: без нього OLX відповідає 400 `Distance without location not allowed` — `region_id` як якір не годиться. `0` та `null` рівнозначні («тільки моє місто»). Тільки ціле: дробове OLX відхиляє 400-кою.
+       * @example 30
+       */
+      distance?: number | null;
       /**
        * Price From
        * @description Ціна від, у валюті оголошення
@@ -1645,6 +2069,20 @@ export interface components {
      *     `channel_id` — `null`, якщо канал уже від'єднали (або доставляти не було
      *     куди взагалі). Саме тому поруч є `channel_type`: «поїхало в Telegram» —
      *     історичний факт, і він має пережити від'єднання каналу.
+     *
+     *     ⚠️ **Тексту помилки тут немає навмисно, хоч у БД він є.** У колонці
+     *     `notification_deliveries.error` лежить сирий рядок від чужого сервісу
+     *     («535 5.7.8 Resend: invalid API key», відповідь push-сервісу), і для
+     *     розбору інцидентів він безцінний — тому колонка лишається як є. А от
+     *     клієнту цей рядок називав би провайдера, коди релея й подробиці нашої
+     *     конфігурації, тобто був би витоком через історію сповіщень.
+     *
+     *     З двох варіантів — «не віддавати колонку» і «писати в колонку наше
+     *     коротке формулювання» — обрано перший, бо він єдиний нічого не втрачає:
+     *     другий зіпсував би саме ту діагностику, заради якої колонка існує.
+     *     Клієнту від цього не гірше: причина невдачі віддається машиночитним
+     *     `failure`, і README прямо вимагає, щоб фронтенд не порівнював тексти
+     *     (`DeliveryFailure`). Тексти помилок доставки живуть у логах.
      * @example {
      *       "channel_id": 3,
      *       "channel_type": "telegram",
@@ -1674,11 +2112,6 @@ export interface components {
        * @description Коли доставили в цей канал (UTC)
        */
       sent_at?: string | null;
-      /**
-       * Error
-       * @description Текст помилки доставки в цей канал
-       */
-      error?: string | null;
       /**
        * @description Причина невдачі, машиночитно
        * @example no_channel
@@ -1929,12 +2362,6 @@ export interface components {
        */
       sent_at?: string | null;
       /**
-       * Error
-       * @description Текст останньої помилки доставки; по каналах — у `deliveries`
-       * @example Немає активного каналу доставки: жоден канал не підключений
-       */
-      error?: string | null;
-      /**
        * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть канал», а не як помилку.
        * @example no_channel
        */
@@ -1992,6 +2419,37 @@ export interface components {
      * @enum {string}
      */
     OwnerType: "private" | "business";
+    /**
+     * PasswordChangeRequest
+     * @description Тіло `POST /me/password`.
+     *
+     *     Старий пароль обов'язковий, і це не формальність: без нього викрадений
+     *     access-токен дозволяв би забрати обліковий запис назавжди — зловмиснику
+     *     вистачило б одного запиту, щоб замкнути власника назовні. З ним украдений
+     *     токен лишається тим, чим є, — перепусткою на 15 хвилин.
+     *
+     *     Вимоги до нового пароля — той самий тип `Password`, що й у реєстрації:
+     *     другий набір правил означав би, що при зміні пароля можна поставити такий,
+     *     з яким зареєструватися було б не можна (або навпаки).
+     * @example {
+     *       "current_password": "correct-horse-battery",
+     *       "new_password": "staple-thunder-marble-42"
+     *     }
+     */
+    PasswordChangeRequest: {
+      /**
+       * Current Password
+       * @description Поточний пароль
+       * @example correct-horse-battery
+       */
+      current_password: string;
+      /**
+       * New Password
+       * @description Пароль, від 8 до 128 символів
+       * @example correct-horse-battery
+       */
+      new_password: string;
+    };
     /**
      * RefreshRequest
      * @description Тіло `POST /auth/refresh`.
@@ -2183,6 +2641,12 @@ export interface components {
        * @example true
        */
       is_active: boolean;
+      /**
+       * Email Verified At
+       * @description Коли підтверджено пошту акаунта (UTC). `null` — не підтверджено, і тоді **створення** нового (фільтр, канал) відповідає `403 email_not_verified`. Читати, редагувати й видаляти наявне можна й так. Лист замовляється в `POST /me/email/verification`.
+       * @example 2026-08-20T09:41:03.114000Z
+       */
+      email_verified_at?: string | null;
       /**
        * Created At
        * Format: date-time
@@ -2440,6 +2904,104 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  restore_account: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AccountRestoreRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TokenPair"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
       /** @description Дані не пройшли валідацію */
       422: {
         headers: {
@@ -2608,6 +3170,87 @@ export interface operations {
       };
     };
   };
+  confirm_email: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailVerificationConfirm"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailVerificationResult"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   read_me: {
     parameters: {
       query?: never;
@@ -2637,6 +3280,256 @@ export interface operations {
            *       "error": {
            *         "code": "unauthorized",
            *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  delete_me: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AccountDeleteRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountDeletionResult"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  change_password: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PasswordChangeRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TokenPair"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  send_email_verification: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailVerificationRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішній сервіс не виконав запит */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "telegram_send_failed",
+           *         "message": "Не вдалося надіслати повідомлення в Telegram"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
            *       }
            *     }
            */
@@ -2715,6 +3608,23 @@ export interface operations {
            *       "error": {
            *         "code": "unauthorized",
            *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */
@@ -3123,6 +4033,91 @@ export interface operations {
       };
     };
   };
+  list_filter_listings: {
+    parameters: {
+      query?: {
+        /** @description Курсор із `next_cursor` попередньої відповіді. Без нього віддається початок стрічки. Непрозорий рядок — розбирати його на клієнті не можна. */
+        cursor?: string | null;
+        /** @description Скільки оголошень повернути */
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        /** @description Ідентифікатор фільтра */
+        filter_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FilterListingPage"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   list_channels: {
     parameters: {
       query?: never;
@@ -3195,6 +4190,23 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
       /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
       429: {
         headers: {
@@ -3247,6 +4259,23 @@ export interface operations {
            *       "error": {
            *         "code": "unauthorized",
            *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */
@@ -3561,6 +4590,23 @@ export interface operations {
            *       "error": {
            *         "code": "unauthorized",
            *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */

@@ -1,16 +1,22 @@
 "use client";
 
 import { CheckCircle2Icon, MailIcon, TriangleAlertIcon } from "lucide-react";
-import Link from "next/link";
 import { useState, useTransition } from "react";
 
+import { ButtonLink } from "@/components/button-link";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { confirmAccountEmailAction } from "@/lib/account/actions";
 import { confirmEmailAction, unsubscribeEmailAction } from "@/lib/channels/actions";
-import { CHANNELS_ROUTE } from "@/lib/routes";
+import { CHANNELS_ROUTE, FILTERS_ROUTE } from "@/lib/routes";
 
 /**
- * Сторінки за посиланнями з листа: підтвердження адреси й відписка.
+ * Сторінки за посиланнями з листа: підтвердження пошти акаунта, підтвердження
+ * адреси сповіщень і відписка.
+ *
+ * Усі три — один компонент, бо в них однакова механіка й однакові стани: код
+ * у посиланні, кнопка, один із трьох результатів. Розрізняються лише текстом і
+ * тим, куди вести далі.
  *
  * **Чому кнопка, а не автоматична дія при відкритті.** Корпоративні поштові
  * фільтри й «захист від фішингу» переходять за кожним посиланням у листі, щоб
@@ -20,16 +26,38 @@ import { CHANNELS_ROUTE } from "@/lib/routes";
  * Тому GET нічого не змінює, а дію виконує POST із цієї кнопки.
  */
 
-type Mode = "confirm" | "unsubscribe";
+type Mode = "verify" | "confirm" | "unsubscribe";
+
+/** Що показати після успіху: текст і куди вести далі. */
+interface Outcome {
+  email: string | null;
+  /** Лише для `verify`: разом з акаунтом увімкнувся й канал пошти. */
+  channelConnected?: boolean;
+}
 
 const COPY = {
+  verify: {
+    title: "Підтвердьте пошту акаунта",
+    hint: "Натисніть кнопку — і зможете створювати фільтри й підключати сповіщення.",
+    action: "Підтвердити пошту",
+    pending: "Підтверджуємо…",
+    missing: "У посиланні немає коду підтвердження. Відкрийте лист і натисніть посилання ще раз.",
+    next: { href: FILTERS_ROUTE, label: "До моїх фільтрів" },
+    done: ({ email, channelConnected }: Outcome) => {
+      const head = email ? `Готово: ${email} підтверджено.` : "Готово: пошту підтверджено.";
+      return channelConnected
+        ? `${head} Сповіщення приходитимуть на цю адресу.`
+        : `${head} Тепер можна створювати фільтри й підключати сповіщення.`;
+    },
+  },
   confirm: {
     title: "Підтвердьте адресу",
     hint: "Натисніть кнопку — і сповіщення про нові оголошення почнуть приходити на цю адресу.",
     action: "Підтвердити адресу",
     pending: "Підтверджуємо…",
     missing: "У посиланні немає коду підтвердження. Відкрийте лист і натисніть посилання ще раз.",
-    done: (email: string | null) =>
+    next: { href: CHANNELS_ROUTE, label: "До налаштувань сповіщень" },
+    done: ({ email }: Outcome) =>
       email
         ? `Готово: ${email} підтверджено. Сповіщення приходитимуть сюди.`
         : "Готово: адресу підтверджено.",
@@ -40,17 +68,30 @@ const COPY = {
     action: "Відписатися",
     pending: "Відписуємо…",
     missing: "У посиланні немає коду. Відкрийте лист і натисніть посилання ще раз.",
-    done: (email: string | null) =>
+    next: { href: CHANNELS_ROUTE, label: "До налаштувань сповіщень" },
+    done: ({ email }: Outcome) =>
       email
         ? `Готово: листи на ${email} більше не надсилаються.`
         : "Готово: листи на цю адресу більше не надсилаються.",
   },
 } as const;
 
+async function run(mode: Mode, token: string): Promise<Outcome | { message: string }> {
+  if (mode === "verify") {
+    const result = await confirmAccountEmailAction(token);
+    return result.ok
+      ? { email: result.email, channelConnected: result.channelConnected }
+      : { message: result.message };
+  }
+  const result =
+    mode === "confirm" ? await confirmEmailAction(token) : await unsubscribeEmailAction(token);
+  return result.ok ? { email: result.email } : { message: result.message };
+}
+
 export function EmailTokenPanel({ mode, token }: { mode: Mode; token: string | null }) {
   const copy = COPY[mode];
   const [pending, start] = useTransition();
-  const [done, setDone] = useState<string | null | undefined>(undefined);
+  const [done, setDone] = useState<Outcome | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const submit = () => {
@@ -59,25 +100,27 @@ export function EmailTokenPanel({ mode, token }: { mode: Mode; token: string | n
     }
     start(async () => {
       setError(null);
-      const result =
-        mode === "confirm" ? await confirmEmailAction(token) : await unsubscribeEmailAction(token);
-      if (!result.ok) {
-        setError(result.message);
+      const outcome = await run(mode, token);
+      if ("message" in outcome) {
+        setError(outcome.message);
         return;
       }
-      setDone(result.email);
+      setDone(outcome);
     });
   };
 
-  if (done !== undefined) {
+  if (done !== null) {
     return (
       <Panel icon={<CheckCircle2Icon aria-hidden className="size-8 text-emerald-600" />}>
         <p role="status" className="text-sm break-words">
           {copy.done(done)}
         </p>
-        <Button render={<Link href={CHANNELS_ROUTE} />} size="lg" className="w-full">
-          До налаштувань сповіщень
-        </Button>
+        {/* `ButtonLink`, а не `<Button render={<Link/>}>`: у другому варіанті Base
+            UI навішує на `<a>` роль `button` і посилання перестає бути
+            посиланням — див. `components/button-link.tsx`. */}
+        <ButtonLink href={copy.next.href} size="lg" className="w-full">
+          {copy.next.label}
+        </ButtonLink>
       </Panel>
     );
   }

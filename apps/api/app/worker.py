@@ -30,6 +30,7 @@ celery_app = Celery(
         "app.tasks.delivery",
         "app.tasks.tracking",
         "app.tasks.dedup",
+        "app.tasks.accounts",
     ],
 )
 
@@ -83,6 +84,15 @@ celery_app.conf.update(
             "task": "app.tasks.dedup.hash_pending_photos",
             "schedule": float(settings.photo_hash_interval_seconds),
             "options": {"expires": settings.photo_hash_interval_seconds},
+        },
+        # Прибирання акаунтів, у яких вийшов строк відновлення (14 днів).
+        # Найрідша задача розкладу — і єдина, яка щось видаляє назавжди.
+        # Раз на добу тут не «щоб не навантажувати», а тому, що частіше просто
+        # немає що робити: строк міряється днями.
+        "purge-deleted-accounts": {
+            "task": "app.tasks.accounts.purge_deleted_accounts",
+            "schedule": float(settings.account_purge_interval_seconds),
+            "options": {"expires": settings.account_purge_interval_seconds},
         },
     },
 )

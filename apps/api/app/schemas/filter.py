@@ -10,6 +10,7 @@
 | `query` | `query` |
 | `category_id` | `category_id` |
 | `region_id` / `city_id` / `district_id` | так само |
+| `distance` | `distance` |
 | `price_from` / `price_to` | `filter_float_price:from` / `:to` |
 | `currency` | `currency` |
 | `state` | `filter_enum_state[N]` |
@@ -145,6 +146,7 @@ class FilterParams(BaseModel):
                     "category_id": 85,
                     "region_id": 25,
                     "city_id": 268,
+                    "distance": 30,
                     "price_from": 5000,
                     "price_to": 20000,
                     "currency": "UAH",
@@ -176,6 +178,17 @@ class FilterParams(BaseModel):
         gt=0,
         description="Район міста; має сенс лише разом із `city_id`",
         examples=[17],
+    )
+    distance: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Радіус пошуку навколо міста, **кілометри**. Вимагає `city_id`: без нього "
+            "OLX відповідає 400 `Distance without location not allowed` — `region_id` "
+            "як якір не годиться. `0` та `null` рівнозначні («тільки моє місто»). "
+            "Тільки ціле: дробове OLX відхиляє 400-кою."
+        ),
+        examples=[30],
     )
     price_from: Price | None = Field(
         default=None, description="Ціна від, у валюті оголошення", examples=[5000]
@@ -250,6 +263,36 @@ class FilterParams(BaseModel):
     def _check_district_needs_city(self) -> FilterParams:
         if self.district_id is not None and self.city_id is None:
             raise ValueError("district_id має сенс лише разом із city_id")
+        return self
+
+    @model_validator(mode="after")
+    def _check_distance_needs_city(self) -> FilterParams:
+        """Радіус без міста — гарантовані 400 від OLX, тож ловимо їх у себе.
+
+        Це один із дуже небагатьох top-level параметрів, які OLX валідує строго
+        (§3.6.3 розвідки): `distance` без локації — 400 `Distance without
+        location not allowed`, і **`region_id` як якір не годиться** — потрібен
+        саме `city_id`. Витрачати на це запит у чужий продакшн немає сенсу:
+        відповідь відома наперед.
+
+        `distance=0` пропускаємо без міста навмисно: нуль — це «без радіуса»
+        (§3.6.2: `vtc` при `0` дорівнює `vtc` без параметра), і `app/olx/params.py`
+        його в запит не кладе взагалі. Відхиляти те, що ніколи не поїде в OLX,
+        означало б вигадувати помилку на порожньому місці.
+
+        ⚠️ `distance` **разом із `district_id` не відхиляється**, хоча радіус тоді
+        відлічується від району, а не від міста (§3.6.4: 14927 проти 15373 на тих
+        самих 30 км). Такий фільтр працює — він просто міряє від іншої точки, —
+        а 422 на нього порушив би наскрізне правило «збережені `params` не
+        чіпаємо»: чужий фільтр, створений через API, перестав би читатись.
+        Розводить їх **форма** (`apps/web/src/components/filters/location-fields.tsx`),
+        де людині є кому пояснити різницю.
+        """
+        if self.distance and self.city_id is None:
+            raise ValueError(
+                "distance (радіус) має сенс лише разом із city_id: "
+                "OLX відхиляє радіус без міста, і область як якір не годиться"
+            )
         return self
 
     @model_validator(mode="after")

@@ -4,6 +4,10 @@
 користувача. Будь-який захищений маршрут просто просить `CurrentUser`, і на
 невалідному, простроченому чи відкликаному токені отримує 401 ще до входу в
 тіло функції.
+
+Поруч — `VerifiedUser`: той самий користувач, але з підтвердженою поштою
+акаунта. Його просять маршрути, які щось **створюють**; решта лишається на
+`CurrentUser` (див. `get_verified_user`).
 """
 
 from __future__ import annotations
@@ -35,9 +39,11 @@ from app.services import (
     AuthService,
     ChannelService,
     DictionaryService,
+    FilterListingService,
     FilterService,
     NotificationService,
 )
+from app.services.auth import EmailNotVerifiedError
 from app.services.channels import WebPushUnavailableError
 from app.services.filter_values import FilterValueValidator
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
@@ -65,6 +71,10 @@ def get_auth_service(session: SessionDep, denylist: DenylistDep) -> AuthService:
 
 def get_filter_service(session: SessionDep) -> FilterService:
     return FilterService(session)
+
+
+def get_filter_listing_service(session: SessionDep) -> FilterListingService:
+    return FilterListingService(session)
 
 
 def get_channel_service(session: SessionDep) -> ChannelService:
@@ -121,6 +131,7 @@ def get_webpush_transport() -> WebPushTransport | None:
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
+FilterListingServiceDep = Annotated[FilterListingService, Depends(get_filter_listing_service)]
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
@@ -164,6 +175,32 @@ def get_access_token_payload(credentials: CredentialsDep) -> TokenPayload:
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AccessTokenPayload = Annotated[TokenPayload, Depends(get_access_token_payload)]
+
+
+async def get_verified_user(user: CurrentUser) -> User:
+    """Те саме, що `CurrentUser`, але з підтвердженою поштою акаунта.
+
+    Гейт **на створення**: `POST /filters` і всі `POST /channels/*`. Поки
+    людина не довела, що скринька її, нових фільтрів і каналів у кабінеті не
+    з'являється — інакше акаунт на чужу адресу живе повноцінним життям, а листи
+    про нього летять тому, хто нічого не робив.
+
+    ⚠️ **Тільки створення.** Читання, редагування, вимикання й видалення
+    навмисно лишаються за `CurrentUser`: людина має могти почистити за собою й
+    без підтвердження. Воркер і доставка гейту не бачать взагалі — уже створені
+    фільтри працюють далі, гейт про нове, а не про зупинку наявного.
+
+    Про 403 замість 404 (наскрізне правило проєкту тут не застосовне) — у
+    докстрінгу `EmailNotVerifiedError`.
+
+    `CurrentUser` вирішується один раз: FastAPI кешує залежності в межах запиту.
+    """
+    if not user.is_email_verified:
+        raise EmailNotVerifiedError
+    return user
+
+
+VerifiedUser = Annotated[User, Depends(get_verified_user)]
 
 
 async def limit_telegram_link(request: Request, user: CurrentUser, limiter: RateLimiterDep) -> None:

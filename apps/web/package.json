@@ -8,6 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --experimental-loader=./test/resolve-alias.mjs --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "generate:api": "openapi-typescript ${OPENAPI_URL:-http://localhost:8000/openapi.json} --output src/lib/api/schema.d.ts && prettier --write src/lib/api/schema.d.ts",
     "format": "prettier --write .",

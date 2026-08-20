@@ -228,6 +228,13 @@ function StatusBadge({ item }: { item: NotificationRead }) {
  * найчастіший стан у того, хто ще не дійшов до `/channels`. Тому він
  * показується підказкою з посиланням, а не червоною помилкою: лякати
  * користувача власною ненастроєною прив'язкою немає за що.
+ *
+ * ⚠️ Тексту помилки доставки в API більше немає — і тут він теж не потрібен.
+ * Це був сирий рядок від чужого сервісу («535 5.7.8 Resend: invalid API
+ * key»), який нічого не казав користувачу й називав провайдера. Замість
+ * нього — `failure` (машиночитно, як і вимагає README) і шлях до дії:
+ * перевірити канал кнопкою на `/channels`. Сирі тексти лишилися в логах
+ * бекенда, де ними користуються при розборі інцидентів.
  */
 function Delivery({ item }: { item: NotificationRead }) {
   const deliveries = item.deliveries ?? [];
@@ -255,9 +262,6 @@ function Delivery({ item }: { item: NotificationRead }) {
               <ChannelIcon type={delivery.channel_type} />
               <span className="font-medium">{CHANNEL_LABELS[delivery.channel_type ?? ""]}</span>
               <span>— {DELIVERY_LABELS[delivery.status]}</span>
-              {delivery.status === "failed" && delivery.error ? (
-                <span className="min-w-0 truncate">({delivery.error})</span>
-              ) : null}
             </li>
           ))}
         </ul>
@@ -274,7 +278,11 @@ function Delivery({ item }: { item: NotificationRead }) {
 
       {item.failure === "send_failed" ? (
         <p className="bg-destructive/5 text-muted-foreground rounded-lg px-3 py-2 text-xs leading-relaxed">
-          Не вдалося доставити: {item.error ?? "невідома помилка"}
+          Не вдалося доставити оголошення. Перевірте канал на сторінці{" "}
+          <Link href={CHANNELS_ROUTE} className="text-foreground font-medium underline">
+            «Канали»
+          </Link>{" "}
+          — кнопка «Перевірити» надішле тестове повідомлення й покаже, що не так.
         </p>
       ) : null}
     </div>

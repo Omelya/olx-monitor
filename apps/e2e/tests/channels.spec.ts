@@ -37,6 +37,29 @@ test.describe("Канали сповіщень", () => {
     expect(token.length).toBeGreaterThan(10);
   });
 
+  test("форма пошти підставляє адресу акаунта, але дає ввести іншу", async ({
+    signedIn: page,
+    account,
+  }) => {
+    await page.goto("/channels");
+
+    // Адреса, якою людина увійшла, — найімовірніша відповідь на «куди слати»,
+    // тож форма пропонує саме її, і каже про це словами.
+    const field = page.getByLabel("Адреса для сповіщень");
+    await expect(field).toHaveValue(account.email);
+    await expect(page.getByText("Підставили пошту вашого акаунта")).toBeVisible();
+    await page.screenshot({ path: "screenshots/channels-email-prefilled.png", fullPage: true });
+
+    // Вихід із підстановки має бути явним: інша адреса — порожнє поле.
+    await page.getByRole("button", { name: "Ввести іншу адресу" }).click();
+    await expect(field).toHaveValue("");
+    await page.screenshot({ path: "screenshots/channels-email-custom.png", fullPage: true });
+
+    // І назад: передумав — повертає пошту акаунта, не набираючи її руками.
+    await page.getByRole("button", { name: "Використати пошту акаунта" }).click();
+    await expect(field).toHaveValue(account.email);
+  });
+
   test("код видається новий на кожне натискання", async ({ signedIn: page }) => {
     await page.goto("/channels");
     await page.getByRole("button", { name: "Підключити Telegram" }).click();

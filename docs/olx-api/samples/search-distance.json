@@ -1,0 +1,200 @@
+{
+  "_note": "Does /api/v1/offers/ support a distance/radius filter. Judged by metadata.visible_total_count and the contents of data[], never by the HTTP status (README §3.2). See README §3.6.",
+  "anchor": {
+    "category_id": 85,
+    "city_id": 268,
+    "city": "Київ"
+  },
+  "candidate_names": {
+    "distance": {
+      "vtc_5": 14244,
+      "vtc_100": 16963,
+      "changes_the_result_set": true
+    },
+    "dist": {
+      "vtc_5": 12974,
+      "vtc_100": 12974,
+      "changes_the_result_set": false
+    },
+    "radius": {
+      "vtc_5": 12974,
+      "vtc_100": 12974,
+      "changes_the_result_set": false
+    },
+    "search[dist]": {
+      "vtc_5": 12974,
+      "vtc_100": 12974,
+      "changes_the_result_set": false
+    },
+    "d": {
+      "vtc_5": 12974,
+      "vtc_100": 12974,
+      "changes_the_result_set": false
+    }
+  },
+  "baseline_no_param": 12974,
+  "value_curve_kyiv_cat85": {
+    "0": 12974,
+    "1": 13730,
+    "2": 13915,
+    "3": 14195,
+    "5": 14244,
+    "7": 14718,
+    "10": 14790,
+    "15": 14839,
+    "30": 15373,
+    "42": 15540,
+    "50": 15664,
+    "75": 16461,
+    "99": 16957,
+    "100": 16963,
+    "101": 17001,
+    "200": 24929,
+    "1000": 73755
+  },
+  "monotonic": true,
+  "requires_city_id": {
+    "no_geo": {
+      "http_status": 400,
+      "error": {
+        "status": 400,
+        "code": 400,
+        "title": "Bad Request",
+        "detail": "Request validation failed with error: [Distance without location not allowed]"
+      }
+    },
+    "region_only": {
+      "http_status": 400,
+      "error": {
+        "status": 400,
+        "code": 400,
+        "title": "Bad Request",
+        "detail": "Request validation failed with error: [Distance without location not allowed]"
+      }
+    },
+    "city": {
+      "http_status": 200,
+      "visible_total_count": 15664
+    }
+  },
+  "district_overrides_city_as_anchor": {
+    "district_only": 1155,
+    "district_d5": 4649,
+    "district_d30": 14927,
+    "city_d30": 15373
+  },
+  "invalid_values": {
+    "-5": {
+      "http_status": 400,
+      "error": {
+        "status": 400,
+        "code": 400,
+        "title": "Invalid request",
+        "detail": "Data validation error occurred",
+        "validation": [
+          {
+            "field": "distance",
+            "title": "Distance be a digit greater or equal zero.",
+            "detail": "Unable to reverse value for property path \"distance\": Distance be a digit greater or equal zero."
+          }
+        ]
+      }
+    },
+    "abc": {
+      "http_status": 400,
+      "error": {
+        "status": 400,
+        "code": 400,
+        "title": "Invalid request",
+        "detail": "Data validation error occurred",
+        "validation": [
+          {
+            "field": "distance",
+            "title": "Значення недопустиме.",
+            "detail": "Unable to reverse value for property path \"distance\": NumberFormatter::parse(): Number parsing failed: U_PARSE_ERROR"
+          }
+        ]
+      }
+    },
+    "10.5": {
+      "http_status": 400,
+      "error": {
+        "status": 400,
+        "code": 400,
+        "title": "Invalid request",
+        "detail": "Data validation error occurred",
+        "validation": [
+          {
+            "field": "distance",
+            "title": "Значення недопустиме.",
+            "detail": "Unable to reverse value for property path \"distance\": The value \"10.5\" is not a valid integer."
+          }
+        ]
+      }
+    },
+    "(empty)": {
+      "http_status": 200,
+      "visible_total_count": 12974
+    }
+  },
+  "small_city_bila_tserkva_60": {
+    "base": 468,
+    "0": 468,
+    "10": 497,
+    "50": 1041,
+    "100": 16814
+  },
+  "result_set_contents": {
+    "no_distance": {
+      "visible_total_count": 12974,
+      "cities_in_data": {
+        "Київ": 65
+      },
+      "regions_in_data": {
+        "Київська область": 65
+      }
+    },
+    "distance_30": {
+      "visible_total_count": 15373,
+      "cities_in_data": {
+        "Вишневе": 3,
+        "Київ": 54,
+        "Михайлівка-Рубежівка": 1,
+        "Бровари": 1,
+        "Обухів": 1,
+        "Ірпінь": 1,
+        "Софіївська Борщагівка": 1,
+        "Білогородка": 1,
+        "Бориспіль": 1,
+        "Вишгород": 1
+      },
+      "regions_in_data": {
+        "Київська область": 65
+      }
+    },
+    "distance_100": {
+      "visible_total_count": 16963,
+      "cities_in_data": {
+        "Київ": 48,
+        "Вишневе": 1,
+        "Михайлівка-Рубежівка": 1,
+        "Ніжин": 1,
+        "Бровари": 1,
+        "Ірпінь": 2,
+        "Софіївська Борщагівка": 3,
+        "Обухів": 1,
+        "Біла Церква": 2,
+        "Малин": 1,
+        "Білогородка": 1,
+        "Рокитне": 1,
+        "Вишгород": 1,
+        "Кулажинці": 1
+      },
+      "regions_in_data": {
+        "Київська область": 63,
+        "Чернігівська область": 1,
+        "Житомирська область": 1
+      }
+    }
+  }
+}
