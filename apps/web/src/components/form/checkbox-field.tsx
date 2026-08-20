@@ -4,7 +4,7 @@ import { useId, type ReactNode } from "react";
 import { Controller, useFormContext } from "react-hook-form";
 
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
 
 import { fieldErrorMessage } from "./field-error-message";
 
@@ -13,6 +13,12 @@ import { fieldErrorMessage } from "./field-error-message";
  *
  * Через `Controller`, а не `register`: Base UI Checkbox — це не `<input>`, він
  * повідомляє про зміну через `onCheckedChange`.
+ *
+ * ⚠️ Підпис і пояснення загорнуті у `FieldContent` — і лише коли пояснення
+ * справді є. Без обгортки горизонтальний `Field` робить підпис `flex-auto`
+ * (див. `fieldVariants` у `ui/field.tsx`), і пояснення відлітає до правого
+ * краю рядка, відірване від свого прапорця: у трьох прапорцях поспіль
+ * прочитати, що до чого стосується, стає неможливо.
  */
 export function CheckboxField({
   name,
@@ -43,10 +49,18 @@ export function CheckboxField({
           />
         )}
       />
-      <FieldLabel htmlFor={id} className="text-sm font-normal">
-        {label}
-      </FieldLabel>
-      {description ? <FieldDescription id={descriptionId}>{description}</FieldDescription> : null}
+      {description ? (
+        <FieldContent>
+          <FieldLabel htmlFor={id} className="text-sm font-normal">
+            {label}
+          </FieldLabel>
+          <FieldDescription id={descriptionId}>{description}</FieldDescription>
+        </FieldContent>
+      ) : (
+        <FieldLabel htmlFor={id} className="text-sm font-normal">
+          {label}
+        </FieldLabel>
+      )}
     </Field>
   );
 }
