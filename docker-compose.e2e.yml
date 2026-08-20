@@ -28,6 +28,13 @@ services:
       ACCOUNT_RESTORE_RATE_LIMIT_PER_ACCOUNT: ${E2E_RATE_LIMIT_CEILING:-100000}
       TELEGRAM_LINK_RATE_LIMIT_PER_USER: ${E2E_RATE_LIMIT_CEILING:-100000}
       TELEGRAM_LINK_RATE_LIMIT_PER_IP: ${E2E_RATE_LIMIT_CEILING:-100000}
+      # Створення стеження — теж парний вимір IP + користувач, і бойові 60 на
+      # адресу за годину рахують **усі** спроби, включно з відмовленими на
+      # розборі посилання. Тести стежень навмисно шлють такі відмови (це
+      # єдиний офлайновий шлях через форму), тож за кілька прогонів поспіль
+      # ліміт по IP вибирався б і тести падали б на 429 замість своєї теми.
+      WATCH_CREATE_RATE_LIMIT_PER_USER: ${E2E_RATE_LIMIT_CEILING:-100000}
+      WATCH_CREATE_RATE_LIMIT_PER_IP: ${E2E_RATE_LIMIT_CEILING:-100000}
 
   e2e:
     build:
