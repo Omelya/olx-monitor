@@ -3329,7 +3329,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Доступ заборонено */
+      /** @description Дія недоступна в поточному стані акаунта */
       403: {
         headers: {
           [name: string]: unknown;
@@ -3338,8 +3338,8 @@ export interface operations {
           /**
            * @example {
            *       "error": {
-           *         "code": "forbidden",
-           *         "message": "Доступ заборонено"
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */
@@ -3905,7 +3905,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Доступ заборонено */
+      /** @description Дія недоступна в поточному стані акаунта */
       403: {
         headers: {
           [name: string]: unknown;
@@ -3914,8 +3914,8 @@ export interface operations {
           /**
            * @example {
            *       "error": {
-           *         "code": "forbidden",
-           *         "message": "Доступ заборонено"
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */
@@ -3980,7 +3980,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Доступ заборонено */
+      /** @description Дія недоступна в поточному стані акаунта */
       403: {
         headers: {
           [name: string]: unknown;
@@ -3989,8 +3989,8 @@ export interface operations {
           /**
            * @example {
            *       "error": {
-           *         "code": "forbidden",
-           *         "message": "Доступ заборонено"
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */
@@ -4311,7 +4311,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Доступ заборонено */
+      /** @description Дія недоступна в поточному стані акаунта */
       403: {
         headers: {
           [name: string]: unknown;
@@ -4320,8 +4320,8 @@ export interface operations {
           /**
            * @example {
            *       "error": {
-           *         "code": "forbidden",
-           *         "message": "Доступ заборонено"
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */
