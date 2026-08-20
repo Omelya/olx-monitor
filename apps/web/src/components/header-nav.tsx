@@ -1,10 +1,23 @@
 "use client";
 
-import { BellIcon, HistoryIcon, ListFilterIcon, SettingsIcon, type LucideIcon } from "lucide-react";
+import {
+  BellIcon,
+  EyeIcon,
+  HistoryIcon,
+  ListFilterIcon,
+  SettingsIcon,
+  type LucideIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { CHANNELS_ROUTE, FILTERS_ROUTE, HISTORY_ROUTE, SETTINGS_ROUTE } from "@/lib/routes";
+import {
+  CHANNELS_ROUTE,
+  FILTERS_ROUTE,
+  HISTORY_ROUTE,
+  SETTINGS_ROUTE,
+  WATCHES_ROUTE,
+} from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
 /**
@@ -23,11 +36,23 @@ import { cn } from "@/lib/utils";
  * рівно тоді, коли зникає пошта, і найщільніша точка (768px) сходиться
  * без запасу-в-мінус: 736px контенту в 736px контейнера.
  *
+ * ⚠️⚠️ **П'ятий розділ («Стеження») цей запас вичерпав.** Той самий підрахунок
+ * на 768px дає вже понад 800px контенту в контейнері 736px, тобто підписи від
+ * `md` знову ламали б шапку — тепер у смузі 768–1023px. Тому межа показу
+ * підписів піднята до `lg` (1024px): на `md` лишаються самі іконки, і це
+ * дешевше за дві альтернативи — ховати розділ у «ще» (стеження й фільтри —
+ * рівноправна пара, і ховати одне з них означало б збрехати про їхній
+ * зв'язок) або різати іконки.
+ *
  * Іконки при цьому не зменшувалися: `size-4` — це нижня межа, за якою вони
  * перестають читатися, а місце економиться саме на підписах.
  */
 const SECTIONS: { href: string; label: string; icon: LucideIcon }[] = [
   { href: FILTERS_ROUTE, label: "Фільтри", icon: ListFilterIcon },
+  // Стеження стоїть одразу за фільтрами навмисно: це сусідні способи стежити
+  // за OLX (запит проти конкретного оголошення), і поруч вони читаються як
+  // пара, а не як розділ, загублений між історією й налаштуваннями.
+  { href: WATCHES_ROUTE, label: "Стеження", icon: EyeIcon },
   { href: HISTORY_ROUTE, label: "Історія", icon: HistoryIcon },
   { href: CHANNELS_ROUTE, label: "Сповіщення", icon: BellIcon },
   { href: SETTINGS_ROUTE, label: "Налаштування", icon: SettingsIcon },
@@ -54,7 +79,7 @@ export function HeaderNav() {
             )}
           >
             <Icon aria-hidden className="size-4 shrink-0" />
-            <span className="max-md:sr-only">{label}</span>
+            <span className="max-lg:sr-only">{label}</span>
           </Link>
         );
       })}

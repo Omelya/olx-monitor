@@ -1,0 +1,161 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+
+import type { ApiFailure } from "@/lib/api/errors";
+import { apiMutate } from "@/lib/api/server";
+import type { WatchRead } from "@/lib/api/types";
+import { WATCHES_ROUTE } from "@/lib/routes";
+import { watchFormSchema, type CheckIntervalPreset } from "@/lib/validation/watch";
+
+/**
+ * Мутації стежень. Викликаються з клієнтських компонентів, виконуються на
+ * сервері — токен лишається в httpOnly-куці й до браузера не потрапляє.
+ *
+ * Дані з форми валідуються **тут ще раз**, тією самою zod-схемою, що й у
+ * браузері: клієнтська валідація — це зручність, а не захист.
+ *
+ * ⚠️ Відмова їде до компонента **разом із кодом і `retryAfter`**, а не
+ * готовим рядком. Саме код дозволяє сказати «це сторінка пошуку, а не
+ * оголошення» замість спільного «не вдалося створити стеження» — переклад
+ * коду в текст робить `lib/watches/errors.ts` уже в компоненті, бо від нього
+ * залежить не лише текст, а й куди його показати (поле, банер чи врізка).
+ */
+
+export interface WatchFailure {
+  ok: false;
+  status: number;
+  code: string;
+  message: string;
+  fieldErrors: Record<string, string>;
+  retryAfter?: number;
+}
+
+export type WatchActionResult = { ok: true; watch: WatchRead } | WatchFailure;
+
+export type VoidWatchActionResult = { ok: true } | WatchFailure;
+
+function toFailure(failure: ApiFailure): WatchFailure {
+  return {
+    ok: false,
+    status: failure.status,
+    code: failure.code,
+    message: failure.message,
+    fieldErrors: failure.fieldErrors,
+    ...(failure.retryAfter === undefined ? {} : { retryAfter: failure.retryAfter }),
+  };
+}
+
+/** Помилки zod у той самий формат, що й помилки бекенду. */
+function toValidationFailure(issues: { path: PropertyKey[]; message: string }[]): WatchFailure {
+  const fieldErrors: Record<string, string> = {};
+  for (const issue of issues) {
+    const field = issue.path.map(String).join(".");
+    if (field) {
+      fieldErrors[field] ??= issue.message;
+    }
+  }
+  return {
+    ok: false,
+    status: 422,
+    code: "validation_error",
+    message: "Перевірте заповнені поля",
+    fieldErrors,
+  };
+}
+
+export async function createWatchAction(input: unknown): Promise<WatchActionResult> {
+  const parsed = watchFormSchema.safeParse(input);
+  if (!parsed.success) {
+    return toValidationFailure(parsed.error.issues);
+  }
+  const values = parsed.data;
+
+  const result = await apiMutate((client) =>
+    client.POST("/watches", {
+      body: {
+        url: values.url,
+        check_interval_seconds: values.check_interval_seconds,
+        notify_price: values.notify_price,
+        notify_content: values.notify_content,
+        notify_removed: values.notify_removed,
+      },
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(WATCHES_ROUTE);
+  return { ok: true, watch: result.data };
+}
+
+/**
+ * Часткове оновлення стеження.
+ *
+ * `PATCH`, а не `PUT`: полів п'ять, усі незалежні, і найчастіша дія —
+ * перемкнути один прапорець. Не передане поле лишається як було.
+ *
+ * ⚠️ Стеження зі статусом `deleted` приймає **тільки `is_active`**; будь-яке
+ * інше поле дає 409 `watch_deleted`. Тому кнопки «Редагувати» в такої картки
+ * немає взагалі (`watch-card.tsx`) — вона вела б у гарантовану помилку.
+ */
+export async function updateWatchAction(
+  watchId: number,
+  patch: {
+    check_interval_seconds?: CheckIntervalPreset;
+    notify_price?: boolean;
+    notify_content?: boolean;
+    notify_removed?: boolean;
+  },
+): Promise<WatchActionResult> {
+  const result = await apiMutate((client) =>
+    client.PATCH("/watches/{watch_id}", {
+      params: { path: { watch_id: watchId } },
+      body: patch,
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(WATCHES_ROUTE);
+  return { ok: true, watch: result.data };
+}
+
+/**
+ * Призупинити чи відновити перевірки.
+ *
+ * Окрема дія від `updateWatchAction` навмисно: це єдине, що можна зробити зі
+ * стеженням у статусі `deleted`, і тримати її окремо чесніше, ніж покладатися
+ * на те, що виклик випадково не принесе зайвого поля.
+ */
+export async function setWatchActiveAction(
+  watchId: number,
+  isActive: boolean,
+): Promise<WatchActionResult> {
+  const result = await apiMutate((client) =>
+    client.PATCH("/watches/{watch_id}", {
+      params: { path: { watch_id: watchId } },
+      body: { is_active: isActive },
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(WATCHES_ROUTE);
+  return { ok: true, watch: result.data };
+}
+
+export async function deleteWatchAction(watchId: number): Promise<VoidWatchActionResult> {
+  const result = await apiMutate((client) =>
+    client.DELETE("/watches/{watch_id}", { params: { path: { watch_id: watchId } } }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidatePath(WATCHES_ROUTE);
+  return { ok: true };
+}
