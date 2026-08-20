@@ -6,11 +6,12 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
+from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import AuthenticationError, ConflictError
+from app.core.errors import APIError, AuthenticationError, ConflictError
 from app.core.security import (
     InvalidTokenError,
     TokenPayload,
@@ -46,6 +47,29 @@ class InactiveUserError(AuthenticationError):
 
     code = "inactive_user"
     message = "Обліковий запис деактивовано"
+
+
+class EmailNotVerifiedError(APIError):
+    """Пошту акаунта ще не підтверджено — створювати нічого не можна.
+
+    ⚠️ **403, а не 404 — і це не суперечить наскрізному правилу проєкту.** Те
+    правило («чужий об'єкт → 404») існує, щоб не викривати існування чужих
+    об'єктів: 403 на чужий фільтр підтвердив би, що такий id є. Тут же йдеться
+    про стан **власного** акаунта, який ні від кого не секрет: людина сама
+    бачить його в налаштуваннях і сама ж може це виправити. Ховати його за 404
+    означало б відповідати «такого маршруту немає» на маршрут, який є, — і
+    залишити людину без єдиної підказки, що робити далі.
+
+    Так само не 401: токен цілком дійсний, і переввійти не допоможе.
+
+    Гейт стоїть **тільки на створенні** (`POST /filters`, `POST /channels/*`).
+    Читання, редагування, вимикання й видалення лишаються доступними: людина
+    має могти прибрати за собою й без підтвердження.
+    """
+
+    status_code = status.HTTP_403_FORBIDDEN
+    code = "email_not_verified"
+    message = "Підтвердіть пошту акаунта — без цього створювати нове не можна"
 
 
 class EmailAlreadyRegisteredError(ConflictError):

@@ -8,7 +8,8 @@ import { ConnectEmail } from "@/components/channels/connect-email";
 import { ConnectTelegram } from "@/components/channels/connect-telegram";
 import { PushChannel } from "@/components/channels/push-channel";
 import { InfoNote } from "@/components/info-note";
-import { readAccountEmail } from "@/lib/auth/me";
+import { VerifyEmailNotice } from "@/components/verify-email-notice";
+import { readMe } from "@/lib/auth/me";
 import { listChannels, readWebPushKey } from "@/lib/channels/data";
 
 export const metadata: Metadata = { title: "Сповіщення — OLX Monitor" };
@@ -18,15 +19,19 @@ export const metadata: Metadata = { title: "Сповіщення — OLX Monitor
 export const dynamic = "force-dynamic";
 
 export default async function ChannelsPage() {
-  // Ключ VAPID і пошта акаунта читаються паралельно зі списком: вони не
-  // залежать від каналів, а послідовні запити тут коштували б зайвих обертів до
-  // API на кожне відкриття. `/me` при цьому не додає запиту — його вже зробив
-  // layout, і `readAccountEmail` бере відповідь із кешу того самого рендеру.
-  const [result, publicKey, accountEmail] = await Promise.all([
+  // Ключ VAPID і профіль читаються паралельно зі списком: вони не залежать від
+  // каналів, а послідовні запити тут коштували б зайвих обертів до API на кожне
+  // відкриття. `/me` при цьому не додає запиту — його вже зробив layout, і
+  // `readMe` бере відповідь із кешу того самого рендеру.
+  const [result, publicKey, profile] = await Promise.all([
     listChannels(),
     readWebPushKey(),
-    readAccountEmail(),
+    readMe(),
   ]);
+  const accountEmail = profile?.email;
+  // Гейт на створення каналу — той самий, що на бекенді (`VerifiedUser`).
+  // Непрочитаний профіль вважаємо підтвердженим: див. `isEmailVerified`.
+  const canConnect = profile === null || profile.emailVerifiedAt !== null;
 
   if (!result.ok) {
     return <ApiErrorState failure={result.failure} title="Не вдалося завантажити канали" />;
@@ -52,6 +57,9 @@ export default async function ChannelsPage() {
   );
   const emailPrefill =
     accountEmail && !connectedEmails.has(accountEmail.toLowerCase()) ? accountEmail : undefined;
+  // Підтверджена пошта акаунта підключається **без листа** (бекенд бачить, що
+  // доступ до цієї скриньки вже доведено), і форма має обіцяти саме це.
+  const accountEmailVerified = canConnect && Boolean(profile?.emailVerifiedAt);
 
   return (
     <div className="space-y-6">
@@ -63,7 +71,14 @@ export default async function ChannelsPage() {
         </p>
       </div>
 
-      {channels.length === 0 ? <ChannelsEmptyState /> : null}
+      {canConnect ? null : (
+        <VerifyEmailNotice>
+          Щоб підключати канали, підтвердіть пошту акаунта. Уже підключені канали працюють як завжди
+          — їх можна перевірити й від&apos;єднати.
+        </VerifyEmailNotice>
+      )}
+
+      {channels.length === 0 && canConnect ? <ChannelsEmptyState /> : null}
 
       {linkedChannels.length > 0 ? (
         <div className="space-y-3">
@@ -73,9 +88,9 @@ export default async function ChannelsPage() {
         </div>
       ) : null}
 
-      <PushChannel channels={pushChannels} publicKey={publicKey} />
+      <PushChannel channels={pushChannels} publicKey={publicKey} canConnect={canConnect} />
 
-      {channels.length > 0 && !has("telegram") ? (
+      {canConnect && channels.length > 0 && !has("telegram") ? (
         <div className="rounded-xl border border-dashed p-4">
           <h2 className="mb-1 font-medium">Додати Telegram</h2>
           <p className="text-muted-foreground mb-4 text-sm">
@@ -86,17 +101,17 @@ export default async function ChannelsPage() {
         </div>
       ) : null}
 
-      {!has("email") ? (
+      {canConnect && !has("email") ? (
         <div className="rounded-xl border border-dashed p-4">
           <h2 className="mb-1 flex items-center gap-2 font-medium">
             <MailIcon aria-hidden className="size-4" />
             {channels.length === 0 ? "Або пошта" : "Додати пошту"}
           </h2>
           <p className="text-muted-foreground mb-4 text-sm">
-            Лист із фото, ціною й посиланням. Адресу треба підтвердити — ми надішлемо посилання, і
-            доти на неї нічого не піде.
+            Лист із фото, ціною й посиланням. Чужу адресу треба підтвердити — ми надішлемо
+            посилання, і доти на неї нічого не піде.
           </p>
-          <ConnectEmail accountEmail={emailPrefill} />
+          <ConnectEmail accountEmail={emailPrefill} accountEmailVerified={accountEmailVerified} />
         </div>
       ) : null}
 

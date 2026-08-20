@@ -31,6 +31,7 @@ from app.api.deps import (
     FilterListingServiceDep,
     FilterServiceDep,
     FilterValueValidatorDep,
+    VerifiedUser,
 )
 from app.core.config import settings
 from app.core.errors import error_responses
@@ -53,6 +54,16 @@ FilterId = Path(description="Ідентифікатор фільтра", ge=1, e
 _OWNERSHIP_NOTE = (
     "\n\nФільтр іншого користувача дає **404**, а не 403 — щоб не можна було "
     "перебором id дізнатися, що такий об'єкт існує."
+)
+
+#: Гейт підтвердженої пошти — тільки на створенні. Решта маршрутів фільтра
+#: (читання, редагування, вимикання, видалення) працює й без підтвердження:
+#: людина має могти прибрати за собою.
+_VERIFIED_NOTE = (
+    "\n\n⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом "
+    "`email_not_verified`. Лист замовляється в `POST /me/email/verification`. "
+    "Це єдиний маршрут фільтрів із такою вимогою — редагувати, вимикати й "
+    "видаляти наявні фільтри можна й без підтвердження."
 )
 
 #: Теж повторюється — у всіх маршрутів, що віддають `FilterRead`.
@@ -109,17 +120,18 @@ async def list_filters(
         "на невідоме значення відповідає `200` і **порожньою видачею**, тобто без цієї "
         "перевірки фільтр виглядав би робочим і мовчки не знаходив би нічого. Якщо "
         "довідник саме зараз недоступний, перевірка пропускається — падіння OLX не має "
-        "блокувати створення фільтра." + _WARNINGS_NOTE
+        "блокувати створення фільтра." + _WARNINGS_NOTE + _VERIFIED_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_403_FORBIDDEN,
         status.HTTP_409_CONFLICT,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
     ),
 )
 async def create_filter(
     payload: FilterCreate,
-    user: CurrentUser,
+    user: VerifiedUser,
     filters: FilterServiceDep,
     validator: FilterValueValidatorDep,
 ) -> FilterRead:

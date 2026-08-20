@@ -1,28 +1,31 @@
 import type { Metadata } from "next";
 
 import { ChangePasswordForm } from "@/components/account/change-password-form";
+import { EmailVerification } from "@/components/account/email-verification";
 import { SettingsSection } from "@/components/account/settings-section";
 import { InfoNote } from "@/components/info-note";
-import { readAccountEmail } from "@/lib/auth/me";
+import { readMe } from "@/lib/auth/me";
 
 export const metadata: Metadata = { title: "Налаштування — OLX Monitor" };
 
-// Сторінка показує стан акаунта (пошта, а згодом — її підтвердження), і той
-// змінюється поза цією сторінкою. Кешувати не можна.
+// Сторінка показує стан акаунта (пошта та її підтвердження), і той змінюється
+// поза цією сторінкою — зокрема на публічній `/email/verify`, яку відкривають
+// із листа, часто з іншого пристрою. Кешувати не можна.
 export const dynamic = "force-dynamic";
 
 /**
  * Налаштування облікового запису.
  *
  * Сторінка свідомо зібрана з **секцій** (`SettingsSection`), а не з одного
- * блока: сюди дописуватимуться підтвердження пошти й видалення акаунта, і кожне
- * має лягти окремою секцією, не торкаючись верстки сусідів.
+ * блока: сюди ще додасться видалення акаунта, і воно має лягти окремою секцією,
+ * не торкаючись верстки сусідів.
  *
- * Пошту читаємо через `readMe()` — він у `React.cache()`, і layout уже зробив
+ * Профіль читаємо через `readMe()` — він у `React.cache()`, і layout уже зробив
  * цей запит, тож зайвого оберту до API тут немає.
  */
 export default async function SettingsPage() {
-  const email = await readAccountEmail();
+  const profile = await readMe();
+  const email = profile?.email;
 
   return (
     <div className="space-y-6">
@@ -39,6 +42,13 @@ export default async function SettingsPage() {
           <dt className="text-muted-foreground">Email</dt>
           <dd className="mt-0.5 font-medium break-all">{email ?? "—"}</dd>
         </dl>
+      </SettingsSection>
+
+      <SettingsSection
+        title="Підтвердження пошти"
+        description="Доводить, що скринька ваша. Без цього не створюються фільтри й канали сповіщень."
+      >
+        <EmailVerification email={email} verifiedAt={profile?.emailVerifiedAt ?? null} />
       </SettingsSection>
 
       <SettingsSection

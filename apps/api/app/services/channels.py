@@ -43,7 +43,8 @@ from app.mail import (
     confirm_url,
     unsubscribe_url,
 )
-from app.models import ChannelType, EmailAddress, NotificationChannel, TelegramAccount
+from app.models import ChannelType, EmailAddress, NotificationChannel, TelegramAccount, User
+from app.services.email_link import confirm_invitation
 from app.telegram import (
     TelegramAuthError,
     TelegramBlockedError,
@@ -262,10 +263,16 @@ class LinkToken:
 
 @dataclass(frozen=True, slots=True)
 class EmailInvitation:
-    """Надіслане запрошення підтвердити адресу."""
+    """Надіслане запрошення підтвердити адресу — або вже готовий канал.
+
+    `confirmed=True` буває рівно в одному випадку: підтверджений користувач
+    підключив власну адресу логіна, і листа не було взагалі. Строку життя коду
+    в цьому разі немає, бо немає й коду, — звідси `expires_at: None`.
+    """
 
     email: str
-    expires_at: datetime
+    expires_at: datetime | None
+    confirmed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,7 +401,7 @@ class ChannelService:
         return LinkToken(token=token, expires_at=expires_at)
 
     async def issue_email_confirmation(
-        self, user_id: int, email: str, sender: MailSender
+        self, user: User, email: str, transport: MailTransport | None
     ) -> EmailInvitation:
         """Створити запрошення підтвердити адресу й надіслати на неї лист.
 
@@ -405,11 +412,17 @@ class ChannelService:
         Лист надсилається **тут**, а не в маршруті, і невдала відправка
         скасовує запрошення цілком: рядок із живим кодом, лист до якого не
         поїхав, — це заблокована на хвилину форма й нуль користі.
+
+        **Виняток — власна адреса логіна в підтвердженого користувача.** Там
+        листа немає взагалі: доступ до цієї скриньки людина щойно довела тим
+        самим механізмом (`app/services/email_verification.py`), і другий лист
+        нічого б не додав, крім кроку. Тому й `transport` тут може бути `None`:
+        SMTP потрібен рівно тоді, коли справді треба щось надіслати.
         """
         normalized = normalize_email(email)
         confirmed = await self._session.scalar(
             select(EmailAddress).where(
-                EmailAddress.user_id == user_id,
+                EmailAddress.user_id == user.id,
                 EmailAddress.email == normalized,
                 EmailAddress.confirmed_at.is_not(None),
             )
@@ -417,16 +430,22 @@ class ChannelService:
         if confirmed is not None:
             raise EmailAlreadyConfirmedError
 
-        await self._guard_confirmation_rate(user_id)
+        if user.is_email_verified and normalized == user.email:
+            return await self._connect_account_email(user)
+
+        if transport is None:
+            raise EmailUnavailableError
+        sender = MailSender(transport)
+        await self._guard_confirmation_rate(user.id)
         await self._session.execute(
             delete(EmailAddress).where(
-                EmailAddress.user_id == user_id, EmailAddress.confirmed_at.is_(None)
+                EmailAddress.user_id == user.id, EmailAddress.confirmed_at.is_(None)
             )
         )
         token = secrets.token_urlsafe(_TOKEN_BYTES)
         expires_at = datetime.now(UTC) + timedelta(seconds=settings.email_confirm_token_ttl_seconds)
         invitation = EmailAddress(
-            user_id=user_id,
+            user_id=user.id,
             email=normalized,
             confirm_token=token,
             confirm_token_expires_at=expires_at,
@@ -447,10 +466,37 @@ class ChannelService:
             # впиралася б у паузу проти зловживань.
             await self._session.delete(invitation)
             await self._session.commit()
-            raise _email_api_error(exc) from exc
+            raise email_api_error(exc) from exc
 
-        logger.info("Надіслано лист підтвердження адреси (user_id=%s)", user_id)
+        logger.info("Надіслано лист підтвердження адреси (user_id=%s)", user.id)
         return EmailInvitation(email=normalized, expires_at=expires_at)
+
+    async def _connect_account_email(self, user: User) -> EmailInvitation:
+        """Підключити пошту акаунта без листа — вона вже підтверджена.
+
+        Людина підтвердила пошту акаунта, обрала засобом сповіщення «емейл» і
+        лишила ту саму адресу — далі має початися доставка, а не ще один лист.
+
+        Рядок створюємо без коду підтвердження й одразу віддаємо спільній
+        `confirm_invitation`: там і прибирання попередніх адрес (одна на
+        користувача), і `confirmed_at`, і вмикання каналу. Зробити те саме
+        «своїми руками» тут означало б другу копію тих самих чотирьох дій — і
+        першу ж правку, зроблену лише в одному місці.
+        """
+        address = EmailAddress(
+            user_id=user.id,
+            email=user.email,
+            unsubscribe_token=secrets.token_urlsafe(_TOKEN_BYTES),
+        )
+        self._session.add(address)
+        # `flush`, а не `commit`: `confirm_invitation` прибирає інші адреси
+        # користувача «крім цієї», тобто їй потрібен уже виданий `address.id`.
+        await self._session.flush()
+        await confirm_invitation(self._session, address)
+        await self._session.commit()
+
+        logger.info("Пошту акаунта підключено як канал без листа (user_id=%s)", user.id)
+        return EmailInvitation(email=user.email, expires_at=None, confirmed=True)
 
     async def subscribe_webpush(
         self, user_id: int, subscription: WebPushSubscription
@@ -609,7 +655,7 @@ class ChannelService:
             await self.deactivate(channel, reason=f"адресу відхилено остаточно ({exc})")
             raise EmailChannelRejectedError from exc
         except MailError as exc:
-            raise _email_api_error(exc) from exc
+            raise email_api_error(exc) from exc
 
     async def _send_webpush_test(
         self, channel: NotificationChannel, transport: WebPushTransport | None
@@ -755,8 +801,12 @@ def normalize_email(value: str) -> str:
     return value.strip().lower()
 
 
-def _email_api_error(exc: MailError) -> APIError:
+def email_api_error(exc: MailError) -> APIError:
     """Помилка пошти → відповідь API.
+
+    Публічна: тим самим перекладом користується підтвердження пошти акаунта
+    (`app/services/email_verification.py`) — для клієнта це та сама пара
+    відповідей, і другий словник кодів тільки розійшовся б із цим.
 
     Недійсний SMTP-доступ — це 503 «функції немає в цій конфігурації», а не
     502: винен не поштовий сервер, а наше розгортання.

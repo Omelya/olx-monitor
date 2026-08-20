@@ -1,8 +1,11 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
+
 import type { ApiFailure } from "@/lib/api/errors";
-import { apiMutate } from "@/lib/api/server";
+import { apiMutate, apiPublic } from "@/lib/api/server";
 import { persistSession } from "@/lib/auth/session";
+import { CHANNELS_ROUTE, FILTERS_ROUTE, SETTINGS_ROUTE } from "@/lib/routes";
 
 /**
  * Дії над власним обліковим записом.
@@ -14,6 +17,10 @@ import { persistSession } from "@/lib/auth/session";
  *
  * Тому це Server Action, а не звичайний запит із клієнта: писати куки Next.js
  * дозволяє тільки тут і в Route Handler-ах.
+ *
+ * Підтвердження пошти акаунта — теж тут, і друга його половина
+ * (`confirmAccountEmailAction`) ходить в API **без токена** (`apiPublic`): її
+ * викликає публічна сторінка за посиланням із листа, де сесії немає.
  */
 
 export type PasswordChangeResult =
@@ -54,4 +61,54 @@ export async function changePasswordAction(
   // щойно зробив недійсними, включно з тим, яким зроблено цей запит.
   await persistSession(result.data);
   return { ok: true };
+}
+
+export type EmailVerificationResult =
+  { ok: true; email: string } | { ok: false; code: string; message: string };
+
+export type AccountEmailConfirmResult =
+  | { ok: true; email: string; channelConnected: boolean }
+  | { ok: false; code: string; message: string };
+
+function toSimpleFailure(failure: ApiFailure): { ok: false; code: string; message: string } {
+  return { ok: false, code: failure.code, message: failure.message };
+}
+
+/**
+ * Надіслати лист підтвердження пошти акаунта ще раз.
+ *
+ * Той самий лист іде сам при реєстрації — ця дія потрібна, коли він не дійшов,
+ * згорів або людина зареєструвалася ще до появи підтвердження в сервісі.
+ * Частіше ніж раз на хвилину бекенд відповідає `email_confirmation_throttled`.
+ */
+export async function sendEmailVerificationAction(): Promise<EmailVerificationResult> {
+  const result = await apiMutate((client) => client.POST("/me/email/verification"));
+
+  if (!result.ok) {
+    return toSimpleFailure(result.failure);
+  }
+  return { ok: true, email: result.data.email };
+}
+
+/**
+ * Підтвердити пошту акаунта кодом із листа.
+ *
+ * Без токена: сторінку відкривають із поштового клієнта на телефоні, де сесії
+ * немає, і єдиний доказ, хто ти, — сам код.
+ */
+export async function confirmAccountEmailAction(token: string): Promise<AccountEmailConfirmResult> {
+  const result = await apiPublic((client) =>
+    client.POST("/auth/email/confirm", { body: { token } }),
+  );
+
+  if (!result.ok) {
+    return toSimpleFailure(result.failure);
+  }
+  // Гейт щойно знято, а разом із ним міг увімкнутися канал пошти: сторінки, які
+  // показують стан, треба перемалювати — якщо людина підтверджувала в тому ж
+  // браузері, де залогінена.
+  revalidatePath(SETTINGS_ROUTE);
+  revalidatePath(FILTERS_ROUTE);
+  revalidatePath(CHANNELS_ROUTE);
+  return { ok: true, email: result.data.email, channelConnected: result.data.channel_connected };
 }

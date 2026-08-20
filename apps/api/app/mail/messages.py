@@ -139,6 +139,64 @@ def build_confirmation_email(address: str, *, confirm_url: str, ttl_hours: int) 
     )
 
 
+def build_account_verification_email(
+    address: str, *, verify_url: str, ttl_hours: int
+) -> OutgoingEmail:
+    """Лист «підтвердьте пошту акаунта» — той, що йде одразу після реєстрації.
+
+    Другий і останній лист, який ми шлемо на **непідтверджену** адресу (перший —
+    `build_confirmation_email`), і за тим самим правилом: у ньому немає нічого,
+    крім підтвердження. Не натиснути — це і є відмова, і людина, яка акаунта не
+    заводила, нічого не втрачає.
+
+    Від листа підтвердження адреси **сповіщень** він відрізняється не лише
+    текстом: там ідеться про те, куди слати, а тут — про сам обліковий запис,
+    і саме тому в тексті сказано, що без підтвердження не вийде нічого
+    створити. Мовчазна кнопка, яка потім віддає 403, коштувала б людині
+    півгодини здогадок.
+
+    Посилання «відписатися» тут теж немає й бути не може: підписки ще немає, а
+    від власного акаунта не відписуються.
+    """
+    body = "".join(
+        [
+            f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
+            f'color:{_TEXT_COLOR};">Підтвердьте пошту акаунта</h1>',
+            f'<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:{_TEXT_COLOR};">'
+            f"Хтось (сподіваємось, ви) зареєстрував <b>{_escape(address)}</b> в OLX Monitor. "
+            "Підтвердіть адресу — і зможете створювати фільтри й підключати сповіщення.</p>",
+            _button(verify_url, "Підтвердити пошту"),
+            f'<p style="margin:16px 0 0;font-size:13px;line-height:1.6;color:{_MUTED_COLOR};">'
+            f"Посилання діє {_hours(ttl_hours)} і спрацьовує один раз. "
+            "Якщо ви цього не робили — просто видаліть лист.</p>",
+            f'<p style="margin:12px 0 0;font-size:12px;line-height:1.6;color:{_MUTED_COLOR};'
+            'word-break:break-all;">Кнопка не працює? Скопіюйте посилання: '
+            f"{_escape(verify_url)}</p>",
+        ]
+    )
+    text = "\n".join(
+        [
+            "Підтвердьте пошту акаунта",
+            "",
+            f"Хтось (сподіваємось, ви) зареєстрував {address} в OLX Monitor.",
+            "Підтвердіть адресу — і зможете створювати фільтри й підключати сповіщення.",
+            "",
+            f"Підтвердити: {verify_url}",
+            "",
+            f"Посилання діє {_hours(ttl_hours)} і спрацьовує один раз.",
+            "Якщо ви цього не робили — просто видаліть лист.",
+            "",
+            "OLX Monitor",
+        ]
+    )
+    return OutgoingEmail(
+        to=address,
+        subject="Підтвердьте пошту акаунта OLX Monitor",
+        html=_document("Підтвердження пошти акаунта", body, unsubscribe_url=None),
+        text=text,
+    )
+
+
 def build_test_email(address: str, *, unsubscribe_url: str) -> OutgoingEmail:
     """Те, що надсилає `POST /channels/{id}/test`."""
     body = "".join(

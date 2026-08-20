@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -40,7 +41,7 @@ from alembic.config import Config
 from fakeredis.aioredis import FakeRedis
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app.api.deps import get_mail_transport, get_webpush_transport
@@ -49,6 +50,7 @@ from app.core.db import get_session
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.main import app
+from app.models import User
 from app.webpush import generate_keys, public_key
 from tests.mail_fakes import FakeMailTransport
 from tests.webpush_fakes import FakeWebPushTransport
@@ -227,11 +229,36 @@ def auth_headers(access_token: str) -> dict[str, str]:
 
 
 async def register_user(
-    client: AsyncClient, email: str, password: str = DEFAULT_PASSWORD
+    client: AsyncClient, email: str, password: str = DEFAULT_PASSWORD, *, verified: bool = True
 ) -> dict[str, object]:
     response = await client.post("/auth/register", json={"email": email, "password": password})
     assert response.status_code == 201, response.text
+    if verified:
+        await verify_account_email(email)
     return dict(response.json())
+
+
+async def verify_account_email(email: str) -> None:
+    """Проставити `users.email_verified_at` повз HTTP — «людина підтвердила пошту».
+
+    Без цього майже кожен пролог «зареєструвався → створив фільтр» упирався б у
+    гейт (`VerifiedUser` в `app/api/deps.py`) і давав 403. Проходити справжній
+    шлях підтвердження в кожному тесті означало б перевіряти одне й те саме сто
+    разів і тягнути підставний SMTP туди, де мова взагалі не про пошту; сам
+    шлях перевіряє `tests/test_email_verification.py`, а гейт — тести поруч,
+    які реєструються з `verified=False`.
+
+    Сесія береться з підміни залежності, яку поставила фікстура `client`: це та
+    сама транзакція, у якій живе застосунок під час тесту, тож зміну видно
+    одразу й вона відкочується разом з усім іншим.
+    """
+    session: AsyncSession = app.dependency_overrides[get_session]()
+    await session.execute(
+        update(User)
+        .where(User.email == email.strip().lower())
+        .values(email_verified_at=datetime.now(UTC))
+    )
+    await session.commit()
 
 
 async def login_user(
@@ -243,10 +270,15 @@ async def login_user(
 
 
 async def create_user_with_tokens(
-    client: AsyncClient, email: str, password: str = DEFAULT_PASSWORD
+    client: AsyncClient, email: str, password: str = DEFAULT_PASSWORD, *, verified: bool = True
 ) -> dict[str, str]:
-    """Зареєструвати й одразу залогінити — типовий пролог більшості тестів."""
-    await register_user(client, email, password)
+    """Зареєструвати й одразу залогінити — типовий пролог більшості тестів.
+
+    Пошта акаунта за замовчуванням **підтверджена**: інакше гейт на створення
+    закрив би фільтри й канали майже в кожному тесті (див. `verify_account_email`).
+    Тест про сам гейт передає `verified=False`.
+    """
+    await register_user(client, email, password, verified=verified)
     return await login_user(client, email, password)
 
 

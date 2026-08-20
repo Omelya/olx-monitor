@@ -1,10 +1,16 @@
-"""`/auth/*` — реєстрація, логін, оновлення токена, вихід."""
+"""`/auth/*` — реєстрація, логін, оновлення токена, вихід, підтвердження пошти.
+
+Підтвердження пошти акаунта живе саме тут, а не в `/me`, з тієї ж причини, що
+й `POST /channels/email/confirm` у каналах: **сесії немає**. Лист відкривають у
+поштовому клієнті на телефоні, і єдиний доказ, хто ти, — одноразовий код із
+посилання. Маршрут під `/me` обіцяв би поточного користувача, якого тут нема.
+"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response, status
 
-from app.api.deps import AccessTokenPayload, AuthServiceDep, RateLimiterDep
+from app.api.deps import AccessTokenPayload, AuthServiceDep, MailDep, RateLimiterDep, SessionDep
 from app.core.errors import error_responses
 from app.core.rate_limit import (
     LOGIN_PER_ACCOUNT,
@@ -14,6 +20,8 @@ from app.core.rate_limit import (
     client_ip,
 )
 from app.schemas.auth import (
+    EmailVerificationConfirm,
+    EmailVerificationResult,
     LoginRequest,
     LogoutRequest,
     RefreshRequest,
@@ -21,6 +29,13 @@ from app.schemas.auth import (
     TokenPair,
 )
 from app.schemas.user import UserRead
+from app.services.email_verification import (
+    VerificationExpiredError,
+    VerificationNotFoundError,
+    VerificationStatus,
+    send_verification_quietly,
+    verify_email,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -48,8 +63,15 @@ _RATE_LIMIT_NOTE = (
         "Створює обліковий запис за email і паролем. Email нормалізується "
         "(обрізаються пробіли, регістр приводиться до нижнього), пароль зберігається "
         "як argon2id-хеш.\n\n"
-        "Токенів **не видає** — після реєстрації треба зробити `POST /auth/login`."
-        + _RATE_LIMIT_NOTE
+        "Токенів **не видає** — після реєстрації треба зробити `POST /auth/login`.\n\n"
+        "На вказану адресу одразу йде **лист підтвердження**: поки пошта не "
+        "підтверджена, у кабінеті не створюється нічого нового (`403 email_not_verified` "
+        "на `POST /filters` і `POST /channels/*`). Якщо лист не дійшов — "
+        "`POST /me/email/verification` надішле новий.\n\n"
+        "⚠️ Невдала відправка листа реєстрацію **не скасовує**: без налаштованого SMTP "
+        "(штатний стан локального стека) або при недоступному поштовому сервері акаунт "
+        "усе одно створюється, а помилка йде в лог. Це те саме правило, що для Redis і "
+        "OLX: падіння допоміжного шматка не ламає головний сценарій." + _RATE_LIMIT_NOTE
     ),
     responses=error_responses(
         status.HTTP_409_CONFLICT,
@@ -61,6 +83,8 @@ async def register(
     payload: RegisterRequest,
     request: Request,
     auth: AuthServiceDep,
+    session: SessionDep,
+    mail: MailDep,
     limiter: RateLimiterDep,
 ) -> UserRead:
     await limiter.guard(
@@ -68,6 +92,9 @@ async def register(
         (REGISTER_PER_ACCOUNT, payload.email),
     )
     user = await auth.register(payload.email, payload.password)
+    # Fail-open: лист супроводжує реєстрацію, але не є її частиною — усе, що
+    # може піти не так у пошті, лишається всередині (`send_verification_quietly`).
+    await send_verification_quietly(session, user, mail)
     return UserRead.model_validate(user)
 
 
@@ -136,3 +163,35 @@ async def logout(
 ) -> Response:
     await auth.logout(access, payload.refresh_token)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/email/confirm",
+    response_model=EmailVerificationResult,
+    summary="Підтвердити пошту акаунта за кодом із листа",
+    description=(
+        "**Без автентифікації**: лист відкривають у поштовому клієнті, де сесії немає, "
+        "і єдиний доказ, хто ти, — сам код.\n\n"
+        "Успіх знімає гейт створення: після нього `POST /filters` і `POST /channels/*` "
+        "працюють. Код гасне після використання, тож повторний запит дає **404** — так "
+        "само, як вигаданий код; прострочений — **409**.\n\n"
+        "Якщо в людини висіло непідтверджене запрошення на **ту саму** адресу "
+        "(`POST /channels/email` на пошту акаунта), воно підтверджується заразом і канал "
+        "`email` вмикається — у відповіді це `channel_connected: true`. Просити друге "
+        "підтвердження тієї самої скриньки не має сенсу."
+    ),
+    responses=error_responses(
+        status.HTTP_404_NOT_FOUND,
+        status.HTTP_409_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ),
+)
+async def confirm_email(
+    session: SessionDep, payload: EmailVerificationConfirm
+) -> EmailVerificationResult:
+    result = await verify_email(session, token=payload.token)
+    if result.status is VerificationStatus.EXPIRED:
+        raise VerificationExpiredError
+    if not result.ok or result.email is None:
+        raise VerificationNotFoundError
+    return EmailVerificationResult(email=result.email, channel_connected=result.channel_connected)

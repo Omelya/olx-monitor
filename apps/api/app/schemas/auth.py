@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -142,4 +143,55 @@ class LogoutRequest(BaseModel):
             "лише поточний access-токен, і refresh лишиться робочим."
         ),
         examples=["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+    )
+
+
+class EmailVerificationRead(BaseModel):
+    """Відповідь `POST /me/email/verification` — лист із кодом поїхав."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"email": "me@example.com", "expires_at": "2026-08-21T09:41:03Z"}]
+        }
+    )
+
+    email: str = Field(description="Адреса, на яку надіслано лист", examples=["me@example.com"])
+    expires_at: datetime = Field(description="Коли посилання в листі перестане діяти (UTC)")
+
+
+class EmailVerificationConfirm(BaseModel):
+    """Тіло публічного `POST /auth/email/confirm`.
+
+    Код — єдиний доказ, хто ти: маршрут доступний без автентифікації, бо лист
+    відкривають у поштовому клієнті, де сесії немає.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"token": "8Xk2mQ9vRt4LpZ7nBc1WfY3s"}]}
+    )
+
+    token: str = Field(
+        description="Код із посилання в листі",
+        min_length=1,
+        max_length=64,
+        examples=["8Xk2mQ9vRt4LpZ7nBc1WfY3s"],
+    )
+
+
+class EmailVerificationResult(BaseModel):
+    """Відповідь `POST /auth/email/confirm` — пошту акаунта підтверджено."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"email": "me@example.com", "channel_connected": True}]}
+    )
+
+    email: str = Field(description="Підтверджена пошта акаунта", examples=["me@example.com"])
+    channel_connected: bool = Field(
+        description=(
+            "`true` — разом із акаунтом увімкнувся канал `email` на цю ж адресу: у людини "
+            "висіло непідтверджене запрошення на неї, і другого підтвердження воно вже не "
+            "потребує. Клієнту це потрібно, щоб сказати «сповіщення підуть сюди» замість "
+            "«тепер підключіть канал»."
+        ),
+        examples=[True],
     )

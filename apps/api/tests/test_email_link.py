@@ -65,6 +65,9 @@ async def test_confirmation_letter_goes_to_the_address(
     client: AsyncClient, mail: FakeMailTransport
 ) -> None:
     tokens = await create_user_with_tokens(client, "asks@example.com")
+    # Реєстрація щойно надіслала свій лист — підтвердження пошти акаунта. Мова
+    # тут не про нього.
+    mail.reset()
 
     response = await client.post(
         "/channels/email", headers=auth_headers(tokens["access_token"]), json={"email": ADDRESS}
@@ -104,6 +107,7 @@ async def test_invalid_address_is_rejected_before_sending(
     client: AsyncClient, mail: FakeMailTransport
 ) -> None:
     tokens = await create_user_with_tokens(client, "typo@example.com")
+    mail.reset()
 
     response = await client.post(
         "/channels/email",
@@ -139,6 +143,7 @@ async def test_repeated_request_within_a_minute_is_throttled(
     """Інакше форма — це «надішли N листів на будь-яку чужу адресу» циклом."""
     tokens = await create_user_with_tokens(client, "flood@example.com")
     headers = auth_headers(tokens["access_token"])
+    mail.reset()
     await request_confirmation(client, headers)
 
     response = await client.post(
