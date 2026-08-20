@@ -33,7 +33,13 @@ from app.api.deps import get_watch_service
 from app.core.config import settings
 from app.core.rate_limit import RateLimitRule
 from app.main import app
-from app.models import Listing, ListingPhoto, ListingWatch, WatchStatus
+from app.models import (
+    REMOVED_GRACE_PERIOD,
+    Listing,
+    ListingPhoto,
+    ListingWatch,
+    WatchStatus,
+)
 from app.olx.links import encode_offer_id
 from app.schemas.watch import CHECK_INTERVAL_PRESETS, DEFAULT_CHECK_INTERVAL
 from app.services.watches import WatchService
@@ -165,6 +171,33 @@ async def test_create_saves_listing_and_watch(
     watch = await db_session.scalar(select(ListingWatch).where(ListingWatch.id == body["id"]))
     assert watch is not None
     assert watch.listing_id == listing.id
+
+
+async def test_grace_period_comes_from_the_response_not_from_a_copy(
+    watch_client: AsyncClient, olx: FakeOfferApi
+) -> None:
+    """Тривалість відстрочки їде у відповіді — і саме з `REMOVED_GRACE_PERIOD`.
+
+    Це поле існує заради одного рядка тексту: без нього клієнт, який хоче
+    написати «перевіряємо ще 24 години», мусить тримати власну копію константи
+    бекенда — а копія розсинхронізується мовчки, і побачить це лише
+    користувач. Тому звіряємося з самою `REMOVED_GRACE_PERIOD`, а не з числом
+    `86400`: зміна відстрочки не має вимагати правки тесту.
+
+    Поле не залежить від статусу — це правило сервісу, а не властивість рядка,
+    тож воно є і в щойно створеному `active`, і в списку.
+    """
+    tokens = await create_user_with_tokens(watch_client, "grace@example.com")
+    headers = auth_headers(tokens["access_token"])
+
+    body = await create_watch(watch_client, headers)
+
+    assert body["removed_grace_period_seconds"] == REMOVED_GRACE_PERIOD.total_seconds()
+
+    listed = await watch_client.get("/watches", headers=headers)
+    assert [item["removed_grace_period_seconds"] for item in listed.json()] == [
+        REMOVED_GRACE_PERIOD.total_seconds()
+    ]
 
 
 async def test_create_rejects_gone_listing(watch_client: AsyncClient, olx: FakeOfferApi) -> None:

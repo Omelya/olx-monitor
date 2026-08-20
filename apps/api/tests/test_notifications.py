@@ -33,6 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    REMOVED_GRACE_PERIOD,
     ChannelType,
     DeliveryFailure,
     DeliveryStatus,
@@ -1122,6 +1123,44 @@ async def test_events_without_prices_carry_no_price_block(
         "listing_restored",
     }
     assert all(item["price_drop"] is None for item in items)
+
+
+async def test_only_the_removal_event_carries_the_grace_period(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Відстрочку обіцяє рівно одна подія — і тільки в неї їде її тривалість.
+
+    Рядок історії про зняття каже «перевірятимемо ще 24 години», і число туди
+    має приходити з відповіді, а не з копії константи на клієнті: копія
+    розсинхронізується мовчки. Решті подій відстрочці нема чого означати —
+    там `null`, а не «те саме число про всяк випадок».
+
+    Звіряємося з `REMOVED_GRACE_PERIOD`, а не з `86400`: зміна відстрочки не
+    має вимагати правки тесту.
+    """
+    listing = await make_listing(db_session, 245)
+    watch = await make_watch(db_session, owner.user, listing)
+    for index, event_type in enumerate(
+        (
+            NotificationType.PRICE_CHANGE,
+            NotificationType.CONTENT_CHANGE,
+            NotificationType.LISTING_REMOVED,
+            NotificationType.LISTING_RESTORED,
+        )
+    ):
+        await make_watch_notification(
+            db_session, owner.user, watch, listing, type=event_type, event_key=f"grace-{index}"
+        )
+
+    items = (await history(client, owner))["items"]
+    grace = {item["type"]: item["removed_grace_period_seconds"] for item in items}
+
+    assert grace["listing_removed"] == REMOVED_GRACE_PERIOD.total_seconds()
+    assert grace["price_change"] is None
+    assert grace["content_change"] is None
+    # ⚠️ Найлегша помилка тут — віддати тривалість і «поверненню»: подія сусідня
+    # і теж про зняття. Але відстрочка на момент повернення вже скінчилася.
+    assert grace["listing_restored"] is None
 
 
 async def test_unreadable_price_key_does_not_break_the_page(

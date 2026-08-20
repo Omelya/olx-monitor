@@ -51,10 +51,12 @@ from app.telegram import (
 )
 from tests.channel_fakes import FakeChannelSender
 from tests.delivery_helpers import (
+    ADDRESS,
     CHAT_ID,
     add_photo,
     deliveries_of,
     make_channel,
+    make_email_channel,
     make_filter,
     make_listing,
     make_notification,
@@ -64,25 +66,7 @@ from tests.delivery_helpers import (
 )
 from tests.telegram_fakes import FakeTransport, RecordingSleeper
 
-EMAIL = "user@example.com"
-
-
 # ───────────────────────────── дані в базі ─────────────────────────────
-
-
-async def make_email_channel(
-    session: AsyncSession, user: User, *, address: str = EMAIL, is_active: bool = True
-) -> NotificationChannel:
-    """Другий канал користувача — щоб перевіряти саме розведення."""
-    channel = NotificationChannel(
-        user_id=user.id,
-        type=ChannelType.EMAIL,
-        config={"address": address},
-        is_active=is_active,
-    )
-    session.add(channel)
-    await session.commit()
-    return channel
 
 
 async def setup_ready_user(
@@ -177,7 +161,7 @@ async def test_two_active_channels_get_two_deliveries(db_session: AsyncSession) 
 
     assert report.sent == 2
     assert transport.chats == [CHAT_ID]
-    assert [item.destination for item in email.sent] == [EMAIL]
+    assert [item.destination for item in email.sent] == [ADDRESS]
     await db_session.refresh(notification)
     assert notification.delivery_status is DeliveryStatus.SENT
     rows = await deliveries_of(db_session, notification)
@@ -200,7 +184,7 @@ async def test_one_broken_channel_does_not_stop_the_other(db_session: AsyncSessi
 
     assert report.sent == 1
     assert report.failed == 1
-    assert [item.destination for item in email.sent] == [EMAIL]
+    assert [item.destination for item in email.sent] == [ADDRESS]
     await db_session.refresh(notification)
     # Хоч кудись доїхало — подія `sent`, але подробиці зберігають обидві правди.
     assert notification.delivery_status is DeliveryStatus.SENT

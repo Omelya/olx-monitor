@@ -128,7 +128,7 @@ export function WatchCard({ watch }: { watch: WatchRead }) {
       */}
       {isGone ? (
         <p className="bg-muted/60 text-muted-foreground mt-3 rounded-lg px-3 py-2 text-xs leading-relaxed">
-          {removalNotice()}
+          {removalNotice(watch.removed_grace_period_seconds)}
         </p>
       ) : null}
 

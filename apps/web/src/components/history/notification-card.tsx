@@ -27,6 +27,7 @@ import type {
 } from "@/lib/api/types";
 import { formatMoney, priceDirection } from "@/lib/format";
 import { CHANNELS_ROUTE, watchAnchor } from "@/lib/routes";
+import { formatGracePeriod } from "@/lib/watches/grace";
 
 /**
  * Один рядок історії: що надіслали, чим це закінчилося і що з тим оголошенням
@@ -105,11 +106,17 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
 
           {drop ? <DropPrice drop={drop} /> : null}
 
-          {item.type === "listing_removed" ? (
-            // Те саме, що поїхало в усі три канали: без цього рядка «знято»
-            // читається як «сервіс за ним більше не стежить».
+          {/*
+            Те саме, що поїхало в усі три канали: без цього рядка «знято»
+            читається як «сервіс за ним більше не стежить». Тривалість —
+            з відповіді (`removed_grace_period_seconds`), а не з копії
+            константи бекенда: рядок історії й врізка на `/watches` мають
+            називати одне число (`lib/watches/grace.ts`).
+          */}
+          {item.removed_grace_period_seconds != null ? (
             <p className="text-muted-foreground text-xs">
-              Перевірятимемо ще 24 години — раптом оголошення повернеться.
+              Перевірятимемо ще {formatGracePeriod(item.removed_grace_period_seconds)} — раптом
+              оголошення повернеться.
             </p>
           ) : null}
 

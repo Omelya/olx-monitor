@@ -40,6 +40,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models import (
+    REMOVED_GRACE_PERIOD_SECONDS,
     ChannelType,
     DeliveryFailure,
     DeliveryStatus,
@@ -383,6 +384,20 @@ class NotificationRead(BaseModel):
             "⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** "
             "сповіщення, а це — те, про що сповіщення й було."
         ),
+    )
+    removed_grace_period_seconds: int | None = Field(
+        default=None,
+        description=(
+            "Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при "
+            "читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` "
+            "у фільтра.\n\n"
+            "`null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, "
+            "яку дає саме ця подія («перевірятимемо ще 24 години»), і в решти рядків "
+            "історії їй немає чого означати. Поле існує, щоб клієнт писав це число з "
+            "відповіді, а не зі своєї копії константи: дублікат розсинхронізується "
+            "мовчки, і побачить це тільки користувач."
+        ),
+        examples=[REMOVED_GRACE_PERIOD_SECONDS],
     )
 
 

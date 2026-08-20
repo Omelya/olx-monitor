@@ -35,6 +35,17 @@ DEFAULT_CHECK_INTERVAL_SECONDS: Final = 3600
 #: рівному місці.
 REMOVED_GRACE_PERIOD: Final = timedelta(hours=24)
 
+#: Та сама відстрочка в секундах — рівно для відповіді API.
+#:
+#: ⚠️ **Обчислюється з `REMOVED_GRACE_PERIOD`, а не пишеться числом.** Це
+#: обіцянка, яку сервіс дає людині в трьох каналах сповіщень і на двох
+#: сторінках веба, і всі вони мають називати одне число. Раніше фронтенд
+#: дзеркалив його в себе (`apps/web/src/lib/watches/grace.ts`), бо в контракті
+#: тривалості не було: у `WatchRead` лишався тільки `removed_at`, тобто початок
+#: відстрочки без її довжини. Тепер довжина їде у відповіді — і зміна
+#: відстрочки правиться тут одним рядком.
+REMOVED_GRACE_PERIOD_SECONDS: Final = int(REMOVED_GRACE_PERIOD.total_seconds())
+
 
 class ListingWatch(IdMixin, TimestampMixin, Base):
     """Людина стежить за конкретним оголошенням: ціна, вміст, зняття.

@@ -57,6 +57,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import LateralFromClause
 
 from app.models import (
+    REMOVED_GRACE_PERIOD_SECONDS,
     DeliveryFailure,
     DeliveryStatus,
     Filter,
@@ -396,6 +397,10 @@ def _to_read(row: Row[Any]) -> NotificationRead:
         price_changed=row.price_changed,
         description_changed=row.description_changed,
         price_drop=_price_drop(row.type, row.event_key),
+        # Відстрочку обіцяє рівно одна подія — див. поле в `NotificationRead`.
+        removed_grace_period_seconds=(
+            REMOVED_GRACE_PERIOD_SECONDS if row.type is NotificationType.LISTING_REMOVED else None
+        ),
     )
 
 

@@ -40,7 +40,6 @@ from app.models import (
     ChannelType,
     ListingWatch,
     Notification,
-    NotificationChannel,
     NotificationType,
     User,
     WatchStatus,
@@ -50,6 +49,7 @@ from app.services.delivery import NotificationDispatcher
 from app.services.watches import WatchChecker, WatchService
 from tests.channel_fakes import FakeChannelSender
 from tests.conftest import auth_headers, create_user_with_tokens
+from tests.delivery_helpers import make_email_channel
 from tests.test_polling import offer_payload
 from tests.test_tracking import FakeOfferApi
 
@@ -89,22 +89,6 @@ async def run_check(session: AsyncSession, olx: FakeOfferApi) -> None:
         await WatchChecker(session, olx_client).run()
     finally:
         await olx_client.aclose()
-
-
-async def make_channel(session: AsyncSession, user: User) -> NotificationChannel:
-    """Канал доставки під `FakeChannelSender` — адреса лежить у `config`.
-
-    Ключ саме `address`: рівно його читає `destination()` підставного каналу
-    (`tests/channel_fakes.py`), і саме так канал заводять тести доставки.
-    """
-    channel = NotificationChannel(
-        user_id=user.id,
-        type=ChannelType.EMAIL,
-        config={"address": "inbox@example.com"},
-    )
-    session.add(channel)
-    await session.commit()
-    return channel
 
 
 async def deliver(session: AsyncSession) -> FakeChannelSender:
@@ -151,7 +135,7 @@ async def test_price_change_travels_from_create_to_history(
     email = "watch-flow-price@example.com"
     tokens = await create_user_with_tokens(watch_client, email)
     headers = auth_headers(tokens["access_token"])
-    await make_channel(db_session, await _user_row(db_session, email))
+    await make_email_channel(db_session, await _user_row(db_session, email))
 
     watch = await created_watch(watch_client, headers)
     assert watch["listing"]["price"] == "29500.00"
@@ -200,7 +184,7 @@ async def test_listing_removed_travels_from_create_to_history(
     email = "watch-flow-removed@example.com"
     tokens = await create_user_with_tokens(watch_client, email)
     headers = auth_headers(tokens["access_token"])
-    await make_channel(db_session, await _user_row(db_session, email))
+    await make_email_channel(db_session, await _user_row(db_session, email))
 
     watch = await created_watch(watch_client, headers)
 
@@ -238,7 +222,7 @@ async def _user_row(session: AsyncSession, email: str) -> User:
     """Рядок `users` для того, кого щойно зареєстрував HTTP-клієнт.
 
     Канал доставки чіпляється до рядка, а не до токена: відповідь логіну
-    віддає лише токени, а `make_channel` потрібен сам користувач.
+    віддає лише токени, а `make_email_channel` потрібен сам користувач.
     """
     user = await session.scalar(select(User).where(User.email == email))
     assert user is not None
