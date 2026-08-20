@@ -323,3 +323,94 @@ async def test_live_indexed_array_on_filter_enum_matches_both_values() -> None:
     assert manufacturers >= {APPLE_MANUFACTURER, GOOGLE_MANUFACTURER}, (
         f"очікували обидві марки в data[], отримали {manufacturers}"
     )
+
+
+# ─────────────────────────── радіус пошуку (§3.6) ───────────────────────────
+# Розвідка #538: `distance` — єдина з п'яти перевірених назв, що справді
+# змінює вибірку. Решта (`dist`, `radius`, `search[dist]`, `d`) дають 200 і
+# тиху відсутність ефекту — рівно пастка §3.2. Ці тести фіксують і сам
+# параметр, і те, що він валідується строго; офлайн-зразок такого не покаже.
+
+#: Значення з випадайки «Відстань» самого OLX (км). API приймає й будь-яке
+#: інше ціле ≥ 0, але саме ці числа бачить користувач вебу.
+NEAR_DISTANCE_KM = 5
+FAR_DISTANCE_KM = 100
+
+#: Назви, які виглядають правдоподібно й **не працюють** (§3.6.1).
+IGNORED_DISTANCE_ALIASES = ("dist", "radius", "d")
+
+
+async def test_live_distance_widens_the_result_set() -> None:
+    """`distance` справді розширює вибірку, і монотонно (§3.6.2).
+
+    Критерій — §3.1: не код 200, а `visible_total_count`. Точні числа не
+    фіксуються (видача живе), фіксується напрямок: більший радіус ніколи не
+    дає менше оголошень, а `distance=0` дорівнює запиту без радіуса.
+    """
+    base = {"category_id": str(SMARTPHONES_CATEGORY), "city_id": str(KYIV_CITY), "limit": "1"}
+
+    async with OlxClient() as olx:
+        no_radius = await olx._get_json(_OFFERS_PATH, base)
+        zero = await olx._get_json(_OFFERS_PATH, {**base, "distance": "0"})
+        near = await olx._get_json(_OFFERS_PATH, {**base, "distance": str(NEAR_DISTANCE_KM)})
+        far = await olx._get_json(_OFFERS_PATH, {**base, "distance": str(FAR_DISTANCE_KM)})
+
+    counts = [_visible_total(page) for page in (no_radius, zero, near, far)]
+    assert all(count is not None for count in counts), (
+        f"очікували непорожні лічильники, отримали {counts}"
+    )
+    plain, at_zero, at_near, at_far = (count for count in counts if count is not None)
+    # `distance=0` — це «тільки моє місто», тобто те саме, що й без параметра.
+    assert at_zero == plain, f"distance=0 змінив вибірку: {at_zero} проти {plain}"
+    assert plain < at_near < at_far, (
+        f"distance перестав розширювати вибірку монотонно: {plain} → {at_near} → {at_far}"
+    )
+
+
+async def test_live_distance_aliases_are_still_silently_ignored() -> None:
+    """`dist` / `radius` / `d` — 200 і жодного ефекту (§3.6.1, пастка §3.2).
+
+    Саме той тест, що виправдовує наявність усієї §3.6: у вебі радіус
+    записаний як `search[dist]`, і спокуса назвати параметр `dist` велика.
+    Якщо цей тест колись почне падати — OLX додав аліас, і це знахідка.
+    """
+    base = {"category_id": str(SMARTPHONES_CATEGORY), "city_id": str(KYIV_CITY), "limit": "1"}
+
+    async with OlxClient() as olx:
+        plain = _visible_total(await olx._get_json(_OFFERS_PATH, base))
+        ignored = {
+            alias: _visible_total(
+                await olx._get_json(_OFFERS_PATH, {**base, alias: str(FAR_DISTANCE_KM)})
+            )
+            for alias in IGNORED_DISTANCE_ALIASES
+        }
+
+    assert plain
+    assert ignored == dict.fromkeys(IGNORED_DISTANCE_ALIASES, plain), (
+        f"якийсь із аліасів раптом запрацював: {ignored}, база {plain}"
+    )
+
+
+async def test_live_distance_without_city_is_rejected_loudly() -> None:
+    """Радіус без міста — 400, а не тиша (§3.6.3).
+
+    Другий після категорійних фільтрів (§4.3.1) виняток із §3.2: цей top-level
+    параметр OLX валідує сам. На цьому стоїть рішення не ходити в OLX по
+    завідомо неможливий запит — зв'язок «радіус вимагає місто» можна
+    перевірити в нас. `region_id` як якір не годиться теж.
+    """
+    no_geo = {"category_id": str(SMARTPHONES_CATEGORY), "limit": "1", "distance": "50"}
+    region_only = {**no_geo, "region_id": str(KYIV_REGION)}
+
+    async with OlxClient() as olx:
+        for query in (no_geo, region_only):
+            with pytest.raises(OlxBadRequestError) as excinfo:
+                await olx._get_json(_OFFERS_PATH, query)
+            assert excinfo.value.status_code == 400
+            assert "Distance without location not allowed" in excinfo.value.body_excerpt
+
+
+def _visible_total(payload: object) -> int | None:
+    """`metadata.visible_total_count` — єдине мірило, що параметр спрацював (§3.1)."""
+    metadata = payload.get("metadata") if isinstance(payload, dict) else None
+    return metadata.get("visible_total_count") if isinstance(metadata, dict) else None
