@@ -28,8 +28,15 @@ export function SettingsSection({
   children: React.ReactNode;
 }) {
   const danger = tone === "danger";
+  // `aria-label` перетворює секцію на іменований орієнтир: скрінрідер
+  // оголошує «Обліковий запис, область», а не безіменну секцію, і та сама
+  // назва стає адресою для тестів (`getByRole("region", { name })`) —
+  // замість пошуку тексту по всій сторінці.
   return (
-    <section className={cn("bg-card rounded-xl border p-4", danger && "border-destructive/30")}>
+    <section
+      aria-label={title}
+      className={cn("bg-card rounded-xl border p-4", danger && "border-destructive/30")}
+    >
       <h2 className={cn("font-medium", danger && "text-destructive")}>{title}</h2>
       {description ? <p className="text-muted-foreground mt-1 text-sm">{description}</p> : null}
       <div className="mt-4">{children}</div>
