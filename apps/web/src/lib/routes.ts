@@ -40,8 +40,21 @@ export const PUBLIC_ROUTES = [
   OFFLINE_ROUTE,
 ] as const;
 
+/** Форма редагування фільтра. */
 export function filterRoute(id: number): string {
   return `${FILTERS_ROUTE}/${id}`;
+}
+
+/**
+ * Стрічка оголошень фільтра — усе, що він знайшов.
+ *
+ * Окремий сегмент під формою редагування, а не `?tab=`: це різні сторінки з
+ * різними даними, і посилання на стрічку має пережити пересилання та «назад».
+ * Клік на назву фільтра в списку веде саме сюди, а редагування лишилося за
+ * олівцем — читають стрічку значно частіше, ніж правлять умову.
+ */
+export function filterListingsRoute(id: number): string {
+  return `${FILTERS_ROUTE}/${id}/listings`;
 }
 
 /**

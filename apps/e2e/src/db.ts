@@ -234,3 +234,93 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
     client.release();
   }
 }
+
+export interface SeedFilterListing {
+  filterId: number;
+  title: string;
+  /** Ціна оголошення. `null` — «ціну не вказано». */
+  price?: number | null;
+  currency?: string | null;
+  status?: ListingStatus;
+  /** Посилання на перше фото. Без нього картка малює заглушку «Без фото». */
+  photoUrl?: string | null;
+  /**
+   * Зсув `matched_at` назад у часі, секунди.
+   *
+   * Порядок стрічки — `(matched_at DESC, id DESC)`, тож саме цим тест керує
+   * тим, що покаже перша сторінка, а що поїде в другу. Однаковий зсув —
+   * теж робочий випадок: другим ключем курсора служить `filter_matches.id`.
+   */
+  ageSeconds?: number;
+}
+
+/**
+ * Покласти оголошення у стрічку фільтра — рядок у `listings` плюс збіг у
+ * `filter_matches`.
+ *
+ * **Чому прямо в базу.** Стрічку наповнює воркер, коли фільтр справді знайшов
+ * оголошення в OLX: ендпоінта «додай мені збіг» немає й бути не повинно, а
+ * чекати на живу видачу чужого продакшну в тесті не можна. Це та сама причина
+ * й той самий підхід, що й у `seedNotification` вище.
+ *
+ * Сповіщення тут навмисно **не** створюється: стрічка фільтра показує все, що
+ * він знайшов, незалежно від того, чи поїхало про це повідомлення. Перший
+ * прохід воркера якраз і пише збіги мовчки (`app/services/polling.py`).
+ *
+ * @returns id рядка `listings`.
+ */
+export async function seedFilterListing(seed: SeedFilterListing): Promise<number> {
+  const client = await db().connect();
+  try {
+    await client.query("BEGIN");
+
+    // Та сама схема унікальності, що й у `seedNotification`: `olx_id`
+    // унікальний у схемі, а тести йдуть паралельно в кількох процесах.
+    counter += 1;
+    const olxId = Number(
+      `${String(Date.now()).slice(-9)}${String(process.pid % 100).padStart(2, "0")}${String(counter % 100).padStart(2, "0")}`,
+    );
+    const matchedAt = new Date(Date.now() - (seed.ageSeconds ?? 0) * 1000);
+
+    const listing = await client.query<{ id: string }>(
+      `INSERT INTO listings (olx_id, url, title, price, currency, status,
+                             first_seen_at, last_seen_at, published_at, removed_at)
+       VALUES ($1, $2, $3, $4, $5, $6::listing_status, $7::timestamptz, $7::timestamptz,
+               $7::timestamptz,
+               CASE WHEN $6::listing_status = 'removed' THEN $7::timestamptz ELSE NULL END)
+       RETURNING id`,
+      [
+        olxId,
+        `https://www.olx.ua/d/uk/obyavlenie/e2e-${olxId}.html`,
+        seed.title,
+        seed.price ?? null,
+        seed.currency ?? null,
+        seed.status ?? "active",
+        matchedAt,
+      ],
+    );
+    const listingId = listing.rows[0]!.id;
+
+    if (seed.photoUrl) {
+      // `position` = 0: стрічка бере саме перше фото
+      // (`LEFT JOIN LATERAL … ORDER BY position LIMIT 1`).
+      await client.query(
+        "INSERT INTO listing_photos (listing_id, url, position) VALUES ($1, $2, 0)",
+        [listingId, seed.photoUrl],
+      );
+    }
+
+    await client.query(
+      "INSERT INTO filter_matches (filter_id, listing_id, matched_at) VALUES ($1, $2, $3)",
+      [seed.filterId, listingId, matchedAt],
+    );
+
+    await client.query("COMMIT");
+    return Number(listingId);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}

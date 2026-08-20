@@ -1,9 +1,10 @@
 import "server-only";
 
 import { apiQuery, type ApiResult } from "@/lib/api/server";
-import type { FilterRead } from "@/lib/api/types";
+import type { FilterListingPage, FilterRead } from "@/lib/api/types";
 
 import { toCategoryFilterLabels, type CategoryFilterLabels } from "./category-params";
+import { LISTINGS_PAGE_SIZE } from "./listings-contract";
 import {
   cityLookupRegions,
   districtLookupCities,
@@ -21,6 +22,25 @@ export function listFilters(): Promise<ApiResult<FilterRead[]>> {
 export function getFilter(filterId: number): Promise<ApiResult<FilterRead>> {
   return apiQuery((client) =>
     client.GET("/filters/{filter_id}", { params: { path: { filter_id: filterId } } }),
+  );
+}
+
+/**
+ * Перша порція стрічки фільтра — для серверного рендеру сторінки.
+ *
+ * Тільки перша: наступні браузер бере з власного Route Handler-а
+ * (`app/api/filters/[id]/listings/route.ts`), бо ходити в API напряму він не
+ * може — токен лежить у httpOnly-куці.
+ *
+ * Курсор сюди не передається навмисно. Стрічка починається згори завжди: у
+ * URL його немає, «назад» повертає людину на початок, і жодного стану, який
+ * треба було б відновлювати з адреси, тут немає.
+ */
+export function listFilterListings(filterId: number): Promise<ApiResult<FilterListingPage>> {
+  return apiQuery((client) =>
+    client.GET("/filters/{filter_id}/listings", {
+      params: { path: { filter_id: filterId }, query: { limit: LISTINGS_PAGE_SIZE } },
+    }),
   );
 }
 
