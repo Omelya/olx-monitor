@@ -43,8 +43,15 @@ test.describe("Автентифікація", () => {
     // Реєстрація логінить сама — тому список фільтрів, а не форма входу.
     await expect(page).toHaveURL(/\/filters$/);
     await expect(page.getByRole("heading", { name: "Поки що жодного фільтра" })).toBeVisible();
-    // Пошта видно в шапці — доказ, що сесія справді своя.
-    await expect(page.getByText(email)).toBeVisible();
+
+    // Сесія справді **своя**, а не «хоч чиясь»: у налаштуваннях лежить рівно
+    // та адреса, якою щойно реєструвалися. Раніше цю ж думку перевіряли поштою
+    // в шапці — але там її від `lg` немає (`site-header.tsx`), і тест про вхід
+    // падав від верстки шапки, до якої йому діла немає.
+    await page.goto("/settings");
+    await expect(
+      page.getByRole("region", { name: "Обліковий запис" }).getByText(email),
+    ).toBeVisible();
   });
 
   test("вихід повертає до форми входу й закриває доступ", async ({ signedIn: page }) => {

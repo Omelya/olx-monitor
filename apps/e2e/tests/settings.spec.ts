@@ -16,8 +16,14 @@ test.describe("Налаштування акаунта", () => {
     await page.goto("/settings");
 
     await expect(page.getByRole("heading", { name: "Налаштування", exact: true })).toBeVisible();
-    // Пошта read-only — просто текстом, без інпута.
-    await expect(page.getByText(account.email).first()).toBeVisible();
+    // Пошта read-only — просто текстом, без інпута. Шукаємо її саме в картці
+    // «Обліковий запис»: на сторінці та сама адреса є ще й у секції
+    // підтвердження пошти, а в шапці її від `lg` немає взагалі
+    // (`site-header.tsx` — підписи розділів і пошта в 736px не вміщаються).
+    // `.first()` по всій сторінці мовчки ловив би будь-яке з цих місць.
+    await expect(
+      page.getByRole("region", { name: "Обліковий запис" }).getByText(account.email),
+    ).toBeVisible();
     await expect(page.getByRole("heading", { name: "Пароль", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Змінити пароль" })).toBeVisible();
   });
