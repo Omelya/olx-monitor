@@ -43,6 +43,8 @@ export interface paths {
      *
      *     ⚠️ Невдала відправка листа реєстрацію **не скасовує**: без налаштованого SMTP (штатний стан локального стека) або при недоступному поштовому сервері акаунт усе одно створюється, а помилка йде в лог. Це те саме правило, що для Redis і OLX: падіння допоміжного шматка не ламає головний сценарій.
      *
+     *     Зайнятий email — **409** `email_already_registered`. Окремий випадок: якщо адреса належить **видаленому** акаунту, який ще у вікні відновлення, код інший — `email_belongs_to_deleted_account`, і він веде людину увійти й відновити замість того, щоб починати з нуля. Оракула це не додає: 409 на зайняту адресу маршрут віддає й так, змінюється лише текст. Якщо ж строк відновлення того акаунта вже вийшов, адреса звільняється просто зараз і реєстрація проходить.
+     *
      *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["register"];
@@ -67,9 +69,39 @@ export interface paths {
      *
      *     На невірний email і на невірний пароль відповідь однакова — щоб не можна було перебором з'ясувати, які email зареєстровані.
      *
+     *     🔴 **Видалений акаунт — `403` з кодом `account_deleted`**, і тільки після того, як пароль зійшовся. Повідомлення містить дату, до якої акаунт ще можна повернути (`POST /auth/restore`). До перевірки пароля цей код не з'являється ніколи: інакше форма входу перетворилася б на перевірку «чи існує такий акаунт», заради уникнення якої тут і зроблено все решта. Невірний пароль до видаленого акаунта дає звичайний `401 invalid_credentials` — рівно як до живого.
+     *
+     *     Коли строк відновлення вийшов, відповідь теж `401 invalid_credentials`: відновлювати вже нічого, і сліду від акаунта лишатися не має.
+     *
      *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["login"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/auth/restore": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Відновити видалений обліковий запис
+     * @description Повертає у стрій акаунт, видалений не більше ніж **14 днів** тому, і одразу видає пару токенів — щоб людині не довелося робити вхід удруге тими самими даними.
+     *
+     *     Email і пароль — ті самі, що при вході. Стан акаунта повертається **той, що був**: підтверджена пошта лишається підтвердженою, фільтри — своїми, канали — підключеними. Знімається одна мітка, більше не змінюється нічого.
+     *
+     *     Невірні дані — `401 invalid_credentials`, дослівно як у логіні. Так само відповідає й акаунт, у якого строк відновлення вже вийшов: відновлювати нічого. **Не видалений** акаунт помилкою не вважається — людина хотіла опинитися в сесії й опиняється в ній.
+     *
+     *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
+     */
+    post: operations["restore_account"];
     delete?: never;
     options?: never;
     head?: never;
@@ -158,7 +190,17 @@ export interface paths {
     get: operations["read_me"];
     put?: never;
     post?: never;
-    delete?: never;
+    /**
+     * Видалити обліковий запис
+     * @description **М'яке видалення з вікном відновлення.** Акаунт одразу перестає існувати для всього сервісу: усі раніше видані токени (і access, і refresh) перестають працювати, фільтри більше не опитуються, сповіщення не доставляються. Дані при цьому лишаються ще **14 днів** — саме стільки акаунт можна повернути входом (`POST /auth/restore`). Після строку його прибирає щоденна задача, і відновлювати стає нічого.
+     *
+     *     **Поточний пароль обов'язковий**, попри те що запит уже автентифікований — рівно як у `POST /me/password`: інакше викрадений access-токен зносив би чужий обліковий запис одним запитом. Невірний пароль — `401` з кодом `invalid_current_password`.
+     *
+     *     У відповіді — момент видалення й межа відновлення (UTC), щоб клієнт не рахував строк сам.
+     *
+     *     Оголошення (`listings`) не зникають ні зараз, ні при прибиранні: вони спільні для всього сервісу й нікому не належать.
+     */
+    delete: operations["delete_me"];
     options?: never;
     head?: never;
     patch?: never;
@@ -780,6 +822,80 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /**
+     * AccountDeleteRequest
+     * @description Тіло `DELETE /me`.
+     *
+     *     Пароль обов'язковий рівно з тієї ж причини, що й у зміні пароля: без нього
+     *     викрадений access-токен зносив би обліковий запис одним запитом. Вимог до
+     *     довжини тут немає — це наявний пароль, а не новий, і обмеження лише
+     *     підказало б формат.
+     * @example {
+     *       "current_password": "correct-horse-battery"
+     *     }
+     */
+    AccountDeleteRequest: {
+      /**
+       * Current Password
+       * @description Поточний пароль
+       * @example correct-horse-battery
+       */
+      current_password: string;
+    };
+    /**
+     * AccountDeletionResult
+     * @description Відповідь `DELETE /me` — акаунт видалено, і ось до якої миті це оборотно.
+     *
+     *     Не 204: строк відновлення — головне, що людина має винести з цієї дії, і
+     *     порожня відповідь змусила б клієнт рахувати його самому (тобто дублювати
+     *     налаштування сервера у фронтенді).
+     * @example {
+     *       "deleted_at": "2026-08-20T14:50:00Z",
+     *       "restore_until": "2026-09-03T14:50:00Z"
+     *     }
+     */
+    AccountDeletionResult: {
+      /**
+       * Deleted At
+       * Format: date-time
+       * @description Коли акаунт видалено (UTC)
+       */
+      deleted_at: string;
+      /**
+       * Restore Until
+       * Format: date-time
+       * @description До якої миті вхід поверне акаунт (UTC). Після неї відновити його вже не можна, а дані прибирає щоденна задача.
+       */
+      restore_until: string;
+    };
+    /**
+     * AccountRestoreRequest
+     * @description Тіло `POST /auth/restore` — повернути видалений акаунт.
+     *
+     *     Поля ті самі, що в логіні, і це не збіг: відновлення **і є** вхід, просто
+     *     зі знятою міткою видалення. Окрема схема (а не `LoginRequest`) існує заради
+     *     прикладу в OpenAPI: клієнт, який бачить у Swagger «тіло як у логіна»,
+     *     однаково має зрозуміти, що це інший маршрут з іншими наслідками.
+     * @example {
+     *       "email": "me@example.com",
+     *       "password": "correct-horse-battery"
+     *     }
+     */
+    AccountRestoreRequest: {
+      /**
+       * Email
+       * Format: email
+       * @description Email користувача
+       * @example me@example.com
+       */
+      email: string;
+      /**
+       * Password
+       * @description Пароль
+       * @example correct-horse-battery
+       */
+      password: string;
+    };
     /**
      * CategoryFilterKind
      * @description Спосіб, у який фільтр категорії передається в запиті — і, отже, контрол у формі.
@@ -2788,6 +2904,104 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  restore_account: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AccountRestoreRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TokenPair"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
       /** @description Дані не пройшли валідацію */
       422: {
         headers: {
@@ -3074,6 +3288,70 @@ export interface operations {
       };
     };
   };
+  delete_me: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AccountDeleteRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountDeletionResult"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   change_password: {
     parameters: {
       query?: never;
@@ -3336,7 +3614,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дія недоступна в поточному стані акаунта */
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
       403: {
         headers: {
           [name: string]: unknown;
@@ -3912,7 +4190,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дія недоступна в поточному стані акаунта */
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
       403: {
         headers: {
           [name: string]: unknown;
@@ -3987,7 +4265,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дія недоступна в поточному стані акаунта */
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
       403: {
         headers: {
           [name: string]: unknown;
@@ -4318,7 +4596,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дія недоступна в поточному стані акаунта */
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
       403: {
         headers: {
           [name: string]: unknown;

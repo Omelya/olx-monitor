@@ -20,6 +20,19 @@ export const DEFAULT_AUTHED_ROUTE = FILTERS_ROUTE;
 export const GUEST_ROUTES = [LOGIN_ROUTE, REGISTER_ROUTE] as const;
 
 /**
+ * Причини, з якими застосунок сам приводить людину на `/login`.
+ *
+ * Обидві означають одне: **токени в куках більше не працюють**, хоч і
+ * виглядають придатними. `expired` ставить той, хто отримав 401 від бекенда
+ * (middleware після відмови в оновленні, `apiQuery` під час рендеру, Server
+ * Action), `deleted` — видалення власного акаунта.
+ *
+ * Перелік потрібен саме middleware: без нього авторизованого з `/login` він
+ * відкидає назад у застосунок, і виходить цикл (див. його докстрінг).
+ */
+export const SESSION_ENDED_REASONS = ["expired", "deleted"] as const;
+
+/**
  * Маршрути, відкриті **всім** — і гостю, і авторизованому.
  *
  * Це не те саме, що `GUEST_ROUTES`: звідти авторизованого відкидає на

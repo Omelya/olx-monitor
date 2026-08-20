@@ -66,6 +66,65 @@ class LoginRequest(_EmailNormalizingModel):
     password: str = Field(description="Пароль", examples=["correct-horse-battery"])
 
 
+class AccountRestoreRequest(_EmailNormalizingModel):
+    """Тіло `POST /auth/restore` — повернути видалений акаунт.
+
+    Поля ті самі, що в логіні, і це не збіг: відновлення **і є** вхід, просто
+    зі знятою міткою видалення. Окрема схема (а не `LoginRequest`) існує заради
+    прикладу в OpenAPI: клієнт, який бачить у Swagger «тіло як у логіна»,
+    однаково має зрозуміти, що це інший маршрут з іншими наслідками.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"email": "me@example.com", "password": "correct-horse-battery"}]
+        }
+    )
+
+    password: str = Field(description="Пароль", examples=["correct-horse-battery"])
+
+
+class AccountDeleteRequest(BaseModel):
+    """Тіло `DELETE /me`.
+
+    Пароль обов'язковий рівно з тієї ж причини, що й у зміні пароля: без нього
+    викрадений access-токен зносив би обліковий запис одним запитом. Вимог до
+    довжини тут немає — це наявний пароль, а не новий, і обмеження лише
+    підказало б формат.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"current_password": "correct-horse-battery"}]}
+    )
+
+    current_password: str = Field(description="Поточний пароль", examples=["correct-horse-battery"])
+
+
+class AccountDeletionResult(BaseModel):
+    """Відповідь `DELETE /me` — акаунт видалено, і ось до якої миті це оборотно.
+
+    Не 204: строк відновлення — головне, що людина має винести з цієї дії, і
+    порожня відповідь змусила б клієнт рахувати його самому (тобто дублювати
+    налаштування сервера у фронтенді).
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"deleted_at": "2026-08-20T14:50:00Z", "restore_until": "2026-09-03T14:50:00Z"}
+            ]
+        }
+    )
+
+    deleted_at: datetime = Field(description="Коли акаунт видалено (UTC)")
+    restore_until: datetime = Field(
+        description=(
+            "До якої миті вхід поверне акаунт (UTC). Після неї відновити його вже не можна, "
+            "а дані прибирає щоденна задача."
+        )
+    )
+
+
 class PasswordChangeRequest(BaseModel):
     """Тіло `POST /me/password`.
 

@@ -154,10 +154,17 @@ class NotificationDispatcher:
     # ─────────────────────────────── черга ───────────────────────────────
 
     async def _pending_ids(self, limit: int) -> list[int]:
-        """Черга: найдавніші згори, лише активних користувачів.
+        """Черга: найдавніші згори, лише живих користувачів.
 
         Деактивований користувач сповіщень не отримує (`docs/schema.md`), але
         його події лишаються `pending` — акаунт можуть увімкнути назад.
+
+        Те саме й для **видаленого**, і тут це не дрібниця: без цієї умови
+        людина, яка щойно видалила акаунт, продовжувала б отримувати листи з
+        черги, що встигла набратися до видалення. Події теж лишаються
+        `pending` — акаунт можуть відновити протягом двох тижнів
+        (`app/services/accounts.py`), і тоді черга поїде далі сама. Не встигли
+        відновити — події зникнуть разом з акаунтом при прибиранні.
         """
         statement = (
             select(Notification.id)
@@ -165,6 +172,7 @@ class NotificationDispatcher:
             .where(
                 Notification.delivery_status == DeliveryStatus.PENDING,
                 User.is_active.is_(True),
+                User.deleted_at.is_(None),
             )
             .order_by(Notification.created_at, Notification.id)
             .limit(limit)

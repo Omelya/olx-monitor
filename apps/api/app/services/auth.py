@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import status
@@ -26,6 +27,7 @@ from app.core.security import (
 from app.core.token_store import TokenDenylist
 from app.models import User
 from app.schemas.auth import TokenPair
+from app.services.accounts import is_restorable, restore_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +93,97 @@ class InvalidCurrentPasswordError(AuthenticationError):
     message = "Поточний пароль невірний"
 
 
+class AccountDeletedError(AuthenticationError):
+    """Токен належить видаленому акаунту — 401, сесії більше немає.
+
+    Це «токенний» бік коду `account_deleted`; логінний бік — 403
+    `AccountRestorableError` нижче. Коди однакові навмисно (стан акаунта один і
+    той самий), а статуси різні, бо різні й контексти: тут сесія мертва й
+    клієнт має відправити людину на форму входу — тобто рівно те, що він
+    робить на кожен 401. Віддати сюди 403 означало б, що фронтенд лишить
+    людину на сторінці, яку вона більше не має права бачити.
+    """
+
+    code = "account_deleted"
+    message = "Обліковий запис видалено"
+
+
+class AccountRestorableError(APIError):
+    """Пароль вірний, але акаунт видалено — і його ще можна повернути.
+
+    🔴 **Кидається ВИКЛЮЧНО після успішної перевірки пароля.** Логін навмисно
+    відповідає однаково на невірний email і на невірний пароль (заради цього в
+    `_verify_credentials` хешується фіктивний пароль, щоб зрівняти час
+    відповіді). Якби цей код прилітав раніше — на самий факт «такий рядок є в
+    базі», — форма входу перетворилася б на перевірку «чи існує такий акаунт»,
+    і весь той захист втратив би сенс. Той, хто дійшов сюди, пароль знає, тобто
+    це його акаунт, і приховувати від нього його ж стан нема сенсу.
+
+    403, а не 401, — з тієї самої причини, що й `EmailNotVerifiedError`:
+    облікові дані правильні, повторний вхід нічого не змінить, справа в стані
+    акаунта. Ця різниця в статусі безпечна саме тому, що до неї доходять лише з
+    вірним паролем.
+
+    Дата в повідомленні — не прикраса: без неї «відновіть протягом двох тижнів»
+    змушує людину рахувати самій від дня, який вона могла й не запам'ятати.
+    Клієнт показує повідомлення як є (`code` йому вистачає, щоб показати саме
+    пропозицію відновити, а не червону помилку).
+    """
+
+    status_code = status.HTTP_403_FORBIDDEN
+    code = "account_deleted"
+    message = "Обліковий запис видалено"
+
+    def __init__(self, restore_until: datetime) -> None:
+        self.restore_until = restore_until
+        super().__init__(
+            "Цей обліковий запис видалено. Його ще можна відновити — до "
+            f"{_format_deadline(restore_until)}."
+        )
+
+
+class EmailBelongsToDeletedAccountError(ConflictError):
+    """Адреса зайнята видаленим акаунтом, який ще у вікні відновлення.
+
+    Окремий код, а не голий `email_already_registered`, і ось чому. Людина, яка
+    видалила акаунт і за тиждень передумала, найчастіше йде саме реєструватися
+    заново — і без цього коду впирається в «такий email вже існує», хоча щойно
+    зробила протилежне. Відповідь має вести туди, де є вихід: увійти тим самим
+    паролем і відновити.
+
+    Оракула існування акаунтів тут не додається: `POST /auth/register` і так
+    відповідає 409 на будь-яку зайняту адресу, і саме тому на ньому стоїть
+    власне обмеження частоти (`REGISTER_PER_ACCOUNT`). Змінюється лише текст
+    для того, хто й так уперся в 409.
+
+    ⚠️ Прострочений (але ще не прибраний) акаунт сюди не потрапляє: адресу він
+    звільняє одразу — див. `AuthService.register`.
+    """
+
+    code = "email_belongs_to_deleted_account"
+    message = (
+        "Цей email належить видаленому обліковому запису. Його ще можна "
+        "відновити — увійдіть із тим самим паролем."
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AccountDeletion:
+    """Що сказати людині одразу після видалення акаунта."""
+
+    deleted_at: datetime
+    restore_until: datetime
+
+
+def _format_deadline(moment: datetime) -> str:
+    """Дата й час строку відновлення — для повідомлення людині.
+
+    UTC, як і всі мітки в API: підставляти серверну таймзону означало б
+    показувати різний час залежно від того, де стоїть контейнер.
+    """
+    return moment.strftime("%d.%m.%Y %H:%M UTC")
+
+
 async def _sleep_until_next_second(moment: datetime) -> None:
     """Дочекатися початку секунди, наступної після `moment`.
 
@@ -150,7 +243,29 @@ class AuthService:
         перевірка унікальності. Її робимо двічі: запитом — щоб віддати
         зрозумілу помилку, і через `IntegrityError` — щоб дві одночасні
         реєстрації на той самий email не створили двох користувачів.
+
+        Запит потрібен ще й заради **видалених**: `users.email` унікальний, тож
+        м'яко видалений акаунт тримає адресу зайнятою. Що з цим робити, залежить
+        від строку:
+
+        * ще у вікні відновлення — 409 `email_belongs_to_deleted_account`, який
+          веде людину входити й відновлювати замість того, щоб починати з нуля
+          (див. докстрінг помилки);
+        * строк вийшов — рядок і так приречений, його чекає лише найближчий
+          прохід прибирання. Тримати адресу зайнятою до завтрашнього ранку не
+          було б ні коректно, ні зрозуміло, тому звільняємо її тут же:
+          прибирання просто не знайде цього id.
         """
+        existing = await self._session.scalar(select(User).where(User.email == email))
+        if existing is not None:
+            if existing.deleted_at is None:
+                raise EmailAlreadyRegisteredError
+            if is_restorable(existing):
+                raise EmailBelongsToDeletedAccountError
+            logger.info("Реєстрація звільняє адресу простроченого акаунта id=%s", existing.id)
+            await self._session.delete(existing)
+            await self._session.flush()
+
         user = User(email=email, password_hash=hash_password(password))
         self._session.add(user)
         try:
@@ -162,8 +277,16 @@ class AuthService:
         logger.info("Зареєстровано користувача id=%s", user.id)
         return user
 
-    async def authenticate(self, email: str, password: str) -> User:
-        """Знайти користувача за email і перевірити пароль."""
+    async def _verify_credentials(self, email: str, password: str) -> User:
+        """Email + пароль → користувач. Стан акаунта тут НЕ перевіряється.
+
+        Спільна частина логіна й відновлення, і межа проведена саме тут не
+        випадково: усе, що розповідає про **стан** акаунта (деактивований,
+        видалений), має лежати за цією перевіркою, а не перед нею. Поки код
+        не дійшов до `return`, відповідь однакова на «немає такого email» і
+        «не той пароль» — включно з часом відповіді, заради чого й хешується
+        фіктивний пароль.
+        """
         user = await self._session.scalar(select(User).where(User.email == email))
         if user is None:
             # Однаковий обсяг роботи для «немає такого» і «пароль не той».
@@ -171,8 +294,6 @@ class AuthService:
             raise InvalidCredentialsError
         if not verify_password(password, user.password_hash):
             raise InvalidCredentialsError
-        if not user.is_active:
-            raise InactiveUserError
 
         # Параметри argon2 з часом стають жорсткішими — переобчислюємо хеш
         # мовчки, поки пароль у нас у відкритому вигляді.
@@ -181,11 +302,98 @@ class AuthService:
             await self._session.commit()
         return user
 
+    async def authenticate(self, email: str, password: str) -> User:
+        """Знайти користувача за email і перевірити пароль.
+
+        Видалений акаунт відповідає по-різному залежно від строку, і обидві
+        відповіді — **після** перевірки пароля (`_verify_credentials`):
+
+        * у вікні відновлення — 403 `account_deleted` з датою, до якої це
+          можливо: людина знає пароль, тобто це її акаунт;
+        * строк вийшов — `invalid_credentials`, дослівно як на неіснуючий
+          акаунт. Так і є: відновити вже нічого, а рядок доживає до
+          найближчого проходу прибирання. Розповідати про нього окремим кодом
+          означало б лишити на два тижні слід від акаунта, якого вже немає.
+        """
+        user = await self._verify_credentials(email, password)
+        if not user.is_active:
+            raise InactiveUserError
+        if user.deleted_at is not None:
+            if is_restorable(user):
+                raise AccountRestorableError(restore_deadline(user.deleted_at))
+            raise InvalidCredentialsError
+        return user
+
+    async def restore(self, email: str, password: str) -> User:
+        """Повернути видалений акаунт у стрій.
+
+        Пароль обов'язковий і перевіряється тим самим `_verify_credentials`:
+        це така сама поверхня перебору, що й логін, з такими самими
+        відповідями на невірні дані (і з таким самим обмеженням частоти в
+        маршруті).
+
+        Стан акаунта повертається рівно той, що був: підтверджена пошта
+        лишається підтвердженою, фільтри — своїми, канали — підключеними.
+        Знімається одна мітка, більше не змінюється нічого — саме тому
+        відновлення й можливе взагалі.
+
+        Живий акаунт помилкою не вважається: людина хотіла опинитися в сесії,
+        і вона в ній опиняється. Окремий код тут дав би клієнту гілку, у якій
+        нічого робити, — а заразом і спосіб дізнатися, чи акаунт видалений, у
+        того, хто й так знає пароль.
+
+        Прострочений — `invalid_credentials`, як і в логіні: відновлювати вже
+        нічого.
+        """
+        user = await self._verify_credentials(email, password)
+        if not user.is_active:
+            raise InactiveUserError
+        if user.deleted_at is None:
+            return user
+        if not is_restorable(user):
+            raise InvalidCredentialsError
+        user.deleted_at = None
+        await self._session.commit()
+        logger.info("Відновлено обліковий запис id=%s", user.id)
+        return user
+
+    async def delete_account(self, user: User, current_password: str) -> AccountDeletion:
+        """М'яко видалити акаунт: мітка `deleted_at` і нічого більше.
+
+        Поточний пароль обов'язковий рівно з тієї ж причини, що й у
+        `change_password`: інакше викрадений access-токен означав би не 15
+        хвилин доступу, а знесений акаунт разом з усіма фільтрами.
+
+        Токени після цього перестають працювати самі — і access, і refresh:
+        обидва шляхи проходять через `get_active_user`, а той видаленого не
+        віддає. Окремо гасити щось у Redis не треба (і не можна покладатися:
+        denylist fail-open).
+
+        Дані **не чіпаються**: у цьому й сенс двох тижнів. Прибирає їх
+        `app/tasks/accounts.py`, коли строк вийде.
+        """
+        if not verify_password(current_password, user.password_hash):
+            raise InvalidCurrentPasswordError
+
+        deleted_at = datetime.now(UTC)
+        user.deleted_at = deleted_at
+        await self._session.commit()
+        logger.info("Користувач id=%s видалив обліковий запис", user.id)
+        return AccountDeletion(deleted_at=deleted_at, restore_until=restore_deadline(deleted_at))
+
     async def get_active_user(self, user_id: int) -> User:
-        """Користувач за id; деактивований або видалений — 401."""
+        """Користувач за id; деактивований або видалений — 401.
+
+        Через цю функцію проходять **обидва** токенні шляхи
+        (`resolve_access_token` і `refresh`), тож саме тут м'яке видалення й
+        стає відчутним: після нього не працює жоден раніше виданий токен, і не
+        лише в поточному браузері.
+        """
         user = await self._session.get(User, user_id)
         if user is None:
             raise InvalidCredentialsError("Користувача не існує")
+        if user.deleted_at is not None:
+            raise AccountDeletedError
         if not user.is_active:
             raise InactiveUserError
         return user

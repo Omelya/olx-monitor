@@ -18,7 +18,13 @@ from app.core.rate_limit import (
     PASSWORD_CHANGE_PER_USER,
     client_ip,
 )
-from app.schemas.auth import EmailVerificationRead, PasswordChangeRequest, TokenPair
+from app.schemas.auth import (
+    AccountDeleteRequest,
+    AccountDeletionResult,
+    EmailVerificationRead,
+    PasswordChangeRequest,
+    TokenPair,
+)
 from app.schemas.user import UserRead
 from app.services.email_verification import issue_verification
 
@@ -84,6 +90,48 @@ async def change_password(
     # `password_changed_at` до секунди, інакше свіжа пара потрапила б під
     # власний же відсів старих токенів (див. `AuthService.change_password`).
     return await auth.change_password(user, payload.current_password, payload.new_password)
+
+
+@router.delete(
+    "/me",
+    response_model=AccountDeletionResult,
+    summary="Видалити обліковий запис",
+    description=(
+        "**М'яке видалення з вікном відновлення.** Акаунт одразу перестає існувати для "
+        "всього сервісу: усі раніше видані токени (і access, і refresh) перестають "
+        "працювати, фільтри більше не опитуються, сповіщення не доставляються. Дані "
+        f"при цьому лишаються ще **{settings.account_restore_window_days} днів** — саме "
+        "стільки акаунт можна повернути входом (`POST /auth/restore`). Після строку його "
+        "прибирає щоденна задача, і відновлювати стає нічого.\n\n"
+        "**Поточний пароль обов'язковий**, попри те що запит уже автентифікований — рівно "
+        "як у `POST /me/password`: інакше викрадений access-токен зносив би чужий "
+        "обліковий запис одним запитом. Невірний пароль — `401` з кодом "
+        "`invalid_current_password`.\n\n"
+        "У відповіді — момент видалення й межа відновлення (UTC), щоб клієнт не рахував "
+        "строк сам.\n\n"
+        "Оголошення (`listings`) не зникають ні зараз, ні при прибиранні: вони спільні "
+        "для всього сервісу й нікому не належать."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ),
+)
+async def delete_me(
+    payload: AccountDeleteRequest,
+    user: CurrentUser,
+    auth: AuthServiceDep,
+) -> AccountDeletionResult:
+    # Обмеження частоти тут навмисно немає, хоча пароль і перевіряється.
+    # Перебирати цим ендпоінтом нічого: перша ж вдала спроба видаляє акаунт і
+    # разом з ним — власний токен, тобто «оракул» гасне після одного успіху.
+    # Невдалі спроби впираються в ліміт `/me/password` не менш зручним для
+    # атакуючого способом, а зайва межа тут коштувала б 429 людині, яка просто
+    # двічі помилилася в паролі перед тим, як піти.
+    deletion = await auth.delete_account(user, payload.current_password)
+    return AccountDeletionResult(
+        deleted_at=deletion.deleted_at, restore_until=deletion.restore_until
+    )
 
 
 @router.post(

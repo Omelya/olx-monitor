@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { ChangePasswordForm } from "@/components/account/change-password-form";
+import { DeleteAccount } from "@/components/account/delete-account";
 import { EmailVerification } from "@/components/account/email-verification";
 import { SettingsSection } from "@/components/account/settings-section";
 import { InfoNote } from "@/components/info-note";
@@ -16,9 +17,14 @@ export const dynamic = "force-dynamic";
 /**
  * Налаштування облікового запису.
  *
- * Сторінка свідомо зібрана з **секцій** (`SettingsSection`), а не з одного
- * блока: сюди ще додасться видалення акаунта, і воно має лягти окремою секцією,
- * не торкаючись верстки сусідів.
+ * Сторінка свідомо зібрана з **секцій** (`SettingsSection`) — так і видалення
+ * акаунта лягло окремим блоком, не торкнувшись верстки сусідів.
+ *
+ * Видалення стоїть **останнім** і виглядає інакше за решту (`tone="danger"`):
+ * це єдина дія на сторінці, яка щось забирає, і випадково натиснути її по
+ * дорозі до зміни пароля не має бути можливості. У шапці його немає навмисно —
+ * там і так чотири розділи, і на 768px запасу рівно нуль (див.
+ * `apps/web/README.md`).
  *
  * Профіль читаємо через `readMe()` — він у `React.cache()`, і layout уже зробив
  * цей запит, тож зайвого оберту до API тут немає.
@@ -63,6 +69,14 @@ export default async function SettingsPage() {
         одразу перестають працювати — і в браузерах, і в застосунку на телефоні. Це стосується й тих
         сесій, які ви не можете закрити самі.
       </InfoNote>
+
+      <SettingsSection
+        tone="danger"
+        title="Видалення акаунта"
+        description="Незворотна дія — але не одразу: два тижні на те, щоб передумати."
+      >
+        <DeleteAccount />
+      </SettingsSection>
     </div>
   );
 }
