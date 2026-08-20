@@ -9,6 +9,7 @@
 |---|---|---|
 | `query`, `category_id`, `region_id`, `city_id` | так само | §3.1 |
 | `district_id`, `owner_type`, `sort_by` | так само | §3.1 |
+| `distance` | так само (км, ціле; `0` не надсилаємо) | §3.6 |
 | `price_from` / `price_to` | `filter_float_price:from` / `:to` | §3.1 |
 | `state` (список) | `filter_enum_state[0]`, `[1]`, … | §3.1 |
 | `currency` | `currency` | §3.1, ⚠️ див. нижче |
@@ -51,6 +52,9 @@ _PASSTHROUGH_FIELDS: Final = (
     "owner_type",
     "sort_by",
     "currency",
+    # Радіус навколо міста, км (§3.6). Ім'я збігається з OLX, тож окремий мапінг
+    # не потрібен — але `0` сюди не доходить: його відсіює `_is_set` нижче.
+    "distance",
 )
 
 #: Межі ціни. Двокрапка в імені — це не помилка, так у OLX.
@@ -82,7 +86,7 @@ def build_search_params(
 
     for field in _PASSTHROUGH_FIELDS:
         value = getattr(params, field, None)
-        if value is not None:
+        if _is_set(field, value):
             query[field] = _format(value)
 
     if params.price_from is not None:
@@ -104,6 +108,23 @@ def build_search_params(
         query["return_filters"] = "true"
 
     return query
+
+
+#: Поля, для яких `0` означає «без фільтра», а не «нуль», — і тому ключ у запит
+#: не кладеться взагалі. Поки що таке одне: `distance=0` дає рівно ту саму
+#: вибірку, що й відсутній параметр (§3.6.2 розвідки: `vtc=12974` в обох
+#: випадках). Це та сама доктрина, що описана нижче для `filter_bool_*`:
+#: «без фільтра» — це **відсутність ключа**. Різниця лише в тому, що для
+#: чекбокса `0` — явне «ні» (окрема, менша вибірка), а для радіуса — просто
+#: синонім тиші.
+_ZERO_MEANS_UNSET: Final = frozenset({"distance"})
+
+
+def _is_set(field: str, value: Any) -> bool:
+    """Чи класти поле в запит: `None` — ніколи, `0` — залежно від поля."""
+    if value is None:
+        return False
+    return not (field in _ZERO_MEANS_UNSET and value == 0)
 
 
 def _apply_extra(query: dict[str, str], extra: dict[str, Any]) -> None:

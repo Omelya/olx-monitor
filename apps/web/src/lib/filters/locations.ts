@@ -57,7 +57,7 @@ export function toNameMap(items: readonly { id: number; name: string }[]): NameM
 /** Числовий параметр фільтра або `undefined`, якщо його немає (чи він не число). */
 export function numericParam(
   params: FilterParams | undefined,
-  key: "category_id" | "region_id" | "city_id" | "district_id",
+  key: "category_id" | "region_id" | "city_id" | "district_id" | "distance",
 ): number | undefined {
   const value = params?.[key];
   return typeof value === "number" ? value : undefined;

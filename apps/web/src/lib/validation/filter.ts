@@ -28,6 +28,21 @@ export const ITEM_STATES: readonly ItemState[] = ["new", "used"];
 /** `owner_type` у `FilterParams` — одиночний вибір: масив OLX відхиляє 400 (§3.5). */
 export const OWNER_TYPES: readonly OwnerType[] = ["private", "business"];
 
+/**
+ * Пресети радіуса пошуку, км. Той самий перелік, що у випадайці «Відстань» на
+ * вебі OLX (`data-testid="distance-dropdown"`).
+ *
+ * ⚠️ Це **зручність форми, а не контракт**: API OLX приймає будь-яке ціле ≥ 0
+ * (§3.6.2 розвідки — `1`, `42`, `101`, `200` працюють так само). Тому схема
+ * фільтра нижче перевіряє лише «ціле ≥ 0», а не належність цьому переліку:
+ * інакше чужий фільтр із `distance=20`, створений через API, перестав би
+ * читатись формою.
+ *
+ * `0` — «тільки моє місто»: воно ж і відсутність параметра (§3.6.2), тому на
+ * виході форми ключ `distance` просто зникає (`lib/filters/params.ts`).
+ */
+export const DISTANCE_OPTIONS: readonly number[] = [0, 2, 5, 10, 15, 30, 50, 75, 100];
+
 /** Пресети інтервалу перевірки. Довільне число тут не потрібне — це не налаштування для інженера. */
 export const CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[] = [
   { value: 180, label: "кожні 3 хвилини" },
@@ -52,6 +67,26 @@ function optionalOlxId(label: string) {
     .refine(
       (value) => value === "" || (Number(value) > 0 && Number.isSafeInteger(Number(value))),
       `${label}: має бути числом більшим за нуль`,
+    )
+    .transform((value) => (value === "" ? null : Number(value)));
+}
+
+/**
+ * Радіус навколо міста, км. Порожній рядок = «не задано».
+ *
+ * Від `optionalOlxId` відрізняється двома речами, і обидві суттєві: `0`
+ * допустимий (це «тільки моє місто»), а верхньої межі в OLX немає — досить
+ * великий радіус вироджується в «уся Україна» (§3.6.2). Дробові OLX відхиляє
+ * 400-кою, тому тільки цифри.
+ */
+function optionalDistance() {
+  return z
+    .string()
+    .trim()
+    .refine((value) => value === "" || DIGITS_ONLY.test(value), "Радіус: тільки цілі кілометри")
+    .refine(
+      (value) => value === "" || Number.isSafeInteger(Number(value)),
+      "Радіус: завелике значення",
     )
     .transform((value) => (value === "" ? null : Number(value)));
 }
@@ -141,6 +176,8 @@ export const filterFormSchema = z
     region_id: optionalOlxId("Область"),
     city_id: optionalOlxId("Місто"),
     district_id: optionalOlxId("Район"),
+    // Радіус — не ідентифікатор: `0` тут валідний і означає «без радіуса».
+    distance: optionalDistance(),
     price_from: optionalPrice("Ціна від"),
     price_to: optionalPrice("Ціна до"),
     currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
@@ -188,6 +225,13 @@ export const filterFormSchema = z
   .refine((values) => values.district_id === null || values.city_id !== null, {
     message: "Район можна вказати лише разом із містом",
     path: ["district_id"],
+  })
+  // Те саме правило, що й на бекенді (`FilterParams._check_distance_needs_city`):
+  // радіус без міста OLX відхиляє 400-кою, і область як якір не годиться
+  // (§3.6.3). `0` пропускаємо — це «без радіуса», ключ на виході зникає.
+  .refine((values) => !values.distance || values.city_id !== null, {
+    message: "Радіус працює лише разом із містом — оберіть місто",
+    path: ["distance"],
   });
 
 export type FilterFormInput = z.input<typeof filterFormSchema>;

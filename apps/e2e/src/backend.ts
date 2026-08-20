@@ -37,6 +37,8 @@ export interface FilterParams {
   region_id?: number;
   city_id?: number;
   district_id?: number;
+  /** Радіус навколо міста, км. Вимагає `city_id` (§3.6.3 розвідки). */
+  distance?: number;
   price_from?: number;
   price_to?: number;
   currency?: string;

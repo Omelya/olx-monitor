@@ -84,6 +84,7 @@ const FORM_FIELDS = [
   "region_id",
   "city_id",
   "district_id",
+  "distance",
   "price_from",
   "price_to",
   "currency",
