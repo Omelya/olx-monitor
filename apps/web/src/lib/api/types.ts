@@ -51,6 +51,7 @@ export type DistrictList = components["schemas"]["DistrictList"];
 export type CategoryList = components["schemas"]["CategoryList"];
 export type DictionarySource = components["schemas"]["DictionarySource"];
 export type TokenPair = components["schemas"]["TokenPair"];
+export type PasswordChangeRequest = components["schemas"]["PasswordChangeRequest"];
 export type UserRead = components["schemas"]["UserRead"];
 export type ErrorResponse = components["schemas"]["ErrorResponse"];
 export type ErrorDetail = components["schemas"]["ErrorDetail"];

@@ -65,6 +65,34 @@ class LoginRequest(_EmailNormalizingModel):
     password: str = Field(description="Пароль", examples=["correct-horse-battery"])
 
 
+class PasswordChangeRequest(BaseModel):
+    """Тіло `POST /me/password`.
+
+    Старий пароль обов'язковий, і це не формальність: без нього викрадений
+    access-токен дозволяв би забрати обліковий запис назавжди — зловмиснику
+    вистачило б одного запиту, щоб замкнути власника назовні. З ним украдений
+    токен лишається тим, чим є, — перепусткою на 15 хвилин.
+
+    Вимоги до нового пароля — той самий тип `Password`, що й у реєстрації:
+    другий набір правил означав би, що при зміні пароля можна поставити такий,
+    з яким зареєструватися було б не можна (або навпаки).
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "current_password": "correct-horse-battery",
+                    "new_password": "staple-thunder-marble-42",
+                }
+            ]
+        }
+    )
+
+    current_password: str = Field(description="Поточний пароль", examples=["correct-horse-battery"])
+    new_password: Password
+
+
 class TokenPair(BaseModel):
     """Відповідь логіну й оновлення токена.
 

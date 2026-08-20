@@ -6,6 +6,7 @@ export const FILTERS_ROUTE = "/filters";
 export const NEW_FILTER_ROUTE = "/filters/new";
 export const CHANNELS_ROUTE = "/channels";
 export const HISTORY_ROUTE = "/history";
+export const SETTINGS_ROUTE = "/settings";
 export const EMAIL_CONFIRM_ROUTE = "/email/confirm";
 export const EMAIL_UNSUBSCRIBE_ROUTE = "/email/unsubscribe";
 export const OFFLINE_ROUTE = "/offline";

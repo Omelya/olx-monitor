@@ -136,6 +136,34 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/me/password": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Змінити пароль
+     * @description Змінює пароль і **розлогінює всі інші сесії**: усі токени, видані до цієї миті, перестають працювати — і access, і refresh.
+     *
+     *     Поточний пароль обов'язковий, попри те що запит уже автентифікований. Без нього викрадений access-токен дозволяв би забрати обліковий запис назавжди; з ним він лишається тим, чим є, — перепусткою на 15 хвилин. Невірний поточний пароль — `401` з кодом `invalid_current_password`.
+     *
+     *     Вимоги до нового пароля ті самі, що при реєстрації.
+     *
+     *     У відповіді — **нова пара токенів**. Інакше запит гасив би сесію, з якої його ж і зробили: клієнту довелося б відправляти людину на форму входу одразу після успішної зміни пароля.
+     *
+     *     **Обмеження частоти** — за користувачем і за адресою запиту, як на `POST /auth/login`: ендпоінт перевіряє поточний пароль, тобто придатний для перебору. На вичерпаному ліміті — `429` із заголовком `Retry-After`.
+     */
+    post: operations["change_password"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/filters": {
     parameters: {
       query?: never;
@@ -1996,6 +2024,37 @@ export interface components {
      */
     OwnerType: "private" | "business";
     /**
+     * PasswordChangeRequest
+     * @description Тіло `POST /me/password`.
+     *
+     *     Старий пароль обов'язковий, і це не формальність: без нього викрадений
+     *     access-токен дозволяв би забрати обліковий запис назавжди — зловмиснику
+     *     вистачило б одного запиту, щоб замкнути власника назовні. З ним украдений
+     *     токен лишається тим, чим є, — перепусткою на 15 хвилин.
+     *
+     *     Вимоги до нового пароля — той самий тип `Password`, що й у реєстрації:
+     *     другий набір правил означав би, що при зміні пароля можна поставити такий,
+     *     з яким зареєструватися було б не можна (або навпаки).
+     * @example {
+     *       "current_password": "correct-horse-battery",
+     *       "new_password": "staple-thunder-marble-42"
+     *     }
+     */
+    PasswordChangeRequest: {
+      /**
+       * Current Password
+       * @description Поточний пароль
+       * @example correct-horse-battery
+       */
+      current_password: string;
+      /**
+       * New Password
+       * @description Пароль, від 8 до 128 символів
+       * @example correct-horse-battery
+       */
+      new_password: string;
+    };
+    /**
      * RefreshRequest
      * @description Тіло `POST /auth/refresh`.
      */
@@ -2640,6 +2699,87 @@ export interface operations {
            *       "error": {
            *         "code": "unauthorized",
            *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  change_password: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PasswordChangeRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TokenPair"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
            *       }
            *     }
            */
