@@ -268,6 +268,36 @@ export interface paths {
     patch: operations["set_filter_active"];
     trace?: never;
   };
+  "/filters/{filter_id}/listings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Оголошення, знайдені фільтром
+     * @description Усе, що цей фільтр колись знайшов, — найсвіжіші знахідки згори, порціями під нескінченне підвантаження.
+     *
+     *     ⚠️ **Пагінація тут курсорна, а не `limit`/`offset`, як у `/notifications`** — і це навмисна відмінність. Стрічка поповнюється **згори**: поки людина гортає, воркер дописує нові збіги. `offset` рахує номер рядка від початку вибірки, тож кожна вставка згори зсуває вікно — рядки дублюються або пропадають. Курсор описує **місце** в порядку `(matched_at, id)`, і вставки згори на нього не впливають.
+     *
+     *     Як гортати: перший запит — без `cursor`; далі передавати `next_cursor` з попередньої відповіді, доки він не стане `null` — це кінець стрічки. Сам курсор **непрозорий**: його формат внутрішній, розбирати чи складати його на клієнті не можна. Нечитаний курсор — **422** з кодом `invalid_cursor`.
+     *
+     *     `total` тут немає: нескінченне підвантаження його не показує, а рахувати його довелося б окремим запитом на кожну порцію — і все одно застарілим до наступної.
+     *
+     *     Порожній список — **нормальна відповідь**: щойно створений фільтр ще нічого не знайшов. 404 стосується лише самого фільтра.
+     *
+     *     Фільтр іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     */
+    get: operations["list_filter_listings"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/channels": {
     parameters: {
       query?: never;
@@ -1266,6 +1296,114 @@ export interface components {
        * @example true
        */
       is_active: boolean;
+    };
+    /**
+     * FilterListingPage
+     * @description Порція стрічки та курсор на наступну.
+     *
+     *     `total` тут навмисно немає, на відміну від історії сповіщень. Нескінченне
+     *     підвантаження його не показує, а рахувати його довелося б окремим
+     *     `COUNT(*)` на **кожну** сторінку — і все одно застарілим до наступної,
+     *     бо стрічка поповнюється під час гортання.
+     * @example {
+     *       "items": [],
+     *       "limit": 20
+     *     }
+     */
+    FilterListingPage: {
+      /**
+       * Items
+       * @description Оголошення, найсвіжіші знахідки згори. Порожній список — фільтр ще нічого не знайшов.
+       */
+      items: components["schemas"]["FilterListingRead"][];
+      /**
+       * Next Cursor
+       * @description Непрозорий курсор на наступну порцію — передати як `cursor` у наступний запит. `null` — це був кінець стрічки. **Розбирати його на клієнті не можна**: формат внутрішній і може змінитися.
+       * @example MjAyNi0wOC0xM1QxODozMDowMCswMDowMHwxNDI
+       */
+      next_cursor?: string | null;
+      /**
+       * Limit
+       * @description Скільки рядків просили
+       * @example 20
+       */
+      limit: number;
+    };
+    /**
+     * FilterListingRead
+     * @description Одне оголошення, знайдене фільтром, — рівно те, з чого малюється картка.
+     * @example {
+     *       "currency": "UAH",
+     *       "id": 142,
+     *       "matched_at": "2026-08-13T18:30:00Z",
+     *       "olx_id": 930202706,
+     *       "photo_url": "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s=400x400",
+     *       "price": "24000.00",
+     *       "published_at": "2026-08-13T16:04:00Z",
+     *       "status": "active",
+     *       "title": "iPhone 15 Pro 256GB",
+     *       "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
+     *     }
+     */
+    FilterListingRead: {
+      /**
+       * Id
+       * @description Ідентифікатор оголошення в нашій базі
+       * @example 142
+       */
+      id: number;
+      /**
+       * Olx Id
+       * @description Ідентифікатор оголошення в OLX
+       * @example 930202706
+       */
+      olx_id: number;
+      /**
+       * Title
+       * @description Заголовок
+       * @example iPhone 15 Pro 256GB
+       */
+      title: string;
+      /**
+       * Url
+       * @description Посилання на оголошення в OLX
+       * @example https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html
+       */
+      url: string;
+      /**
+       * Photo Url
+       * @description Перше фото, готове до показу: розмір у шаблон CDN уже підставлено. `null` — фото немає.
+       * @example https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s=400x400
+       */
+      photo_url?: string | null;
+      /**
+       * Price
+       * @description Ціна зараз. `null` — оголошення без ціни (наприклад, «договірна»).
+       * @example 24000.00
+       */
+      price?: string | null;
+      /**
+       * Currency
+       * @description Валюта ціни
+       * @example UAH
+       */
+      currency?: string | null;
+      /**
+       * @description Стан на боці OLX: `active` — ще продається, `removed` — знято, `unknown` — перевірити не вдалося.
+       * @example active
+       */
+      status: components["schemas"]["ListingStatus"];
+      /**
+       * Published At
+       * @description Коли оголошення створили в OLX (UTC). `null` — OLX не віддав дати.
+       */
+      published_at?: string | null;
+      /**
+       * Matched At
+       * Format: date-time
+       * @description Коли цей фільтр знайшов оголошення (UTC)
+       */
+      matched_at: string;
     };
     /**
      * FilterParams
@@ -3235,6 +3373,91 @@ export interface operations {
            *       "error": {
            *         "code": "active_filter_limit_reached",
            *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_filter_listings: {
+    parameters: {
+      query?: {
+        /** @description Курсор із `next_cursor` попередньої відповіді. Без нього віддається початок стрічки. Непрозорий рядок — розбирати його на клієнті не можна. */
+        cursor?: string | null;
+        /** @description Скільки оголошень повернути */
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        /** @description Ідентифікатор фільтра */
+        filter_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FilterListingPage"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
            *       }
            *     }
            */
