@@ -20,6 +20,7 @@ import type {
   DeliveryStatus as DeliveryStatusValue,
   NotificationPriceDrop,
   NotificationRead,
+  NotificationSourceRef,
 } from "@/lib/api/types";
 import { formatMoney, priceDirection } from "@/lib/format";
 import { CHANNELS_ROUTE } from "@/lib/routes";
@@ -215,7 +216,7 @@ function StatusBadge({ item }: { item: NotificationRead }) {
 }
 
 /**
- * Підвал картки: коли знайшли, який фільтр і чим закінчилася доставка.
+ * Підвал картки: коли знайшли, що породило подію і чим закінчилася доставка.
  *
  * ⚠️ Доставок у однієї події стільки, скільки в користувача каналів, і статуси
  * в них розходяться: Telegram міг дійти, а пошта — ні. Тому рядок зверху — це
@@ -248,7 +249,7 @@ function Delivery({ item }: { item: NotificationRead }) {
           <ClockIcon aria-hidden className="size-3.5 shrink-0" />
           <RelativeTime iso={item.created_at} />
         </span>
-        <span className="max-w-full min-w-0 truncate">фільтр «{item.filter.name}»</span>
+        <Source source={item.source} />
         <DeliveryStatus item={item} />
       </div>
 
@@ -287,6 +288,25 @@ function Delivery({ item }: { item: NotificationRead }) {
       ) : null}
     </div>
   );
+}
+
+/**
+ * Звідки прийшло сповіщення: фільтр чи стеження за оголошенням.
+ *
+ * Для стеження назви фільтра немає взагалі — `source.name` там дорівнює
+ * заголовку оголошення, який стоїть у картці вище. Показувати його вдруге
+ * підписом «фільтр «…»» означало б і збрехати, і повторитися, тому підпис
+ * свій. Розрізняє випадки `source.kind` (машиночитно), а не здогад за текстом:
+ * це та сама вимога, що й для `failure`.
+ *
+ * Повноцінного посилання на сторінку стеження тут поки немає — самої сторінки
+ * ще немає теж.
+ */
+function Source({ source }: { source: NotificationSourceRef }) {
+  if (source.kind === "watch") {
+    return <span className="max-w-full min-w-0 truncate">стеження за оголошенням</span>;
+  }
+  return <span className="max-w-full min-w-0 truncate">фільтр «{source.name}»</span>;
 }
 
 /** Назви каналів людською мовою. Ключ `""` — канал уже від'єднали. */

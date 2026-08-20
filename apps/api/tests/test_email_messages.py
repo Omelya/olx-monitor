@@ -25,7 +25,7 @@ from app.mail import (
     build_mime,
     build_test_email,
 )
-from app.models import Listing
+from app.models import Listing, NotificationSourceKind
 from app.notifications import NBSP, build_listing_view
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
@@ -58,11 +58,26 @@ def make_listing(**overrides: Any) -> Listing:
     return Listing(**values)
 
 
+def watch_email(**overrides: Any) -> Any:
+    """Той самий лист, але про стеження — джерело друге з двох."""
+    listing = make_listing(**overrides)
+    view = build_listing_view(
+        listing,
+        source_name=listing.title,
+        source_kind=NotificationSourceKind.WATCH,
+        photo_url=PHOTO_TEMPLATE,
+        description_limit=400,
+        photo_size=PHOTO_SIZE,
+    )
+    return build_listing_email(ADDRESS, view, unsubscribe_url=UNSUBSCRIBE)
+
+
 def listing_email(photo: str | None = PHOTO_TEMPLATE, **overrides: Any) -> Any:
     """Лист рівно так, як його складає канал (`app/channels/email.py`)."""
     view = build_listing_view(
         make_listing(**overrides),
-        filter_name="iPhone у Києві",
+        source_name="iPhone у Києві",
+        source_kind=NotificationSourceKind.FILTER,
         photo_url=photo,
         description_limit=400,
         photo_size=PHOTO_SIZE,
@@ -206,6 +221,27 @@ def test_unsubscribe_header_survives_mime_assembly() -> None:
     assert payload["List-Unsubscribe"] == f"<{UNSUBSCRIBE}>"
     # RFC 8058 не обіцяємо: за посиланням відкривається сторінка з кнопкою.
     assert payload["List-Unsubscribe-Post"] is None
+
+
+# ─────────────────────────── джерело сповіщення ───────────────────────────
+
+
+def test_filter_letter_names_the_filter() -> None:
+    message = listing_email()
+
+    assert "Фільтр" in message.html
+    assert "«iPhone у Києві»" in message.html
+    assert "Фільтр: «iPhone у Києві»" in message.text
+
+
+def test_watch_letter_says_watch_instead_of_filter() -> None:
+    """Стеження — не фільтр: рядок про фільтр у такому листі був би неправдою."""
+    message = watch_email()
+
+    assert "Стеження за оголошенням" in message.html
+    assert "Стеження за оголошенням" in message.text
+    assert "Фільтр" not in message.html
+    assert "Фільтр" not in message.text
 
 
 # ─────────────────────────── лист підтвердження ───────────────────────────

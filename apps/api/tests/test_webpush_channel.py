@@ -40,6 +40,7 @@ from app.models import (
     ChannelType,
     DeliveryStatus,
     NotificationChannel,
+    NotificationSourceKind,
     NotificationType,
     User,
 )
@@ -422,7 +423,10 @@ async def _send(channel: NotificationChannel, sender: WebPushChannelSender, list
     await sender.send(
         channel,
         NotificationPayload(
-            type=NotificationType.NEW_LISTING, listing=listing, filter_name="Фільтр"
+            type=NotificationType.NEW_LISTING,
+            listing=listing,
+            source_name="Фільтр",
+            source_kind=NotificationSourceKind.FILTER,
         ),
     )
 

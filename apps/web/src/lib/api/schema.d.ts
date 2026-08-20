@@ -2119,28 +2119,6 @@ export interface components {
       failure?: components["schemas"]["DeliveryFailure"] | null;
     };
     /**
-     * NotificationFilterRef
-     * @description Фільтр, який знайшов оголошення, — рівно стільки, скільки треба списку.
-     * @example {
-     *       "id": 7,
-     *       "name": "iPhone 15"
-     *     }
-     */
-    NotificationFilterRef: {
-      /**
-       * Id
-       * @description Ідентифікатор фільтра
-       * @example 7
-       */
-      id: number;
-      /**
-       * Name
-       * @description Назва фільтра
-       * @example iPhone 15 у Києві до 20 000
-       */
-      name: string;
-    };
-    /**
      * NotificationListing
      * @description Оголошення **зараз** — те, чим воно стало після сповіщення.
      */
@@ -2313,10 +2291,6 @@ export interface components {
      *       ],
      *       "delivery_status": "sent",
      *       "description_changed": false,
-     *       "filter": {
-     *         "id": 7,
-     *         "name": "iPhone 15 у Києві до 20 000"
-     *       },
      *       "id": 512,
      *       "listing": {
      *         "currency": "UAH",
@@ -2330,6 +2304,11 @@ export interface components {
      *       "price_at_notification": "25000.00",
      *       "price_changed": true,
      *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "source": {
+     *         "id": 7,
+     *         "kind": "filter",
+     *         "name": "iPhone 15 у Києві до 20 000"
+     *       },
      *       "type": "new_listing"
      *     }
      */
@@ -2371,8 +2350,8 @@ export interface components {
        * @description Подробиці по кожному каналу — рядок на пару «подія × канал». Порожній список — подію ще не встигли розвести по каналах.
        */
       deliveries?: components["schemas"]["NotificationDeliveryRead"][];
-      /** @description Фільтр, який знайшов оголошення */
-      filter: components["schemas"]["NotificationFilterRef"];
+      /** @description Що породило подію: фільтр, який знайшов оголошення, або стеження за окремим оголошенням. Який саме — каже `source.kind`. */
+      source: components["schemas"]["NotificationSourceRef"];
       /** @description Оголошення в поточному стані */
       listing: components["schemas"]["NotificationListing"];
       /**
@@ -2403,6 +2382,62 @@ export interface components {
       price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
     };
     /**
+     * NotificationSourceKind
+     * @description Звідки взялася подія: фільтр чи стеження за оголошенням.
+     *
+     *     ⚠️ **Колонки під це немає й не треба.** Джерело вже записане в самому
+     *     рядку — заповненим `filter_id` або `watch_id`, і `CHECK (num_nonnulls(...)
+     *     = 1)` стежить, щоб рівно одне з них було непорожнім. Третя копія тієї ж
+     *     правди могла б розійтися з першими двома.
+     *
+     *     Тип потрібен там, де рядок уже покинув базу: у навантаженні для каналу
+     *     (`app/channels/base.py`), у фактах сповіщення (`app/notifications/
+     *     content.py`) і у відповіді історії (`app/schemas/notification.py`). Скрізь
+     *     там від нього залежить, що саме показати людині — «Фільтр «Смартфони»» чи
+     *     «Стеження», — і вгадувати це за текстом назви було б крихко. Той самий
+     *     прийом, що й `seller_is_business` у `ListingView` та `failure` у
+     *     `notification_deliveries`: машинам — значення, людям — текст поруч.
+     * @enum {string}
+     */
+    NotificationSourceKind: "filter" | "watch";
+    /**
+     * NotificationSourceRef
+     * @description Джерело події — фільтр або стеження, рівно стільки, скільки треба списку.
+     *
+     *     Одне посилання на два випадки, а не два необов'язкові поля: у кожної події
+     *     джерело рівно одне (`CHECK (num_nonnulls(filter_id, watch_id) = 1)`), і
+     *     пара «то одне заповнене, то інше» змусила б клієнта перевіряти обидва й
+     *     вигадувати, що показати, коли порожні обидва.
+     *
+     *     `kind` — машиночитний, і саме за ним клієнт обирає підпис і куди веде
+     *     посилання: `id` у фільтра і в стеження свій, зіставляти їх між собою не
+     *     можна.
+     * @example {
+     *       "id": 7,
+     *       "kind": "filter",
+     *       "name": "iPhone 15"
+     *     }
+     */
+    NotificationSourceRef: {
+      /**
+       * @description Що породило подію: `filter` — фільтр, `watch` — стеження за окремим оголошенням
+       * @example filter
+       */
+      kind: components["schemas"]["NotificationSourceKind"];
+      /**
+       * Id
+       * @description Ідентифікатор фільтра або стеження — залежно від `kind`
+       * @example 7
+       */
+      id: number;
+      /**
+       * Name
+       * @description Назва фільтра. Для стеження — заголовок оголошення: власного імені в стеження немає.
+       * @example iPhone 15 у Києві до 20 000
+       */
+      name: string;
+    };
+    /**
      * NotificationType
      * @description Що саме сталося — тип події, про яку сповіщаємо.
      *
@@ -2410,9 +2445,20 @@ export interface components {
      *     саме тому типів може бути кілька на одне оголошення: `new_listing` — один
      *     раз на фільтр, `price_drop` — на кожне падіння ціни, про яке варто написати
      *     (правила — в `app/services/price_drop.py`).
+     *
+     *     Джерел події два, і типи між ними не перетинаються: перші два належать
+     *     **фільтрам**, останні чотири — **стеженням** за окремим оголошенням
+     *     (`listing_watches`). Рівно одне з двох джерел заповнене в кожному рядку —
+     *     за цим стежить `CHECK (num_nonnulls(filter_id, watch_id) = 1)`.
      * @enum {string}
      */
-    NotificationType: "new_listing" | "price_drop";
+    NotificationType:
+      | "new_listing"
+      | "price_drop"
+      | "price_change"
+      | "content_change"
+      | "listing_removed"
+      | "listing_restored";
     /**
      * OwnerType
      * @description `owner_type` — хто подав оголошення.

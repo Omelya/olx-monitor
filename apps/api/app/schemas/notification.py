@@ -39,7 +39,14 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import ChannelType, DeliveryFailure, DeliveryStatus, ListingStatus, NotificationType
+from app.models import (
+    ChannelType,
+    DeliveryFailure,
+    DeliveryStatus,
+    ListingStatus,
+    NotificationSourceKind,
+    NotificationType,
+)
 
 #: Скільки рядків віддається без явного `limit` і скільки максимум.
 DEFAULT_PAGE_SIZE: Final = 20
@@ -148,13 +155,38 @@ class NotificationPriceDrop(BaseModel):
     percent: Decimal = Field(description="На скільки подешевшало у відсотках", examples=["5.8"])
 
 
-class NotificationFilterRef(BaseModel):
-    """Фільтр, який знайшов оголошення, — рівно стільки, скільки треба списку."""
+class NotificationSourceRef(BaseModel):
+    """Джерело події — фільтр або стеження, рівно стільки, скільки треба списку.
 
-    model_config = ConfigDict(json_schema_extra={"examples": [{"id": 7, "name": "iPhone 15"}]})
+    Одне посилання на два випадки, а не два необов'язкові поля: у кожної події
+    джерело рівно одне (`CHECK (num_nonnulls(filter_id, watch_id) = 1)`), і
+    пара «то одне заповнене, то інше» змусила б клієнта перевіряти обидва й
+    вигадувати, що показати, коли порожні обидва.
 
-    id: int = Field(description="Ідентифікатор фільтра", examples=[7])
-    name: str = Field(description="Назва фільтра", examples=["iPhone 15 у Києві до 20 000"])
+    `kind` — машиночитний, і саме за ним клієнт обирає підпис і куди веде
+    посилання: `id` у фільтра і в стеження свій, зіставляти їх між собою не
+    можна.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"kind": "filter", "id": 7, "name": "iPhone 15"}]}
+    )
+
+    kind: NotificationSourceKind = Field(
+        description=(
+            "Що породило подію: `filter` — фільтр, `watch` — стеження за окремим оголошенням"
+        ),
+        examples=[NotificationSourceKind.FILTER],
+    )
+    id: int = Field(
+        description="Ідентифікатор фільтра або стеження — залежно від `kind`", examples=[7]
+    )
+    name: str = Field(
+        description=(
+            "Назва фільтра. Для стеження — заголовок оголошення: власного імені в стеження немає."
+        ),
+        examples=["iPhone 15 у Києві до 20 000"],
+    )
 
 
 class NotificationListing(BaseModel):
@@ -218,7 +250,11 @@ class NotificationRead(BaseModel):
                             "failure": None,
                         }
                     ],
-                    "filter": {"id": 7, "name": "iPhone 15 у Києві до 20 000"},
+                    "source": {
+                        "kind": "filter",
+                        "id": 7,
+                        "name": "iPhone 15 у Києві до 20 000",
+                    },
                     "listing": {
                         "id": 142,
                         "olx_id": 930202706,
@@ -276,7 +312,12 @@ class NotificationRead(BaseModel):
             "Порожній список — подію ще не встигли розвести по каналах."
         ),
     )
-    filter: NotificationFilterRef = Field(description="Фільтр, який знайшов оголошення")
+    source: NotificationSourceRef = Field(
+        description=(
+            "Що породило подію: фільтр, який знайшов оголошення, або стеження за окремим "
+            "оголошенням. Який саме — каже `source.kind`."
+        )
+    )
     listing: NotificationListing = Field(description="Оголошення в поточному стані")
     price_at_notification: Decimal | None = Field(
         default=None,

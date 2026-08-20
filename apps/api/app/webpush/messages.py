@@ -29,6 +29,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Final
 
+from app.models import NotificationSourceKind
 from app.notifications import ListingView, shorten
 from app.webpush.crypto import MAX_PLAINTEXT_BYTES
 
@@ -72,7 +73,7 @@ class PushMessage:
 def build_listing_push(view: ListingView) -> PushMessage:
     """Сповіщення про одне знайдене оголошення."""
     facts = [value for value in (view.price, view.location) if value]
-    body = " · ".join([*facts, f"«{view.filter_name}»"])
+    body = " · ".join([*facts, _source_fact(view)])
     return _fit(
         {
             "title": shorten(view.title, TITLE_LIMIT),
@@ -98,6 +99,19 @@ def build_test_push() -> PushMessage:
             "badge": BADGE_PATH,
         }
     )
+
+
+def _source_fact(view: ListingView) -> str:
+    """Останній факт у тілі — звідки прийшло сповіщення.
+
+    Для фільтра це його назва в лапках, для стеження — слово «Стеження»: назва
+    джерела там дорівнює заголовку оголошення, який стоїть рядком вище в
+    `title`, і повторювати його в тілі означало б витратити бюджет у 4 КБ на
+    те саме двічі. Розрізняє випадки `source_kind`, а не здогад за текстом.
+    """
+    if view.source_kind is NotificationSourceKind.WATCH:
+        return "Стеження"
+    return f"«{view.source_name}»"
 
 
 def _fit(fields: dict[str, Any]) -> PushMessage:

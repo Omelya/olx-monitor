@@ -30,6 +30,7 @@ import html
 from typing import Final
 
 from app.mail.transport import OutgoingEmail
+from app.models import NotificationSourceKind
 from app.notifications import ListingView
 
 #: Ширина «паперу» листа. 600 px — межа, за якою Outlook починає різати макет.
@@ -57,7 +58,7 @@ def build_listing_email(address: str, view: ListingView, *, unsubscribe_url: str
         ("Місце", view.location),
         ("Продавець", view.seller),
         ("Опубліковано", view.published),
-        ("Фільтр", f"«{view.filter_name}»"),
+        _source_row(view),
     ]
     facts = [(label, value) for label, value in rows if value]
 
@@ -238,6 +239,20 @@ def unsubscribe_headers(url: str) -> dict[str, str]:
 
 
 # ──────────────────────────────── розмітка ────────────────────────────────
+
+
+def _source_row(view: ListingView) -> tuple[str, str]:
+    """Рядок таблиці фактів про джерело — у двох джерел він різний.
+
+    «Фільтр: «Смартфони»» для стеження був би неправдою: фільтра там немає, а
+    підставляти в його шаблон заголовок оголошення означало б повторити те
+    саме, що вже стоїть у заголовку листа. Тому в стеження свій підпис, а
+    решта таблиці не змінюється — рівно як у Telegram
+    (`app/telegram/messages.py`).
+    """
+    if view.source_kind is NotificationSourceKind.WATCH:
+        return ("Джерело", "Стеження за оголошенням")
+    return ("Фільтр", f"«{view.source_name}»")
 
 
 def _subject(view: ListingView) -> str:

@@ -13,6 +13,7 @@ from app.models.enums import (
     DeliveryFailure,
     DeliveryStatus,
     ListingStatus,
+    NotificationSourceKind,
     NotificationType,
     WatchStatus,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "Notification",
     "NotificationChannel",
     "NotificationDelivery",
+    "NotificationSourceKind",
     "NotificationType",
     "TelegramAccount",
     "User",

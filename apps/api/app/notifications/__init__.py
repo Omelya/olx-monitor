@@ -5,14 +5,19 @@
 лист із двома частинами складаються в своїх каналах.
 
 ```python
-view = build_listing_view(listing, filter_name="iPhone", description_limit=220)
+view = build_listing_view(
+    listing,
+    source_name="iPhone",
+    source_kind=NotificationSourceKind.FILTER,
+    description_limit=220,
+)
 view.price  # «25 000 грн · договірна»
 ```
 """
 
 from app.notifications.content import (
-    FILTER_NAME_LIMIT,
     NBSP,
+    SOURCE_NAME_LIMIT,
     TITLE_LIMIT,
     ListingView,
     build_listing_view,
@@ -27,8 +32,8 @@ from app.notifications.content import (
 )
 
 __all__ = [
-    "FILTER_NAME_LIMIT",
     "NBSP",
+    "SOURCE_NAME_LIMIT",
     "TITLE_LIMIT",
     "ListingView",
     "build_listing_view",
