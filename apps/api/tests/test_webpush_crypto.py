@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
 
+from app.models import NotificationSourceKind
 from app.notifications import ListingView
 from app.webpush import (
     MAX_BODY_BYTES,
@@ -175,7 +176,8 @@ def _view(**overrides: object) -> ListingView:
         "seller": "Приватна особа",
         "seller_is_business": False,
         "published": "14 серпня, 21:35",
-        "filter_name": "iPhone 15",
+        "source_name": "iPhone 15",
+        "source_kind": NotificationSourceKind.FILTER,
         "description": None,
         "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDabcdef.html",
         "photo_url": "https://ireland.apollo.olxcdn.com/v1/files/photo;s=400x400",
@@ -196,10 +198,25 @@ def test_push_carries_a_link_and_the_facts_but_no_description() -> None:
     assert "description" not in message
 
 
+def test_watch_push_says_watch_instead_of_repeating_the_title() -> None:
+    """Назва джерела стеження — це заголовок, який уже стоїть у `title`.
+
+    Повторювати його в тілі означало б витратити бюджет у 4 КБ на те саме
+    двічі, а рядок ««iPhone 15 Pro 256GB»» поруч із таким же заголовком читався
+    б як помилка.
+    """
+    message = build_listing_push(
+        _view(source_name="iPhone 15 Pro 256GB", source_kind=NotificationSourceKind.WATCH)
+    ).as_dict()
+
+    assert message["body"] == "25 000 грн · Київ, Солом'янський · Стеження"
+    assert message["title"] == "iPhone 15 Pro 256GB"
+
+
 def test_notifications_about_one_listing_collapse_into_one() -> None:
     """`tag` однаковий для того самого оголошення — шторка не засипається."""
     first = build_listing_push(_view()).as_dict()
-    second = build_listing_push(_view(filter_name="Інший фільтр")).as_dict()
+    second = build_listing_push(_view(source_name="Інший фільтр")).as_dict()
 
     assert first["tag"] == second["tag"]
     assert (
@@ -213,7 +230,7 @@ def test_an_absurd_listing_still_fits_in_the_budget() -> None:
     message = build_listing_push(
         _view(
             title="Продам " + "дуже довгий заголовок " * 400,
-            filter_name="ф" * 400,
+            source_name="ф" * 400,
             photo_url="https://cdn.example/" + "p" * 3000,
         )
     )

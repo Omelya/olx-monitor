@@ -58,6 +58,8 @@ from tests.delivery_helpers import (
     make_listing,
     make_notification,
     make_user,
+    make_watch,
+    make_watch_notification,
 )
 from tests.telegram_fakes import FakeTransport, RecordingSleeper
 
@@ -695,3 +697,66 @@ async def test_two_event_types_about_one_listing_are_delivered_separately(
         assert len(await deliveries_of(db_session, notification)) == 1
     assert found.type is NotificationType.NEW_LISTING
     assert cheaper.type is NotificationType.PRICE_DROP
+
+
+# ──────────────────────── друге джерело події: стеження ────────────────────────
+
+
+async def test_notification_from_a_watch_is_delivered(db_session: AsyncSession) -> None:
+    """Подія зі стеження їде тим самим циклом, що й подія фільтра.
+
+    Це найтихіший із трьох випадків, які тримало припущення «фільтр є завжди»:
+    `_payload()` брав `notification.filter.name` беззастережно, і подія без
+    фільтра валила прохід `AttributeError` — разом із рештою батча.
+    """
+    user = await make_user(db_session, "watch@example.com")
+    await make_channel(db_session, user)
+    listing = await make_listing(db_session, 5001)
+    watch = await make_watch(db_session, user, listing)
+    notification = await make_watch_notification(db_session, user, watch, listing)
+    transport = FakeTransport()
+
+    report = await dispatcher(db_session, transport).run()
+
+    assert report.sent == 1
+    await db_session.refresh(notification)
+    assert notification.delivery_status is DeliveryStatus.SENT
+    (delivery,) = await deliveries_of(db_session, notification)
+    assert delivery.status is DeliveryStatus.SENT
+
+
+async def test_watch_message_says_watch_and_not_filter(db_session: AsyncSession) -> None:
+    """У повідомленні стеження — своя позначка, а не чужий рядок про фільтр."""
+    user = await make_user(db_session, "watch-text@example.com")
+    await make_channel(db_session, user)
+    listing = await make_listing(db_session, 5002)
+    watch = await make_watch(db_session, user, listing)
+    await make_watch_notification(db_session, user, watch, listing)
+    transport = FakeTransport()
+
+    await dispatcher(db_session, transport).run()
+
+    assert "👁 Стеження за оголошенням" in transport.sent[0].text
+    assert "Фільтр" not in transport.sent[0].text
+
+
+async def test_watch_and_filter_events_travel_in_one_run(db_session: AsyncSession) -> None:
+    """Один прохід везе обидва джерела: цикл доставки їх не розрізняє."""
+    user = await make_user(db_session, "both-sources@example.com")
+    await make_channel(db_session, user)
+    instance = await make_filter(db_session, user)
+    listing = await make_listing(db_session, 5003)
+    watch = await make_watch(db_session, user, listing)
+    from_filter = await make_notification(db_session, user, instance, listing)
+    from_watch = await make_watch_notification(db_session, user, watch, listing)
+    transport = FakeTransport()
+
+    report = await dispatcher(db_session, transport).run()
+
+    assert report.sent == 2
+    for notification in (from_filter, from_watch):
+        await db_session.refresh(notification)
+        assert notification.delivery_status is DeliveryStatus.SENT
+    texts = [message.text for message in transport.sent]
+    assert any("Фільтр: «iPhone 15»" in text for text in texts)
+    assert any("👁 Стеження за оголошенням" in text for text in texts)

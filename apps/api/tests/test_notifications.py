@@ -41,6 +41,7 @@ from app.models import (
     ListingPhoto,
     ListingSnapshot,
     ListingStatus,
+    ListingWatch,
     Notification,
     NotificationChannel,
     NotificationDelivery,
@@ -118,6 +119,39 @@ async def make_notification(
         "filter_id": instance.id,
         "listing_id": listing.id,
         "created_at": created_at,
+        "delivery_status": DeliveryStatus.PENDING,
+    }
+    values.update(overrides)
+    notification = Notification(**values)
+    session.add(notification)
+    await session.commit()
+    return notification
+
+
+async def make_watch(session: AsyncSession, user: User, listing: Listing) -> ListingWatch:
+    """Стеження за оголошенням — рядком, бо сервісу до нього ще немає."""
+    watch = ListingWatch(user_id=user.id, listing_id=listing.id)
+    session.add(watch)
+    await session.commit()
+    return watch
+
+
+async def make_watch_notification(
+    session: AsyncSession,
+    user: User,
+    watch: ListingWatch,
+    listing: Listing,
+    *,
+    created_at: datetime = NOW,
+    **overrides: Any,
+) -> Notification:
+    """Подія зі стеження: заповнений `watch_id`, порожній `filter_id`."""
+    values: dict[str, Any] = {
+        "user_id": user.id,
+        "watch_id": watch.id,
+        "listing_id": listing.id,
+        "created_at": created_at,
+        "type": NotificationType.PRICE_CHANGE,
         "delivery_status": DeliveryStatus.PENDING,
     }
     values.update(overrides)
@@ -217,7 +251,7 @@ async def test_history_of_another_user_is_invisible(
     page = await history(client, owner)
 
     assert page["total"] == 1
-    assert [item["filter"]["name"] for item in page["items"]] == ["мій"]
+    assert [item["source"]["name"] for item in page["items"]] == ["мій"]
 
 
 async def test_foreign_filter_id_is_not_found(
@@ -269,7 +303,7 @@ async def test_row_carries_listing_filter_and_delivery(
 
     [item] = (await history(client, owner))["items"]
 
-    assert item["filter"]["name"] == "iPhone 15 у Києві"
+    assert item["source"] == {"kind": "filter", "id": instance.id, "name": "iPhone 15 у Києві"}
     assert item["type"] == "new_listing"
     assert item["delivery_status"] == "sent"
     assert item["sent_at"] is not None
@@ -831,6 +865,104 @@ async def test_failure_reason_separates_missing_channel_from_real_error(
 
     assert by_olx_id[602]["failure"] == "no_channel"
     assert by_olx_id[603]["failure"] == "send_failed"
+
+
+# ────────────────────────── друге джерело: стеження ──────────────────────────
+
+
+async def test_notification_from_a_watch_is_in_the_history(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Подія стеження видима в історії — і в рядках, і в лічильнику.
+
+    Це найтихіша з трьох поломок припущення «фільтр є завжди»: `join` на
+    `filters` не падав з помилкою, він **мовчки** викидав такі події зі
+    сторінки, і зникнення сповіщень виглядало б як «нам просто не писали».
+    """
+    listing = await make_listing(db_session, 700, title="iPhone 15 Pro 256GB")
+    watch = await make_watch(db_session, owner.user, listing)
+    await make_watch_notification(db_session, owner.user, watch, listing)
+
+    page = await history(client, owner)
+
+    assert page["total"] == 1
+    [item] = page["items"]
+    assert item["source"] == {
+        "kind": "watch",
+        "id": watch.id,
+        "name": "iPhone 15 Pro 256GB",
+    }
+    assert item["type"] == "price_change"
+    assert item["listing"]["olx_id"] == 700
+
+
+async def test_both_sources_share_one_page(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Фільтр і стеження в одній історії — і кожен зі своїм джерелом."""
+    instance = await make_filter(db_session, owner.user, name="телефони")
+    watched = await make_listing(db_session, 701)
+    found = await make_listing(db_session, 702)
+    watch = await make_watch(db_session, owner.user, watched)
+    await make_watch_notification(
+        db_session, owner.user, watch, watched, created_at=NOW + timedelta(minutes=1)
+    )
+    await make_notification(db_session, owner.user, instance, found, created_at=NOW)
+
+    page = await history(client, owner)
+
+    assert page["total"] == 2
+    assert [item["source"]["kind"] for item in page["items"]] == ["watch", "filter"]
+
+
+async def test_watch_events_do_not_leak_into_a_filter_page(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """`filter_id` працює рівно як досі: чуже джерело в його вибірку не потрапляє."""
+    instance = await make_filter(db_session, owner.user, name="телефони")
+    listing = await make_listing(db_session, 703)
+    watch = await make_watch(db_session, owner.user, listing)
+    await make_watch_notification(db_session, owner.user, watch, listing)
+    await make_notification(db_session, owner.user, instance, listing)
+
+    page = await history(client, owner, filter_id=instance.id)
+
+    assert page["total"] == 1
+    assert [item["source"]["kind"] for item in page["items"]] == ["filter"]
+
+
+async def test_watch_of_another_user_is_invisible(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor, stranger: Actor
+) -> None:
+    """Ізоляція за `user_id` не залежить від джерела події."""
+    listing = await make_listing(db_session, 704)
+    theirs = await make_watch(db_session, stranger.user, listing)
+    await make_watch_notification(db_session, stranger.user, theirs, listing)
+
+    page = await history(client, owner)
+
+    assert page["total"] == 0
+    assert page["items"] == []
+
+
+async def test_long_watched_title_is_not_cut_in_the_history(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Обрізає назву канал, а не історія: у картці є місце й `title-attribute`.
+
+    Ліміт `SOURCE_NAME_LIMIT` існує заради підпису до фото в Telegram (там
+    кожен символ рахується), і застосовувати його ще й до JSON означало б
+    віддавати клієнту вже зіпсовані дані, які він не зможе розгорнути назад.
+    """
+    title = "Продам " + "дуже довгий заголовок " * 20
+    listing = await make_listing(db_session, 705, title=title)
+    watch = await make_watch(db_session, owner.user, listing)
+    await make_watch_notification(db_session, owner.user, watch, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["source"]["name"] == title
+    assert "…" not in item["source"]["name"]
 
 
 # ───────────────────────────── пагінація ─────────────────────────────

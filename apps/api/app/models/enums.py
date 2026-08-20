@@ -111,6 +111,29 @@ class NotificationType(StrEnum):
     LISTING_RESTORED = "listing_restored"
 
 
+class NotificationSourceKind(StrEnum):
+    """Звідки взялася подія: фільтр чи стеження за оголошенням.
+
+    ⚠️ **Колонки під це немає й не треба.** Джерело вже записане в самому
+    рядку — заповненим `filter_id` або `watch_id`, і `CHECK (num_nonnulls(...)
+    = 1)` стежить, щоб рівно одне з них було непорожнім. Третя копія тієї ж
+    правди могла б розійтися з першими двома.
+
+    Тип потрібен там, де рядок уже покинув базу: у навантаженні для каналу
+    (`app/channels/base.py`), у фактах сповіщення (`app/notifications/
+    content.py`) і у відповіді історії (`app/schemas/notification.py`). Скрізь
+    там від нього залежить, що саме показати людині — «Фільтр «Смартфони»» чи
+    «Стеження», — і вгадувати це за текстом назви було б крихко. Той самий
+    прийом, що й `seller_is_business` у `ListingView` та `failure` у
+    `notification_deliveries`: машинам — значення, людям — текст поруч.
+    """
+
+    #: Подію породив фільтр (`notifications.filter_id`).
+    FILTER = "filter"
+    #: Подію породило стеження за окремим оголошенням (`notifications.watch_id`).
+    WATCH = "watch"
+
+
 class DeliveryFailure(StrEnum):
     """Чому доставка не вдалася — машиночитно, щоб UI не парсив текст помилки.
 

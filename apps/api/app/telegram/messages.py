@@ -25,6 +25,12 @@
 закреслене «було», нове «стало» і різниця в грошах та відсотках. Решта рядків
 однакова навмисно: людина щодня читає той самий макет, і зміна в ньому має
 означати зміну по суті, а не інший шаблон.
+
+**Джерело — той самий випадок різниці по суті.** Рядок про фільтр («🔎 Фільтр:
+«Смартфони»») для стеження був би неправдою, тому в стеження свій рядок і своя
+позначка («👁 Стеження»), а решта макета не змінюється жодним символом. Що саме
+породило подію, повідомлення не вгадує за текстом назви: це приходить
+машиночитно в `ListingView.source_kind`.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from app.core.config import settings
-from app.models import Listing
+from app.models import Listing, NotificationSourceKind
 from app.notifications import (
     ListingView,
     build_listing_view,
@@ -68,7 +74,8 @@ class TelegramMessage:
 def build_listing_message(
     listing: Listing,
     *,
-    filter_name: str,
+    source_name: str,
+    source_kind: NotificationSourceKind,
     photo_url: str | None = None,
     price_drop: PriceDrop | None = None,
 ) -> TelegramMessage:
@@ -81,7 +88,8 @@ def build_listing_message(
     """
     view = build_listing_view(
         listing,
-        filter_name=filter_name,
+        source_name=source_name,
+        source_kind=source_kind,
         photo_url=photo_url,
         description_limit=settings.telegram_description_max_chars,
     )
@@ -126,7 +134,7 @@ def _render(view: ListingView, *, with_description: bool, drop: PriceDrop | None
     if view.published:
         lines.append(f"🕒 {_escape(view.published)}")
 
-    lines.append(f"🔎 Фільтр: «{_escape(view.filter_name)}»")
+    lines.append(_source_line(view))
 
     if with_description and view.description:
         lines.extend(["", _escape(view.description)])
@@ -147,6 +155,23 @@ def _minimal(view: ListingView, *, drop: PriceDrop | None) -> str:
         f"{price}\n\n"
         f'<a href="{_escape_attr(view.url)}">Відкрити на OLX</a>'
     )
+
+
+def _source_line(view: ListingView) -> str:
+    """Звідки прийшло сповіщення — рядок, який у двох джерел різний.
+
+    Для стеження рядок «🔎 Фільтр: «Смартфони»» був би просто неправдою:
+    жодного фільтра там немає, є оголошення, яке людина обрала сама, і
+    підставляти в шаблон фільтра його заголовок означало б показати те саме
+    двічі — вгорі як заголовок, унизу як «фільтр».
+
+    Це той самий принцип, що й у двох типів події (див. докстрінг модуля):
+    різниця в макеті означає різницю по суті, а не інший шаблон під ті самі
+    дані. Тому позначка й слово свої, а місце в повідомленні — те саме.
+    """
+    if view.source_kind is NotificationSourceKind.WATCH:
+        return "👁 Стеження за оголошенням"
+    return f"🔎 Фільтр: «{_escape(view.source_name)}»"
 
 
 def _mark(drop: PriceDrop | None) -> str:

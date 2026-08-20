@@ -46,10 +46,10 @@ from app.schemas.filter import (
 from app.schemas.notification import (
     ListingChange,
     NotificationDeliveryRead,
-    NotificationFilterRef,
     NotificationListing,
     NotificationPage,
     NotificationRead,
+    NotificationSourceRef,
 )
 from app.schemas.user import UserRead
 
@@ -78,10 +78,10 @@ __all__ = [
     "LogoutRequest",
     "NotificationChannelRead",
     "NotificationDeliveryRead",
-    "NotificationFilterRef",
     "NotificationListing",
     "NotificationPage",
     "NotificationRead",
+    "NotificationSourceRef",
     "OwnerType",
     "RefreshRequest",
     "RegionList",

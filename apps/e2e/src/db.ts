@@ -88,7 +88,13 @@ export const NO_CHANNEL_ERROR = "Немає активного каналу до
 
 export interface SeedNotification {
   userId: number;
-  filterId: number;
+  /**
+   * Фільтр, який «знайшов» оголошення. Не задано — подію породжує стеження за
+   * оголошенням: у схемі заповнене рівно одне з двох джерел
+   * (`CHECK (num_nonnulls(filter_id, watch_id) = 1)`), тож рядок стеження
+   * створюється тут же.
+   */
+  filterId?: number;
   title: string;
   /** Ціна **зараз**. `null` — «ціну не вказано». */
   price?: number | null;
@@ -177,15 +183,36 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
       );
     }
 
+    // Джерело події — або фільтр, або стеження, і рівно одне з двох. Рядок
+    // стеження створюється прямо тут: сервісу до нього ще немає, а історія
+    // вже має вміти показати таку подію.
+    let watchId: string | null = null;
+    if (seed.filterId === undefined) {
+      const watch = await client.query<{ id: string }>(
+        `INSERT INTO listing_watches (user_id, listing_id) VALUES ($1, $2) RETURNING id`,
+        [seed.userId, listingId],
+      );
+      watchId = watch.rows[0]!.id;
+    }
+
     const deliveryStatus = seed.deliveryStatus ?? "sent";
     const notification = await client.query<{ id: string }>(
-      `INSERT INTO notifications (user_id, filter_id, listing_id, delivery_status, sent_at,
-                                  error, created_at)
-       VALUES ($1, $2, $3, $4::notification_delivery_status,
-               CASE WHEN $4::notification_delivery_status = 'sent'
-                    THEN $5::timestamptz ELSE NULL END, $6, $5::timestamptz)
+      `INSERT INTO notifications (user_id, filter_id, watch_id, listing_id, type,
+                                  delivery_status, sent_at, error, created_at)
+       VALUES ($1, $2, $3, $4, $5::notification_type, $6::notification_delivery_status,
+               CASE WHEN $6::notification_delivery_status = 'sent'
+                    THEN $7::timestamptz ELSE NULL END, $8, $7::timestamptz)
        RETURNING id`,
-      [seed.userId, seed.filterId, listingId, deliveryStatus, createdAt, seed.error ?? null],
+      [
+        seed.userId,
+        seed.filterId ?? null,
+        watchId,
+        listingId,
+        watchId === null ? "new_listing" : "price_change",
+        deliveryStatus,
+        createdAt,
+        seed.error ?? null,
+      ],
     );
     const notificationId = notification.rows[0]!.id;
 

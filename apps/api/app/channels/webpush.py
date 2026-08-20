@@ -87,7 +87,8 @@ class WebPushChannelSender:
 
         view = build_listing_view(
             payload.listing,
-            filter_name=payload.filter_name,
+            source_name=payload.source_name,
+            source_kind=payload.source_kind,
             photo_url=payload.photo_url,
             # Опис у push не показуємо взагалі — див. `app/webpush/messages.py`.
             description_limit=DESCRIPTION_LIMIT,

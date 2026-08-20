@@ -22,9 +22,11 @@ from app.models import (
     Filter,
     Listing,
     ListingPhoto,
+    ListingWatch,
     Notification,
     NotificationChannel,
     NotificationDelivery,
+    NotificationType,
     TelegramAccount,
     User,
 )
@@ -144,6 +146,20 @@ async def make_webpush_channel(
     return channel
 
 
+async def make_watch(session: AsyncSession, user: User, listing: Listing) -> ListingWatch:
+    """Стеження за оголошенням — рядком у базі, без сервісу.
+
+    Сервісу стеження ще немає (він — наступна хвиля), а джерело події вже є, і
+    доставка з історією мають уміти його показати. Рядок тут рівно такий, яким
+    його лишить майбутній ендпоінт: `listing_id` відомий, решта — типові
+    значення схеми.
+    """
+    watch = ListingWatch(user_id=user.id, listing_id=listing.id)
+    session.add(watch)
+    await session.commit()
+    return watch
+
+
 async def make_notification(
     session: AsyncSession, user: User, instance: Filter, listing: Listing, **overrides: Any
 ) -> Notification:
@@ -151,6 +167,29 @@ async def make_notification(
         "user_id": user.id,
         "filter_id": instance.id,
         "listing_id": listing.id,
+    }
+    values.update(overrides)
+    notification = Notification(**values)
+    session.add(notification)
+    await session.commit()
+    return notification
+
+
+async def make_watch_notification(
+    session: AsyncSession, user: User, watch: ListingWatch, listing: Listing, **overrides: Any
+) -> Notification:
+    """Подія зі стеження: `watch_id` замість `filter_id`.
+
+    Окремий конструктор, а не прапорець у `make_notification`: рівно одне з
+    двох джерел має бути заповнене (`CHECK (num_nonnulls(...) = 1)`), і
+    підпис, у якому обидва необов'язкові, дозволяв би зібрати рядок, якого
+    база не прийме.
+    """
+    values: dict[str, Any] = {
+        "user_id": user.id,
+        "watch_id": watch.id,
+        "listing_id": listing.id,
+        "type": NotificationType.PRICE_CHANGE,
     }
     values.update(overrides)
     notification = Notification(**values)
