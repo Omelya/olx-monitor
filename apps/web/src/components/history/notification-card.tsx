@@ -26,7 +26,7 @@ import type {
   NotificationSourceRef,
 } from "@/lib/api/types";
 import { formatMoney, priceDirection } from "@/lib/format";
-import { CHANNELS_ROUTE } from "@/lib/routes";
+import { CHANNELS_ROUTE, watchAnchor } from "@/lib/routes";
 
 /**
  * Один рядок історії: що надіслали, чим це закінчилося і що з тим оголошенням
@@ -397,12 +397,27 @@ function Delivery({ item }: { item: NotificationRead }) {
  * свій. Розрізняє випадки `source.kind` (машиночитно), а не здогад за текстом:
  * це та сама вимога, що й для `failure`.
  *
- * Повноцінного посилання на сторінку стеження тут поки немає — самої сторінки
- * ще немає теж.
+ * ⚠️ **Підпис стеження — посилання, підпис фільтра лишається текстом.** Це не
+ * непослідовність, а різниця в тому, куди вести. У стеження є рівно одне
+ * місце, де з ним щось роблять, — картка в списку `/watches`, і `watchAnchor`
+ * прокручує сторінку саме до неї (той самий якір, яким форма створення веде на
+ * «відкрити наявне» при `watch_already_exists`). У фільтра таких місць два —
+ * форма умови й стрічка знайденого, — і мовчки обрати за людину одне з них
+ * означало б вгадувати; поки вибір не зроблено, чесніше не вдавати посилання
+ * там, де його немає.
+ *
+ * `source.id` для цього приїхав з API з самого початку — саме на цей випадок.
  */
 function Source({ source }: { source: NotificationSourceRef }) {
   if (source.kind === "watch") {
-    return <span className="max-w-full min-w-0 truncate">стеження за оголошенням</span>;
+    return (
+      <Link
+        href={watchAnchor(source.id)}
+        className="focus-visible:ring-ring hover:text-foreground max-w-full min-w-0 truncate rounded-sm underline underline-offset-2 focus-visible:ring-3 focus-visible:outline-none"
+      >
+        стеження за оголошенням
+      </Link>
+    );
   }
   return <span className="max-w-full min-w-0 truncate">фільтр «{source.name}»</span>;
 }

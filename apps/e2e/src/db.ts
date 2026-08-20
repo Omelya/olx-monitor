@@ -141,8 +141,22 @@ export interface SeedNotification {
   eventKey?: string;
 }
 
-/** Скільки сповіщень уже засіяно цим процесом — заготовка унікальних `olx_id`. */
+/** Скільки оголошень уже засіяно цим процесом — заготовка унікальних `olx_id`. */
 let counter = 0;
+
+/**
+ * Наступний `olx_id`, якого точно ні в кого немає.
+ *
+ * `olx_id` унікальний у схемі, а тести йдуть паралельно в кількох процесах —
+ * тому в основу йде час, номер процесу й лічильник. Одне місце на всі три
+ * сідалки: розійтися формулі тут нема як.
+ */
+function nextOlxId(): number {
+  counter += 1;
+  return Number(
+    `${String(Date.now()).slice(-9)}${String(process.pid % 100).padStart(2, "0")}${String(counter % 100).padStart(2, "0")}`,
+  );
+}
 
 /**
  * Створити оголошення (за потреби — зі зліпком), сповіщення про нього та його
@@ -155,12 +169,7 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
   try {
     await client.query("BEGIN");
 
-    // `olx_id` унікальний у схемі, а тести йдуть паралельно в кількох
-    // процесах — тому в основу йде час, номер процесу й лічильник.
-    counter += 1;
-    const olxId = Number(
-      `${String(Date.now()).slice(-9)}${String(process.pid % 100).padStart(2, "0")}${String(counter % 100).padStart(2, "0")}`,
-    );
+    const olxId = nextOlxId();
     const createdAt = new Date(Date.now() - (seed.ageSeconds ?? 0) * 1000);
 
     // Типи параметрів, які йдуть у CASE, проставлені явно. Без цього Postgres
@@ -329,12 +338,7 @@ export async function seedFilterListing(seed: SeedFilterListing): Promise<number
   try {
     await client.query("BEGIN");
 
-    // Та сама схема унікальності, що й у `seedNotification`: `olx_id`
-    // унікальний у схемі, а тести йдуть паралельно в кількох процесах.
-    counter += 1;
-    const olxId = Number(
-      `${String(Date.now()).slice(-9)}${String(process.pid % 100).padStart(2, "0")}${String(counter % 100).padStart(2, "0")}`,
-    );
+    const olxId = nextOlxId();
     const matchedAt = new Date(Date.now() - (seed.ageSeconds ?? 0) * 1000);
 
     const listing = await client.query<{ id: string }>(
@@ -372,6 +376,122 @@ export async function seedFilterListing(seed: SeedFilterListing): Promise<number
 
     await client.query("COMMIT");
     return Number(listingId);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export type WatchStatus = "active" | "gone" | "deleted";
+
+export interface SeedWatch {
+  userId: number;
+  /** Заголовок оголошення — він же те, за чим тест шукає картку в списку. */
+  title: string;
+  price?: number | null;
+  currency?: string | null;
+  /** Посилання на перше фото. Без нього картка малює заглушку «Без фото». */
+  photoUrl?: string | null;
+  /**
+   * Стан **стеження**, не оголошення: `active` — стежимо, `gone` — OLX
+   * відповів 410 і йде 24-годинна відстрочка, `deleted` — не повернулося.
+   * Статус оголошення в `listings` виставляється під нього: `gone` і
+   * `deleted` означають, що воно зняте.
+   */
+  status?: WatchStatus;
+  isActive?: boolean;
+  checkIntervalSeconds?: number;
+  notifyPrice?: boolean;
+  notifyContent?: boolean;
+  notifyRemoved?: boolean;
+  /** Зсув `created_at` назад у часі: список іде найновішими згори. */
+  ageSeconds?: number;
+}
+
+/**
+ * Створити стеження разом з його оголошенням.
+ *
+ * **Чому не через `POST /watches`.** Ендпоінт створення — єдиний в API, який
+ * ходить у чужий сервіс: він розбирає посилання, питає OLX, чи оголошення
+ * живе, і лише тоді пише рядок (README, «Створення: єдиний ендпоінт API, який
+ * ходить у чужий сервіс»). Прогін тестів не має слати трафік у чужий
+ * продакшн — це те саме правило, через яке довідники сіються зі снімків, а
+ * історія сповіщень пишеться прямо в Postgres.
+ *
+ * ⚠️ Стани `gone` і `deleted` через API не отримати **взагалі**: у них рядок
+ * переводить прохід воркера, отримавши від OLX 410 і дочекавшись кінця
+ * відстрочки. А саме на цих двох станах тримається половина сторінки —
+ * врізка «перевіряємо ще 24 години», відсутність олівця в `deleted`. Тому
+ * єдиний спосіб перевірити їх детерміновано — покласти рядок самим.
+ *
+ * @returns id створеного стеження.
+ */
+export async function seedWatch(seed: SeedWatch): Promise<number> {
+  const client = await db().connect();
+  try {
+    await client.query("BEGIN");
+
+    const olxId = nextOlxId();
+    const createdAt = new Date(Date.now() - (seed.ageSeconds ?? 0) * 1000);
+    const status = seed.status ?? "active";
+    // Стеження в `gone`/`deleted` — це наслідок 410 від OLX, тож саме
+    // оголошення в цих станах зняте. Розсинхронізувати їх означало б засіяти
+    // стан, якого прохід перевірки не створює ніколи.
+    const listingStatus: ListingStatus = status === "active" ? "active" : "removed";
+    const removedAt = status === "active" ? null : createdAt;
+
+    const listing = await client.query<{ id: string }>(
+      `INSERT INTO listings (olx_id, url, title, price, currency, status,
+                             first_seen_at, last_seen_at, removed_at)
+       VALUES ($1, $2, $3, $4, $5, $6::listing_status, $7::timestamptz, $7::timestamptz, $8)
+       RETURNING id`,
+      [
+        olxId,
+        `https://www.olx.ua/d/uk/obyavlenie/e2e-${olxId}.html`,
+        seed.title,
+        seed.price ?? null,
+        seed.currency ?? null,
+        listingStatus,
+        createdAt,
+        removedAt,
+      ],
+    );
+    const listingId = listing.rows[0]!.id;
+
+    if (seed.photoUrl) {
+      // `position` = 0: картка бере саме перше фото, тим самим
+      // `LEFT JOIN LATERAL … ORDER BY position LIMIT 1`, що й стрічка.
+      await client.query(
+        "INSERT INTO listing_photos (listing_id, url, position) VALUES ($1, $2, 0)",
+        [listingId, seed.photoUrl],
+      );
+    }
+
+    const watch = await client.query<{ id: string }>(
+      `INSERT INTO listing_watches (user_id, listing_id, check_interval_seconds,
+                                    notify_price, notify_content, notify_removed,
+                                    is_active, status, removed_at, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::watch_status, $9, $10::timestamptz,
+               $10::timestamptz)
+       RETURNING id`,
+      [
+        seed.userId,
+        listingId,
+        seed.checkIntervalSeconds ?? 3600,
+        seed.notifyPrice ?? true,
+        seed.notifyContent ?? true,
+        seed.notifyRemoved ?? true,
+        seed.isActive ?? true,
+        status,
+        removedAt,
+        createdAt,
+      ],
+    );
+
+    await client.query("COMMIT");
+    return Number(watch.rows[0]!.id);
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
