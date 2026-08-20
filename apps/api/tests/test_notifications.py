@@ -487,6 +487,9 @@ async def test_price_drop_row_carries_both_prices(
         "was": "29500.00",
         "now": "27800.00",
         "currency": "UAH",
+        # Валюта «було» порожня, поки вона не змінилася, — а в падінні ціни
+        # вона не змінюється ніколи (`PriceDrop.between()`).
+        "was_currency": None,
         "amount": "1700.00",
         "percent": "5.8",
     }
@@ -1013,3 +1016,163 @@ async def test_empty_history_is_a_valid_page(client: AsyncClient, owner: Actor) 
     page = await history(client, owner)
 
     assert page == {"items": [], "total": 0, "limit": 20, "offset": 0, "has_more": False}
+
+
+# ─────────────────────── події стеження в історії ───────────────────────
+#
+# Чотири нові типи мають бути видимі й придатні для фільтрації. Без цього
+# історія або мовчить про них, або показує їх як щось інше.
+
+
+async def test_price_change_row_carries_both_prices_from_the_event(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Ціни — з події, а не з оголошення: воно могло змінитися ще раз у черзі."""
+    listing = await make_listing(db_session, 240, price=Decimal("26000.00"))
+    watch = await make_watch(db_session, owner.user, listing)
+    await make_watch_notification(
+        db_session,
+        owner.user,
+        watch,
+        listing,
+        type=NotificationType.PRICE_CHANGE,
+        event_key="29500.00→27800.00 UAH",
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["type"] == "price_change"
+    assert item["price_drop"]["was"] == "29500.00"
+    assert item["price_drop"]["now"] == "27800.00"
+    assert item["price_drop"]["amount"] == "1700.00"
+
+
+async def test_price_rise_is_visible_as_a_rise_not_a_drop(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Подорожчання теж подія: «було» менше за «стало», і це видно клієнту."""
+    listing = await make_listing(db_session, 241, price=Decimal("29500.00"))
+    watch = await make_watch(db_session, owner.user, listing)
+    await make_watch_notification(
+        db_session,
+        owner.user,
+        watch,
+        listing,
+        type=NotificationType.PRICE_CHANGE,
+        event_key="27800.00→29500.00 UAH",
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    drop = item["price_drop"]
+    assert Decimal(drop["now"]) > Decimal(drop["was"])
+    assert drop["amount"] == "1700.00"
+
+
+async def test_currency_change_row_keeps_both_currencies_without_a_difference(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """500 USD → 500 UAH: різниці немає, бо порівнювати нема чого."""
+    listing = await make_listing(db_session, 242, price=Decimal("500.00"))
+    watch = await make_watch(db_session, owner.user, listing)
+    await make_watch_notification(
+        db_session,
+        owner.user,
+        watch,
+        listing,
+        type=NotificationType.PRICE_CHANGE,
+        event_key="500.00 USD→500.00 UAH",
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    drop = item["price_drop"]
+    assert (drop["was_currency"], drop["currency"]) == ("USD", "UAH")
+    assert drop["amount"] is None
+    assert drop["percent"] is None
+
+
+async def test_events_without_prices_carry_no_price_block(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """«Знято», «повернулося» й «опис змінено» цінового блоку не мають."""
+    listing = await make_listing(db_session, 243)
+    watch = await make_watch(db_session, owner.user, listing)
+    for index, event_type in enumerate(
+        (
+            NotificationType.CONTENT_CHANGE,
+            NotificationType.LISTING_REMOVED,
+            NotificationType.LISTING_RESTORED,
+        )
+    ):
+        await make_watch_notification(
+            db_session,
+            owner.user,
+            watch,
+            listing,
+            type=event_type,
+            event_key=f"key-{index}",
+        )
+
+    items = (await history(client, owner))["items"]
+
+    assert {item["type"] for item in items} == {
+        "content_change",
+        "listing_removed",
+        "listing_restored",
+    }
+    assert all(item["price_drop"] is None for item in items)
+
+
+async def test_unreadable_price_key_does_not_break_the_page(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Зіпсований ключ — подія без подробиць, а не 500 на всю сторінку."""
+    listing = await make_listing(db_session, 244)
+    watch = await make_watch(db_session, owner.user, listing)
+    await make_watch_notification(
+        db_session,
+        owner.user,
+        watch,
+        listing,
+        type=NotificationType.PRICE_CHANGE,
+        event_key="зовсім не ключ",
+    )
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["type"] == "price_change"
+    assert item["price_drop"] is None
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        NotificationType.PRICE_CHANGE,
+        NotificationType.CONTENT_CHANGE,
+        NotificationType.LISTING_REMOVED,
+        NotificationType.LISTING_RESTORED,
+    ],
+)
+async def test_each_watch_event_can_be_filtered_by_type(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor, event_type: NotificationType
+) -> None:
+    """Без цього за новими типами не можна відфільтрувати — тобто їх ніби й немає."""
+    listing = await make_listing(db_session, 250 + list(NotificationType).index(event_type))
+    watch = await make_watch(db_session, owner.user, listing)
+    for index, candidate in enumerate(
+        (
+            NotificationType.PRICE_CHANGE,
+            NotificationType.CONTENT_CHANGE,
+            NotificationType.LISTING_REMOVED,
+            NotificationType.LISTING_RESTORED,
+        )
+    ):
+        await make_watch_notification(
+            db_session, owner.user, watch, listing, type=candidate, event_key=f"k-{index}"
+        )
+
+    page = await history(client, owner, type=event_type.value)
+
+    assert page["total"] == 1
+    assert page["items"][0]["type"] == event_type.value

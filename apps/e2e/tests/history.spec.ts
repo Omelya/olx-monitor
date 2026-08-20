@@ -273,3 +273,102 @@ test.describe("Історія: джерело події", () => {
     await expect(page.getByRole("link", { name: "Рядок стеження" })).toBeHidden();
   });
 });
+
+test.describe("Історія: типи подій стеження", () => {
+  /**
+   * Чотири події стеження мають бути підписані тим, що сталося насправді.
+   *
+   * До цього значок був один на все, що не `price_drop`, — «Знайдено нове», —
+   * тобто історія брехала про кожну з чотирьох: «оголошення знято» виглядало
+   * як знахідка. Тест сіє всі чотири одразу саме тому, що головне тут — вони
+   * **різні** між собою, а не кожен окремо.
+   */
+  test("кожна подія підписана тим, що сталося", async ({ signedIn: page, account }) => {
+    await seedNotification({
+      userId: account.id,
+      title: "Стеження: ціна впала — Canon EOS R6",
+      price: 27800,
+      currency: "UAH",
+      type: "price_change",
+      eventKey: "29500.00→27800.00 UAH",
+      ageSeconds: 40,
+    });
+    await seedNotification({
+      userId: account.id,
+      title: "Стеження: ціна зросла — Sony A7 IV",
+      price: 29500,
+      currency: "UAH",
+      type: "price_change",
+      eventKey: "27800.00→29500.00 UAH",
+      ageSeconds: 30,
+    });
+    await seedNotification({
+      userId: account.id,
+      title: "Стеження: опис змінено — Nikon Z6 II",
+      price: 41000,
+      currency: "UAH",
+      type: "content_change",
+      eventKey: "a1b2c3d4e5f6",
+      ageSeconds: 20,
+    });
+    await seedNotification({
+      userId: account.id,
+      title: "Стеження: оголошення знято — Fujifilm X-T5",
+      price: 52000,
+      currency: "UAH",
+      type: "listing_removed",
+      eventKey: "2026-08-13T18:00:00+00:00",
+      status: "removed",
+      ageSeconds: 10,
+    });
+    await seedNotification({
+      userId: account.id,
+      title: "Стеження: оголошення повернулося — Leica Q3",
+      price: 210000,
+      currency: "UAH",
+      type: "listing_restored",
+      eventKey: "2026-08-13T18:00:00+00:00",
+      ageSeconds: 5,
+    });
+
+    await page.goto("/history");
+
+    await expect(page.getByText("Оголошення знято", { exact: true })).toBeVisible();
+    await expect(page.getByText("Оголошення повернулося", { exact: true })).toBeVisible();
+    await expect(page.getByText("Ціна зросла", { exact: true })).toBeVisible();
+    // 🔴 Те, чого людина не знає сама, — і через що пише в підтримку.
+    await expect(page.getByText(/Перевірятимемо ще 24 години/)).toBeVisible();
+    // І найголовніше: жодна з подій стеження більше не «Знайдено нове».
+    await expect(page.getByText("Знайдено нове")).toBeHidden();
+
+    await page.screenshot({ path: "screenshots/nw559-history-event-types.png", fullPage: true });
+  });
+
+  test("за новим типом події можна відфільтрувати", async ({ signedIn: page, account }) => {
+    await seedNotification({
+      userId: account.id,
+      title: "Знято: Fujifilm X-T5",
+      price: 52000,
+      currency: "UAH",
+      type: "listing_removed",
+      eventKey: "2026-08-13T18:00:00+00:00",
+      status: "removed",
+      ageSeconds: 20,
+    });
+    await seedNotification({
+      userId: account.id,
+      title: "Опис змінено: Nikon Z6 II",
+      price: 41000,
+      currency: "UAH",
+      type: "content_change",
+      eventKey: "a1b2c3d4e5f6",
+      ageSeconds: 10,
+    });
+
+    await page.goto("/history");
+    await page.getByRole("link", { name: "Знято", exact: true }).click();
+
+    await expect(page.getByRole("link", { name: /Знято: Fujifilm/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Опис змінено: Nikon/ })).toBeHidden();
+  });
+});

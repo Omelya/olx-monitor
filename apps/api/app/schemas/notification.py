@@ -125,13 +125,24 @@ class NotificationDeliveryRead(BaseModel):
 
 
 class NotificationPriceDrop(BaseModel):
-    """Про яке саме падіння ми сповістили — «було → стало».
+    """Про яку саме зміну ціни ми сповістили — «було → стало».
 
     Береться з самої події (`notifications.event_key`), а не з поточних цін:
     після сповіщення ціна могла змінитися ще раз, а рядок історії має
     показувати те, що ми справді надіслали. Різниця в грошах і відсотках
     рахується там же, де й для повідомлення в канал, — щоб веб і Telegram не
     округляли по-різному.
+
+    Блок обслуговує **дві** події, і межі в них різні. `price_drop` (фільтр) —
+    завжди падіння з обома цінами. `price_change` (стеження) — зміна в
+    будь-який бік, і там бувають випадки, яких у падіння не буває:
+    ціни не було з одного боку («віддам даром» → ціна) або продавець
+    перевиставив її в іншій валюті. Саме тому `was`/`now` необов'язкові, а
+    `amount`/`percent` — `null`, коли віднімати нема чого: вигадане число тут
+    гірше за його відсутність.
+
+    Напрямок клієнт визначає порівнянням `was` і `now`, а не окремим полем:
+    два джерела правди про одне й те саме розійшлися б.
     """
 
     model_config = ConfigDict(
@@ -148,11 +159,38 @@ class NotificationPriceDrop(BaseModel):
         }
     )
 
-    was: Decimal = Field(description="Ціна, про яку сповіщали до цього", examples=["29500.00"])
-    now: Decimal = Field(description="Ціна, про яку сповістили тепер", examples=["27800.00"])
+    was: Decimal | None = Field(
+        default=None,
+        description="Ціна, про яку сповіщали до цього. `null` — ціни не було взагалі",
+        examples=["29500.00"],
+    )
+    now: Decimal | None = Field(
+        default=None,
+        description="Ціна, про яку сповістили тепер. `null` — ціну прибрали",
+        examples=["27800.00"],
+    )
     currency: str | None = Field(default=None, description="Валюта обох цін", examples=["UAH"])
-    amount: Decimal = Field(description="На скільки подешевшало", examples=["1700.00"])
-    percent: Decimal = Field(description="На скільки подешевшало у відсотках", examples=["5.8"])
+    was_currency: str | None = Field(
+        default=None,
+        description=(
+            "Валюта ціни «було», якщо вона відрізняється від `currency`. `null` — валюта "
+            "не змінювалася, і тоді обидві ціни в `currency`."
+        ),
+        examples=["USD"],
+    )
+    amount: Decimal | None = Field(
+        default=None,
+        description=(
+            "На скільки змінилася — завжди додатне число; напрямок видно з `was` і `now`. "
+            "`null` — віднімати нема чого (змінилася валюта або ціни не було)."
+        ),
+        examples=["1700.00"],
+    )
+    percent: Decimal | None = Field(
+        default=None,
+        description="На скільки змінилася у відсотках. `null` — з тієї ж причини, що `amount`",
+        examples=["5.8"],
+    )
 
 
 class NotificationSourceRef(BaseModel):
@@ -340,7 +378,8 @@ class NotificationRead(BaseModel):
     price_drop: NotificationPriceDrop | None = Field(
         default=None,
         description=(
-            "Про яке падіння ціни ми сповістили. `null` для всіх подій, крім `price_drop`. "
+            "Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` "
+            "(падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). "
             "⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** "
             "сповіщення, а це — те, про що сповіщення й було."
         ),

@@ -25,8 +25,8 @@ from app.mail import (
     build_mime,
     build_test_email,
 )
-from app.models import Listing, NotificationSourceKind
-from app.notifications import NBSP, build_listing_view
+from app.models import Listing, NotificationSourceKind, NotificationType
+from app.notifications import NBSP, PriceShift, build_listing_view
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
 UNSUBSCRIBE = "https://olx-monitor.example/email/unsubscribe?token=abc123"
@@ -269,3 +269,132 @@ def test_confirmation_letter_escapes_the_address() -> None:
 
     assert "a&lt;b&gt;@example.com" in message.html
     assert "1 годину" in message.text
+
+
+# ─────────────────────────── події стеження ───────────────────────────
+#
+# Чотири типи подій, і на кожен — що лист каже і чого в ньому НЕМАЄ. Плюс
+# наскрізна вимога каналу: HTML і текстова частина мають збігатися за змістом,
+# інакше вони розійдуться рівно в того клієнта, який показує текст.
+
+
+def watch_event_email(
+    event_type: NotificationType, key: str | None = None, **overrides: Any
+) -> Any:
+    """Лист про подію стеження — так, як його складає канал."""
+    listing = make_listing(**overrides)
+    view = build_listing_view(
+        listing,
+        source_name=listing.title,
+        source_kind=NotificationSourceKind.WATCH,
+        photo_url=PHOTO_TEMPLATE,
+        description_limit=400,
+        photo_size=PHOTO_SIZE,
+    )
+    return build_listing_email(
+        ADDRESS,
+        view,
+        unsubscribe_url=UNSUBSCRIBE,
+        event_type=event_type,
+        price_shift=PriceShift.parse(key) if key is not None else None,
+    )
+
+
+def test_price_drop_letter_shows_both_prices_from_the_event() -> None:
+    """Ціни — з події, а не з оголошення: воно могло змінитися ще раз у черзі."""
+    message = watch_event_email(
+        NotificationType.PRICE_CHANGE, "29500.00→27800.00 UAH", price=Decimal("26000.00")
+    )
+
+    for part in (message.html, message.text):
+        assert "Ціна впала" in part
+        assert f"29{NBSP}500{NBSP}грн" in part
+        assert f"27{NBSP}800{NBSP}грн" in part
+        assert "дешевше" in part
+        # Поточної ціни оголошення в листі немає взагалі.
+        assert f"26{NBSP}000" not in part
+
+
+def test_price_rise_letter_says_it_got_more_expensive() -> None:
+    message = watch_event_email(NotificationType.PRICE_CHANGE, "27800.00→29500.00 UAH")
+
+    for part in (message.html, message.text):
+        assert "Ціна зросла" in part
+        assert "дорожче" in part
+        assert "дешевше" not in part
+
+
+def test_currency_change_letter_invents_no_difference() -> None:
+    message = watch_event_email(NotificationType.PRICE_CHANGE, "500.00 USD→500.00 UAH")
+
+    for part in (message.html, message.text):
+        assert "іншій валюті" in part
+        assert "дешевше" not in part
+        assert "дорожче" not in part
+
+
+def test_content_change_letter_marks_the_edit_and_keeps_the_price() -> None:
+    """Ціна лишається поточною: змінився опис, а не вона."""
+    message = watch_event_email(NotificationType.CONTENT_CHANGE)
+
+    for part in (message.html, message.text):
+        assert "Опис змінено" in part
+        assert PRICE in part
+        assert "→" not in part
+
+
+def test_removed_letter_promises_that_checks_continue() -> None:
+    """🔴 Головне — 24 години, і в обох частинах листа."""
+    message = watch_event_email(NotificationType.LISTING_REMOVED)
+
+    for part in (message.html, message.text):
+        assert "Оголошення знято" in part
+        assert "24 години" in part
+        assert "повернеться" in part
+    assert "Нове оголошення" not in message.html
+
+
+def test_restored_letter_shows_the_current_price() -> None:
+    message = watch_event_email(NotificationType.LISTING_RESTORED, price=Decimal("24000.00"))
+
+    for part in (message.html, message.text):
+        assert "Оголошення повернулося" in part
+        assert f"24{NBSP}000{NBSP}грн" in part
+        # Оголошення вже повернулося — про відстрочку писати нема чого.
+        assert "24 години" not in part
+
+
+def test_watch_event_subject_leads_with_what_happened() -> None:
+    """У списку листів рядок обрізається — головне має бути на початку."""
+    assert watch_event_email(NotificationType.LISTING_REMOVED).subject.startswith(
+        "Оголошення знято:"
+    )
+    assert watch_event_email(
+        NotificationType.PRICE_CHANGE, "29500.00→27800.00 UAH"
+    ).subject.startswith("Ціна впала:")
+
+
+def test_new_listing_subject_is_untouched_by_this_task() -> None:
+    """Макет «знайшли нове» не змінюється — тема лишається такою ж."""
+    assert listing_email().subject == f"iPhone 15 Pro 256GB — {PRICE}"
+
+
+def test_watch_event_letter_keeps_both_parts_and_the_unsubscribe_link() -> None:
+    """Вимоги каналу не скасовуються подією: обидві частини й відписка на місці."""
+    message = watch_event_email(NotificationType.LISTING_REMOVED)
+
+    assert message.html.strip()
+    assert message.text.strip()
+    assert "<" not in message.text
+    assert UNSUBSCRIBE in message.html
+    assert UNSUBSCRIBE in message.text
+
+
+def test_unreadable_price_key_still_produces_a_letter() -> None:
+    """Нечитабельний ключ — не привід не доставити."""
+    message = watch_event_email(NotificationType.PRICE_CHANGE, "зовсім не ключ")
+
+    for part in (message.html, message.text):
+        assert "Ціна змінилася" in part
+        assert PRICE in part
+        assert "дешевше" not in part

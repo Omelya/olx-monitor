@@ -3,12 +3,15 @@ import {
   ArrowUpIcon,
   BellIcon,
   CheckIcon,
+  CircleSlashIcon,
   ClockIcon,
   ImageOffIcon,
   MailIcon,
   PencilLineIcon,
+  RotateCcwIcon,
   SendIcon,
   TrendingDownIcon,
+  TrendingUpIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -102,6 +105,14 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
 
           {drop ? <DropPrice drop={drop} /> : null}
 
+          {item.type === "listing_removed" ? (
+            // Те саме, що поїхало в усі три канали: без цього рядка «знято»
+            // читається як «сервіс за ним більше не стежить».
+            <p className="text-muted-foreground text-xs">
+              Перевірятимемо ще 24 години — раптом оголошення повернеться.
+            </p>
+          ) : null}
+
           {drop ? (
             // Ціна після сповіщення — тільки якщо вона таки зрушила ще раз.
             // Інакше це те саме число вдруге, тобто чистий шум.
@@ -125,18 +136,84 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
 }
 
 /**
- * Про що було сповіщення. У «знайдено нове» позначки немає навмисно: це
- * переважна більшість історії, і підписувати кожен рядок «знайдено нове»
- * означало б утопити в шумі ті кілька, які справді інші.
+ * Про що було сповіщення.
+ *
+ * ⚠️ **Тип розбирається переліком, а не через «усе, що не `price_drop`».**
+ * Саме такий здогад тут і стояв: чотири типи подій стеження малювалися як
+ * «Знайдено нове», тобто історія брехала про кожну з них — «оголошення знято»
+ * виглядало як знахідка. Тому `switch` із явним `default`: новий тип події
+ * має або отримати свій значок, або впасти в очі як неописаний, а не тихо
+ * прикинутися новинкою.
+ *
+ * У «знайдено нове» значок сірий і без іконки навмисно: це переважна більшість
+ * історії, і підписувати кожен рядок яскраво означало б утопити в шумі ті
+ * кілька, які справді інші.
  */
 function EventBadge({ item }: { item: NotificationRead }) {
-  if (item.type !== "price_drop") {
-    return <Badge variant="secondary">Знайдено нове</Badge>;
+  switch (item.type) {
+    case "price_drop":
+      return (
+        <Badge className="gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500">
+          <TrendingDownIcon aria-hidden data-icon="inline-start" />
+          Ціна впала
+        </Badge>
+      );
+    case "price_change":
+      // Напрямок несе сама подія (`price_drop` у відповіді), а не поточна ціна:
+      // поки подія стояла в черзі, оголошення могло змінитися ще раз.
+      return <PriceChangeBadge item={item} />;
+    case "content_change":
+      return (
+        <Badge variant="outline" className="gap-1">
+          <PencilLineIcon aria-hidden data-icon="inline-start" />
+          Опис змінено
+        </Badge>
+      );
+    case "listing_removed":
+      return (
+        <Badge variant="destructive" className="gap-1">
+          <CircleSlashIcon aria-hidden data-icon="inline-start" />
+          Оголошення знято
+        </Badge>
+      );
+    case "listing_restored":
+      return (
+        <Badge className="gap-1 border-transparent bg-sky-600 text-white dark:bg-sky-500">
+          <RotateCcwIcon aria-hidden data-icon="inline-start" />
+          Оголошення повернулося
+        </Badge>
+      );
+    default:
+      return <Badge variant="secondary">Знайдено нове</Badge>;
   }
+}
+
+/**
+ * «Ціна змінилася» у стеження — на відміну від `price_drop`, у будь-який бік.
+ *
+ * Напрямок береться з `price_drop` **самої події** (обидві ціни приходять із
+ * `event_key`), а не з розбіжності зрізів: подія могла постояти в черзі, і
+ * значок має відповідати тому, що поїхало в Telegram. Ключ не прочитався —
+ * лишається нейтральне «Ціна змінилася», а не вигаданий напрямок.
+ */
+function PriceChangeBadge({ item }: { item: NotificationRead }) {
+  const shift = item.price_drop ?? null;
+  const rose = shift !== null && Number(shift.now) > Number(shift.was);
+
   return (
-    <Badge className="gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500">
-      <TrendingDownIcon aria-hidden data-icon="inline-start" />
-      Ціна впала
+    <Badge
+      className={
+        rose
+          ? "gap-1 border-transparent bg-amber-600 text-white dark:bg-amber-500"
+          : "gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500"
+      }
+    >
+      {rose ? (
+        <TrendingUpIcon aria-hidden data-icon="inline-start" />
+      ) : (
+        <TrendingDownIcon aria-hidden data-icon="inline-start" />
+      )}
+      {shift === null ? "Ціна змінилася" : rose ? "Ціна зросла" : "Ціна впала"}
     </Badge>
   );
 }
@@ -147,19 +224,36 @@ function EventBadge({ item }: { item: NotificationRead }) {
  * Різницю показуємо готовою, а не рахуємо з двох чисел: бекенд уже порахував її
  * для повідомлення, і другий підрахунок тут рано чи пізно розійшовся б з першим
  * на округленні.
+ *
+ * ⚠️ Блок обслуговує дві події, і в `price_change` (стеження) бувають випадки,
+ * яких у падіння не буває: ціни не було з одного боку або продавець
+ * перевиставив її в іншій валюті. Тоді `amount`/`percent` приходять `null` —
+ * і різниці немає **навмисно**: віднімати там нема чого, а вигадане число
+ * гірше за його відсутність. Валюта «було» береться з `was_currency`, коли
+ * вона своя.
  */
 function DropPrice({ drop }: { drop: NotificationPriceDrop }) {
-  const was = formatMoney(drop.was, drop.currency);
+  const was = formatMoney(drop.was, drop.was_currency ?? drop.currency);
   const now = formatMoney(drop.now, drop.currency);
   const amount = formatMoney(drop.amount, drop.currency);
+  const rose = drop.was !== null && drop.now !== null && Number(drop.now) > Number(drop.was);
 
   return (
     <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-      <span className="text-muted-foreground text-sm line-through">{was}</span>
-      <span className="text-base font-semibold">{now}</span>
-      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-        −{amount} ({formatPercent(drop.percent)}%)
-      </span>
+      <span className="text-muted-foreground text-sm line-through">{was ?? "ціни не було"}</span>
+      <span className="text-base font-semibold">{now ?? "ціну прибрано"}</span>
+      {amount !== null && drop.percent != null ? (
+        <span
+          className={
+            rose
+              ? "text-xs font-medium text-amber-700 dark:text-amber-400"
+              : "text-xs font-medium text-emerald-700 dark:text-emerald-400"
+          }
+        >
+          {rose ? "+" : "−"}
+          {amount} ({formatPercent(drop.percent)}%)
+        </span>
+      ) : null}
     </p>
   );
 }
@@ -169,8 +263,12 @@ function formatPercent(value: string | number): string {
   return String(Number(value)).replace(".", ",");
 }
 
-/** Чи ціна зрушила після того, як ми написали про падіння. */
+/** Чи ціна зрушила після того, як ми написали про зміну. */
 function movedSince(drop: NotificationPriceDrop, listing: NotificationRead["listing"]): boolean {
+  if (drop.now === null) {
+    // Ціну прибрали — «зараз …» тут не додає нічого, крім плутанини.
+    return false;
+  }
   return Number(listing.price) !== Number(drop.now) || listing.currency !== drop.currency;
 }
 

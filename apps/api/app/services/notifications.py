@@ -70,6 +70,7 @@ from app.models import (
     NotificationSourceKind,
     NotificationType,
 )
+from app.notifications import PriceShift
 from app.olx import render_photo_url
 from app.schemas.notification import (
     CARD_PHOTO_SIZE,
@@ -418,25 +419,48 @@ def _source(row: Row[Any]) -> NotificationSourceRef:
 def _price_drop(
     notification_type: NotificationType, event_key: str
 ) -> NotificationPriceDrop | None:
-    """Падіння ціни з ключа події — без жодного додаткового запиту.
+    """Зміна ціни з ключа події — без жодного додаткового запиту.
 
-    Подія «ціна впала» несе обидві ціни в собі (`app/services/price_drop.py`),
-    тож рядок історії показує рівно те, що поїхало в канал. Ключ, який не
-    читається (створений старішим кодом або руками), — не привід зламати
-    сторінку: подія лишається в історії без подробиць.
+    Подія несе обидві ціни в собі (`app/services/price_drop.py` для фільтра,
+    `app/services/watches.py` для стеження), тож рядок історії показує рівно
+    те, що поїхало в канал. Ключ, який не читається (створений старішим кодом
+    або руками), — не привід зламати сторінку: подія лишається в історії без
+    подробиць.
+
+    Подій тут дві, і читаються вони різними розборами. `price_drop` — падіння
+    у фільтра, де обидві ціни є завжди. `price_change` — зміна у стеження, де
+    напрямок будь-який, а ціни з одного боку може не бути зовсім; саме тому
+    `PriceShift`, а не `PriceDrop` (чому типів два — у докстрінгу
+    `app/notifications/events.py`).
     """
-    if notification_type is not NotificationType.PRICE_DROP:
-        return None
-    drop = PriceDrop.parse(event_key)
-    if drop is None:
-        return None
-    return NotificationPriceDrop(
-        was=drop.was,
-        now=drop.now,
-        currency=drop.currency,
-        amount=drop.amount,
-        percent=drop.percent,
-    )
+    if notification_type is NotificationType.PRICE_DROP:
+        drop = PriceDrop.parse(event_key)
+        if drop is None:
+            return None
+        return NotificationPriceDrop(
+            was=drop.was,
+            now=drop.now,
+            currency=drop.currency,
+            amount=drop.amount,
+            percent=drop.percent,
+        )
+
+    if notification_type is NotificationType.PRICE_CHANGE:
+        shift = PriceShift.parse(event_key)
+        if shift is None:
+            return None
+        return NotificationPriceDrop(
+            was=shift.was.amount,
+            now=shift.now.amount,
+            currency=shift.now.currency,
+            # Валюта «було» їде окремо лише тоді, коли вона інша: інакше клієнт
+            # мусив би щоразу порівнювати два поля, які майже завжди рівні.
+            was_currency=shift.was.currency if shift.currency_changed else None,
+            amount=shift.amount,
+            percent=shift.percent,
+        )
+
+    return None
 
 
 def _failure(

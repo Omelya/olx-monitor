@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -25,8 +26,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
 
-from app.models import NotificationSourceKind
-from app.notifications import ListingView
+from app.models import NotificationSourceKind, NotificationType
+from app.notifications import NBSP, ListingView, PriceShift
 from app.webpush import (
     MAX_BODY_BYTES,
     MAX_PLAINTEXT_BYTES,
@@ -259,3 +260,113 @@ def test_payload_is_compact_utf8_json() -> None:
     assert b"\\u" not in payload
     assert "Київ".encode() in payload
     assert urlsplit(json.loads(payload)["url"]).netloc == "www.olx.ua"
+
+
+# ─────────────────────────── події стеження ───────────────────────────
+#
+# Чотири типи подій, і на кожен — що push каже і чого в ньому НЕМАЄ. Плюс
+# наскрізні межі каналу: бюджет 4 КБ і заборона дублювати заголовок у тілі.
+
+
+def _watch_push(
+    event_type: NotificationType, key: str | None = None, **overrides: object
+) -> dict[str, Any]:
+    """Push про подію стеження — так, як його складає канал.
+
+    Назва джерела у стеження дорівнює заголовку оголошення: саме тому push і
+    не має права повторювати її в тілі (див. `_source_fact()`).
+    """
+    view = _view(
+        source_kind=NotificationSourceKind.WATCH,
+        source_name="iPhone 15 Pro 256GB",
+        **overrides,
+    )
+    return build_listing_push(
+        view,
+        event_type=event_type,
+        price_shift=PriceShift.parse(key) if key is not None else None,
+    ).as_dict()
+
+
+def test_push_about_a_price_drop_shows_both_prices_from_the_event() -> None:
+    """Ціни — з події, а не з оголошення."""
+    message = _watch_push(NotificationType.PRICE_CHANGE, "29500.00→27800.00 UAH")
+
+    assert "Ціна впала" in message["body"]
+    assert f"29{NBSP}500{NBSP}грн → 27{NBSP}800{NBSP}грн" in message["body"]
+    # Поточної ціни оголошення в тілі немає.
+    assert "25 000 грн" not in message["body"]
+
+
+def test_push_about_a_price_rise_says_so() -> None:
+    message = _watch_push(NotificationType.PRICE_CHANGE, "27800.00→29500.00 UAH")
+
+    assert "Ціна зросла" in message["body"]
+    assert "Ціна впала" not in message["body"]
+
+
+def test_push_about_content_change_keeps_the_current_price() -> None:
+    message = _watch_push(NotificationType.CONTENT_CHANGE)
+
+    assert "Опис змінено" in message["body"]
+    assert "25 000 грн" in message["body"]
+    assert "→" not in message["body"]
+
+
+def test_push_about_a_removed_listing_promises_further_checks() -> None:
+    """🔴 24 години мають доїхати навіть у шторку."""
+    message = _watch_push(NotificationType.LISTING_REMOVED)
+
+    assert "Оголошення знято" in message["body"]
+    assert "24 години" in message["body"]
+    assert "повернеться" in message["body"]
+
+
+def test_push_about_a_restored_listing_shows_the_current_price() -> None:
+    message = _watch_push(NotificationType.LISTING_RESTORED)
+
+    assert "Оголошення повернулося" in message["body"]
+    assert "25 000 грн" in message["body"]
+    assert "24 години" not in message["body"]
+
+
+def test_watch_push_never_repeats_the_title_in_the_body() -> None:
+    """Бюджет у 4 КБ не витрачається на те саме двічі — межа каналу."""
+    for event_type in (
+        NotificationType.PRICE_CHANGE,
+        NotificationType.CONTENT_CHANGE,
+        NotificationType.LISTING_REMOVED,
+        NotificationType.LISTING_RESTORED,
+    ):
+        message = _watch_push(event_type)
+        assert message["title"] == "iPhone 15 Pro 256GB"
+        assert "iPhone 15 Pro 256GB" not in message["body"]
+
+
+def test_watch_push_stays_within_the_budget() -> None:
+    """Стеля 4 КБ — це те, що push-сервіс зобов'язаний прийняти, а не «приблизно»."""
+    message = build_listing_push(
+        _view(
+            source_kind=NotificationSourceKind.WATCH,
+            title="Дуже довгий заголовок " * 60,
+            location="Місто " * 100,
+        ),
+        event_type=NotificationType.LISTING_REMOVED,
+    )
+
+    assert len(message) <= MAX_PLAINTEXT_BYTES
+
+
+def test_unreadable_price_key_still_produces_a_push() -> None:
+    """Нечитабельний ключ — не привід не доставити."""
+    message = _watch_push(NotificationType.PRICE_CHANGE, "зовсім не ключ")
+
+    assert "Ціна змінилася" in message["body"]
+    assert "25 000 грн" in message["body"]
+
+
+def test_new_listing_push_is_untouched_by_this_task() -> None:
+    """Макет «знайшли нове» не змінюється — тіло лишається таким же."""
+    message = build_listing_push(_view()).as_dict()
+
+    assert message["body"] == "25 000 грн · Київ, Солом'янський · «iPhone 15»"
