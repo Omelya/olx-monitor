@@ -82,6 +82,12 @@ x-api-environment: &api-environment
   LOGIN_RATE_LIMIT_PER_ACCOUNT: ${LOGIN_RATE_LIMIT_PER_ACCOUNT:-8}
   REGISTER_RATE_LIMIT_PER_IP: ${REGISTER_RATE_LIMIT_PER_IP:-5}
   REGISTER_RATE_LIMIT_PER_ACCOUNT: ${REGISTER_RATE_LIMIT_PER_ACCOUNT:-3}
+  # Видалення акаунта: скільки днів його можна повернути входом і як часто
+  # beat прибирає прострочені. ⚠️ Змінивши строк, змініть його і у фронтенді
+  # (apps/web/src/lib/account/restore-window.ts) — інтерфейс називає його
+  # словами ще до звернення до API.
+  ACCOUNT_RESTORE_WINDOW_DAYS: ${ACCOUNT_RESTORE_WINDOW_DAYS:-14}
+  ACCOUNT_PURGE_INTERVAL_SECONDS: ${ACCOUNT_PURGE_INTERVAL_SECONDS:-86400}
   MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
   MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
   # Клієнт до OLX. User-Agent сюди свідомо не винесений: порожнє значення

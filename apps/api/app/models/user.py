@@ -73,6 +73,22 @@ class User(IdMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
 
+    #: Момент, коли людина видалила акаунт. `NULL` — живий обліковий запис.
+    #:
+    #: Це **м'яке видалення**: рядок лишається в базі, але акаунт перестає
+    #: існувати з погляду всього іншого — токени не приймаються
+    #: (`AuthService.get_active_user`), фільтри не опитуються
+    #: (`app/services/polling.py`), сповіщення не доставляються
+    #: (`app/services/delivery.py`). Повернути його можна входом протягом
+    #: `ACCOUNT_RESTORE_WINDOW_DAYS` (`POST /auth/restore`), після чого
+    #: щоденне прибирання (`app/tasks/accounts.py`) видаляє рядок остаточно.
+    #:
+    #: Окрема колонка, а не `is_active = false`: деактивація — це рішення
+    #: сервісу про чужий акаунт, а видалення — рішення людини про власний, і
+    #: в них різні наслідки. Головна різниця в тому, що видалення має **строк**:
+    #: `is_active` сам по собі не сказав би, коли рядок можна прибирати.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     telegram_accounts: Mapped[list[TelegramAccount]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
@@ -92,6 +108,10 @@ class User(IdMixin, TimestampMixin, Base):
     @property
     def is_email_verified(self) -> bool:
         return self.email_verified_at is not None
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
 
     def __repr__(self) -> str:
         return f"<User id={self.id} email={self.email!r}>"

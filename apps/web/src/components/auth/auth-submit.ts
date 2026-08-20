@@ -12,13 +12,15 @@ import { AUTH_FALLBACK_ERROR, type AuthEndpointResult } from "@/lib/auth/contrac
  * @param setFieldError підсвітити конкретне поле форми; викликається для
  *   кожної помилки з `fieldErrors`.
  * @returns `message: null`, якщо помилку вже показано під полем — тоді дублювати
- *   її загальним текстом угорі форми не треба.
+ *   її загальним текстом угорі форми не треба. `code` — машиночитний код із
+ *   конверта бекенду: за ним форма входу відрізняє звичайну відмову від
+ *   `account_deleted`, який показується не помилкою, а пропозицією відновити.
  */
 export async function submitAuthForm(
   endpoint: string,
   payload: unknown,
   setFieldError: (field: string, message: string) => void,
-): Promise<{ ok: true } | { ok: false; message: string | null }> {
+): Promise<{ ok: true } | { ok: false; code: string; message: string | null }> {
   let result: AuthEndpointResult;
   try {
     const response = await fetch(endpoint, {
@@ -28,7 +30,7 @@ export async function submitAuthForm(
     });
     result = (await response.json()) as AuthEndpointResult;
   } catch {
-    return { ok: false, message: AUTH_FALLBACK_ERROR };
+    return { ok: false, code: "network_error", message: AUTH_FALLBACK_ERROR };
   }
 
   if (result.ok) {
@@ -40,5 +42,9 @@ export async function submitAuthForm(
     setFieldError(field, message);
   }
 
-  return { ok: false, message: fieldErrors.length > 0 ? null : result.message };
+  return {
+    ok: false,
+    code: result.code,
+    message: fieldErrors.length > 0 ? null : result.message,
+  };
 }

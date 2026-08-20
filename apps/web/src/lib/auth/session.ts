@@ -66,6 +66,28 @@ export async function login(email: string, password: string): Promise<LoginResul
   }
 }
 
+/**
+ * `POST /auth/restore` — повернути видалений акаунт і одразу опинитися в сесії.
+ *
+ * Окремий маршрут бекенду, а не `login` з прапорцем: вхід у видалений акаунт
+ * навмисно **не** відновлює його мовчки — людина має підтвердити, що саме цього
+ * й хотіла (див. `account_deleted` у формі входу). Куки не пише: це робить
+ * викликач, як і в логіні.
+ */
+export async function restoreAccount(email: string, password: string): Promise<LoginResult> {
+  try {
+    const { data, error, response } = await createApiClient().POST("/auth/restore", {
+      body: { email, password },
+    });
+    if (data) {
+      return { ok: true, tokens: data };
+    }
+    return { ok: false, failure: toApiFailure(response.status, error) };
+  } catch (error) {
+    return { ok: false, failure: networkFailure(error) };
+  }
+}
+
 /** `POST /auth/register`. Токенів не видає — після нього треба логінитися. */
 export async function register(email: string, password: string): Promise<LoginResult> {
   try {

@@ -176,9 +176,11 @@ class OlxSearcher(Protocol):
 async def select_due_filter_ids(session: AsyncSession, *, limit: int) -> list[int]:
     """Фільтри, яким пора: активні, живого користувача, з простроченим інтервалом.
 
-    `users.is_active` у переліку умов не для краси: деактивований користувач не
-    отримує сповіщень (`docs/schema.md`), тож і ходити в OLX за його фільтрами
-    немає сенсу.
+    Обидві умови на користувача — не для краси. Деактивований не отримує
+    сповіщень (`docs/schema.md`), тож і ходити в OLX за його фільтрами немає
+    сенсу. **Видалений (`deleted_at IS NOT NULL`) — тим більше**: інакше м'яке
+    видалення виявилося б обіцянкою, а не фактом — людина «видалилася», а
+    сервіс далі опитує за неї OLX і складає їй сповіщення в чергу.
 
     Порядок — від найдавніше перевірених (`NULL` першими): якщо задач більше,
     ніж стеля пачки, першими підуть ті, хто чекає найдовше.
@@ -190,6 +192,7 @@ async def select_due_filter_ids(session: AsyncSession, *, limit: int) -> list[in
         .where(
             Filter.is_active.is_(True),
             User.is_active.is_(True),
+            User.deleted_at.is_(None),
             or_(Filter.last_checked_at.is_(None), due_at <= func.now()),
         )
         .order_by(Filter.last_checked_at.asc().nulls_first(), Filter.id)
@@ -253,7 +256,13 @@ class FilterPoller:
     # ─────────────────────────────── читання ───────────────────────────────
 
     async def _load(self, filter_id: int) -> Filter | None:
-        """Активний фільтр активного користувача — або нічого."""
+        """Активний фільтр активного, не видаленого користувача — або нічого.
+
+        Умови ті самі, що в `select_due_filter_ids`, і повторені вони навмисно:
+        між вибіркою й виконанням задачі минає час, за який людина цілком могла
+        вимкнути фільтр або видалити акаунт. Перевірка тут — остання межа перед
+        походом в OLX.
+        """
         instance: Filter | None = await self._session.scalar(
             select(Filter)
             .join(User, User.id == Filter.user_id)
@@ -261,6 +270,7 @@ class FilterPoller:
                 Filter.id == filter_id,
                 Filter.is_active.is_(True),
                 User.is_active.is_(True),
+                User.deleted_at.is_(None),
             )
         )
         return instance

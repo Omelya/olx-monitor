@@ -139,7 +139,9 @@ test.describe("Радіус пошуку", () => {
     await page.getByRole("button", { name: "Створити фільтр" }).click();
     await expect(page).toHaveURL(/\/filters$/);
 
-    await page.getByRole("link", { name: "Радіус на редагування", exact: true }).click();
+    // Саме олівець, а не назва: клік на назву веде у стрічку оголошень фільтра
+    // (`filterListingsRoute`), і форми редагування там немає.
+    await page.getByRole("link", { name: "Редагувати фільтр «Радіус на редагування»" }).click();
 
     // Головне: збережене значення видно в полі, а не «тільки моє місто».
     // Інакше збереження назви тихо скидало б радіус.

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import type { ApiFailure } from "@/lib/api/errors";
 import { apiMutate, apiPublic } from "@/lib/api/server";
-import { persistSession } from "@/lib/auth/session";
+import { dropSession, persistSession } from "@/lib/auth/session";
 import { CHANNELS_ROUTE, FILTERS_ROUTE, SETTINGS_ROUTE } from "@/lib/routes";
 
 /**
@@ -21,6 +21,11 @@ import { CHANNELS_ROUTE, FILTERS_ROUTE, SETTINGS_ROUTE } from "@/lib/routes";
  * Підтвердження пошти акаунта — теж тут, і друга його половина
  * (`confirmAccountEmailAction`) ходить в API **без токена** (`apiPublic`): її
  * викликає публічна сторінка за посиланням із листа, де сесії немає.
+ *
+ * Видалення акаунта — друга дія, яка зобов'язана чіпати куки, тільки в інший
+ * бік: після нього токенів, які ще працюють, не існує взагалі, і лишати їх у
+ * браузері означало б показувати людині кабінет, який на кожен запит
+ * відповідає 401.
  */
 
 export type PasswordChangeResult =
@@ -60,6 +65,48 @@ export async function changePasswordAction(
   // Пара з відповіді — єдині токени, які ще працюють: усі попередні бекенд
   // щойно зробив недійсними, включно з тим, яким зроблено цей запит.
   await persistSession(result.data);
+  return { ok: true };
+}
+
+export type AccountDeleteResult =
+  { ok: true } | { ok: false; code: string; message: string; field?: "currentPassword" };
+
+/**
+ * Видалити власний обліковий запис.
+ *
+ * Видалення м'яке: акаунт одразу перестає працювати (токени мертві, фільтри не
+ * опитуються, сповіщення не йдуть), але дані лишаються ще два тижні — стільки
+ * його можна повернути входом.
+ *
+ * Точну межу (`restore_until`) бекенд у відповіді повертає, але клієнт її не
+ * бере: наступний екран — форма входу, а там ця дата приходить від бекенда ще
+ * раз, у відповіді на спробу ввійти, і вже точно свіжа. Тягнути її туди
+ * параметром URL означало б показувати людині дату, яку намалював клієнт.
+ *
+ * Куки стираються **тут**, а не в компоненті: токени, якими зроблено цей
+ * запит, уже недійсні, і будь-який наступний перехід із ними закінчився б
+ * редіректом «сесія завершилася» — тобто помилкою замість підтвердження, що
+ * все спрацювало.
+ */
+export async function deleteAccountAction(currentPassword: string): Promise<AccountDeleteResult> {
+  const result = await apiMutate((client) =>
+    client.DELETE("/me", { body: { current_password: currentPassword } }),
+  );
+
+  if (!result.ok) {
+    // Невірний пароль — помилка конкретного поля діалогу, а не всієї сторінки.
+    if (result.failure.code === "invalid_current_password") {
+      return {
+        ok: false,
+        code: result.failure.code,
+        message: result.failure.message,
+        field: "currentPassword",
+      };
+    }
+    return { ok: false, code: result.failure.code, message: result.failure.message };
+  }
+
+  await dropSession();
   return { ok: true };
 }
 

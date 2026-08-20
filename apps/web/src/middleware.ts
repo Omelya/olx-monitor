@@ -14,6 +14,7 @@ import {
   GUEST_ROUTES,
   LOGIN_ROUTE,
   PUBLIC_ROUTES,
+  SESSION_ENDED_REASONS,
   safeNextPath,
 } from "@/lib/routes";
 
@@ -30,6 +31,18 @@ import {
  * Оновлення навмисно **не** робиться на префетчах Next.js: бекенд ротує
  * refresh-токени (старий гасне після обміну), а префетчі летять пачками —
  * паралельні обміни одним токеном вибили б користувача із сесії.
+ *
+ * ⚠️ Пункт 2 має виняток, без якого застосунок зациклюється. `isTokenUsable`
+ * перевіряє лише підпис і строк — тобто те, що видно з куки. Бекенд може
+ * відкинути цілком «придатний» токен з причин, яких тут не видно: акаунт
+ * видалено (`account_deleted`) чи деактивовано, токен відкликано виходом з
+ * іншого пристрою. Тоді рендер сторінки отримує 401 і веде людину на
+ * `/login?reason=expired` — а пункт 2, побачивши ту саму «придатну» куку,
+ * повертає її назад у застосунок, і все починається спочатку. Браузер
+ * здається на `ERR_TOO_MANY_REDIRECTS`, і замість форми входу людина бачить
+ * помилку мережі. Тому `?reason=` на гостьовому маршруті обробляється до
+ * всього іншого: форму показуємо, а мертві куки стираємо (див.
+ * `SESSION_ENDED_REASONS`).
  */
 
 function isPrefetch(request: NextRequest): boolean {
@@ -45,6 +58,12 @@ function matches(pathname: string, routes: readonly string[]): boolean {
 
 function isGuestRoute(pathname: string): boolean {
   return matches(pathname, GUEST_ROUTES);
+}
+
+/** Чи привів людину сюди сам застосунок, бо токени перестали працювати. */
+function isSessionEnded(request: NextRequest): boolean {
+  const reason = request.nextUrl.searchParams.get("reason");
+  return SESSION_ENDED_REASONS.some((value) => value === reason);
 }
 
 function applyCookies(response: NextResponse, cookies: readonly TokenCookie[]): NextResponse {
@@ -65,6 +84,13 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   }
 
   const guestRoute = isGuestRoute(pathname);
+
+  // «Сесія закінчилася» — це не здогад, а факт від того, хто щойно отримав
+  // 401 (або сам видалив акаунт). Куку, яка локально виглядає придатною,
+  // стираємо тут: інакше наступна навігація знову повірить їй і піде по колу.
+  if (guestRoute && isSessionEnded(request)) {
+    return applyCookies(NextResponse.next({ request }), clearedTokenCookies());
+  }
 
   const accessToken = request.cookies.get(ACCESS_TOKEN_COOKIE)?.value;
   const refreshToken = request.cookies.get(REFRESH_TOKEN_COOKIE)?.value;
