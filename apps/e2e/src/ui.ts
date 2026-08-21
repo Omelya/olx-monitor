@@ -54,10 +54,31 @@ export async function clearCombobox(page: Page, label: string): Promise<void> {
   await page.keyboard.press("Escape");
 }
 
-/** Випадний список (валюта, періодичність, фільтр в історії). */
-export async function pickSelect(page: Page, label: string, option: string): Promise<void> {
-  await page.getByLabel(label, { exact: true }).click();
-  await page.getByRole("option", { name: option, exact: true }).click();
+/**
+ * Випадний список (валюта, періодичність, фільтр в історії).
+ *
+ * Приймає не лише сторінку, а й будь-який `Locator`: коли на сторінці два
+ * однакових підписи (форма створення стеження над списком і форма редагування
+ * в картці), єдиний спосіб влучити в потрібний — шукати всередині картки.
+ *
+ * ⚠️ Список варіантів Base UI відкриває **порталом у `<body>`**, тобто поза
+ * тим самим `Locator`. Тому клік по полю йде в межах переданої області, а
+ * вибір варіанта — по всій сторінці: інакше відкритий список просто не
+ * знайшовся б.
+ */
+export async function pickSelect(
+  scope: Page | Locator,
+  label: string,
+  option: string,
+): Promise<void> {
+  const field = scope.getByLabel(label, { exact: true });
+  await field.click();
+  await pageOf(scope).getByRole("option", { name: option, exact: true }).click();
+}
+
+/** Сторінка, якій належить область: у `Locator` вона лежить у `page()`. */
+function pageOf(scope: Page | Locator): Page {
+  return "page" in scope ? scope.page() : scope;
 }
 
 /** Тост від sonner: перевірити, що з'явився саме потрібний. */

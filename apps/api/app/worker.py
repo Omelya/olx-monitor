@@ -29,6 +29,7 @@ celery_app = Celery(
         "app.tasks.polling",
         "app.tasks.delivery",
         "app.tasks.tracking",
+        "app.tasks.watches",
         "app.tasks.dedup",
         "app.tasks.accounts",
     ],
@@ -76,6 +77,16 @@ celery_app.conf.update(
             "task": "app.tasks.tracking.track_known_listings",
             "schedule": float(settings.listing_tracker_interval_seconds),
             "options": {"expires": settings.listing_tracker_interval_seconds},
+        },
+        # Перевірка стежень за окремими оголошеннями. Окремо від трекінгу, а
+        # не гілкою в ньому: трекінг НІКОЛИ не перевіряє зняте (`status !=
+        # removed`), а вся 24-годинна відстрочка — саме про перевірку знятого.
+        # Тік частий, бо період перевірки обирає людина: прохід бере лише тих,
+        # кому пора, а частий тік лише зменшує затримку між «пора» і «перевірено».
+        "check-listing-watches": {
+            "task": "app.tasks.watches.check_listing_watches",
+            "schedule": float(settings.watch_check_interval_seconds),
+            "options": {"expires": settings.watch_check_interval_seconds},
         },
         # Перцептивні хеші фотографій для дедуплікації. Свідомо окремо від
         # опитування: завантажити картинки — це десятки секунд, і платити ними

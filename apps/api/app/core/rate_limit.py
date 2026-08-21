@@ -324,3 +324,24 @@ TELEGRAM_LINK_PER_IP: Final = RateLimitRule(
     settings.telegram_link_rate_limit_per_ip,
     settings.telegram_link_rate_limit_window_seconds,
 )
+
+#: Створення стеження, вимір користувача. ⚠️ Причина тут інша, ніж у решти
+#: правил цього модуля: ті стережуть перебір пароля або наш власний ресурс, а
+#: `POST /watches` **ходить у чужий API** — без перевірки, що оголошення
+#: існує, ми не знаємо ні `listing_id`, ні того, чи є за чим стежити. Тобто це
+#: ендпоінт, яким можна ганяти OLX нашими руками, і межа тут — про ввічливість
+#: до OLX, а не про безпеку.
+WATCH_CREATE_PER_USER: Final = RateLimitRule(
+    "watch-create:user",
+    settings.watch_create_rate_limit_per_user,
+    settings.watch_create_rate_limit_window_seconds,
+)
+
+#: Той самий ендпоінт за IP: пачка акаунтів з однієї машини не має обходити
+#: ліміт користувача простим перемиканням між ними — з тією ж роллю, що й у
+#: решти парних вимірів.
+WATCH_CREATE_PER_IP: Final = RateLimitRule(
+    "watch-create:ip",
+    settings.watch_create_rate_limit_per_ip,
+    settings.watch_create_rate_limit_window_seconds,
+)

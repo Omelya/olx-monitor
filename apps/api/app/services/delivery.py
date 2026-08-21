@@ -75,12 +75,15 @@ from app.models import (
     DeliveryFailure,
     DeliveryStatus,
     Listing,
+    ListingWatch,
     Notification,
     NotificationChannel,
     NotificationDelivery,
+    NotificationSourceKind,
     NotificationType,
     User,
 )
+from app.notifications import PriceShift
 from app.services.channels import ChannelService
 from app.services.price_drop import PriceDrop
 
@@ -301,7 +304,12 @@ class NotificationDispatcher:
         """Забрати доставку під лок — той самий прийом, що й з подією.
 
         Разом із рядком підвантажується все, що знадобиться для відправки:
-        канал, сама подія, оголошення з фото і фільтр. Саме тут, а не раніше:
+        канал, сама подія, оголошення з фото і **джерело — обидва**. Стеження
+        тягнеться так само, як фільтр, і не «про запас»: у async SQLAlchemy
+        звернення до незавантаженого зв'язку — це не «повільніше», а виняток
+        (той самий закон, що описаний у `build_listing_view`), тож пропущений
+        `selectinload` упав би не на фільтрах, а рівно на подіях стеження.
+        Саме тут, а не раніше:
         відкат сусідньої доставки (відкладеної чи невдалої) знеціннює об'єкти
         сесії, і зібраний до нього payload розсипався б лінивим завантаженням
         посеред async-коду.
@@ -322,6 +330,9 @@ class NotificationDispatcher:
                 .selectinload(Notification.listing)
                 .selectinload(Listing.photos),
                 selectinload(NotificationDelivery.notification).selectinload(Notification.filter),
+                selectinload(NotificationDelivery.notification)
+                .selectinload(Notification.watch)
+                .selectinload(ListingWatch.listing),
             )
         )
         delivery: NotificationDelivery | None = await self._session.scalar(statement)
@@ -481,14 +492,42 @@ def _summary_status(deliveries: list[NotificationDelivery]) -> DeliveryStatus:
 
 
 def _payload(notification: Notification) -> NotificationPayload:
-    """Подія у вигляді, який зрозуміє будь-який канал."""
+    """Подія у вигляді, який зрозуміє будь-який канал.
+
+    Джерело береться з того, що в події заповнене: `filter_id` або `watch_id`,
+    і рівно одне з них непорожнє (`CHECK (num_nonnulls(...) = 1)`). Назва
+    стеження — це заголовок оголошення: власного імені в стеження немає й не
+    планується (`app/models/listing_watch.py`), тож вигадувати заглушку нема
+    з чого. Обрізає її до `SOURCE_NAME_LIMIT` уже `build_listing_view`.
+
+    Подія-сирота (обидва джерела `NULL`) сюди не доїде: така не пройшла б у
+    базу. Але якби вона там опинилася — через ручний `INSERT` чи міграцію, —
+    падати посеред проходу доставки на весь батч було б найгіршим наслідком,
+    тому вид джерела в цьому разі лишається `filter` із порожньою назвою:
+    повідомлення піде без рядка про джерело, а не не піде взагалі.
+    """
+    kind, name = _source(notification)
     return NotificationPayload(
         type=notification.type,
         listing=notification.listing,
-        filter_name=notification.filter.name,
+        source_name=name,
+        source_kind=kind,
         photo_url=_first_photo(notification.listing),
         price_drop=_price_drop(notification),
+        price_shift=_price_shift(notification),
     )
+
+
+def _source(notification: Notification) -> tuple[NotificationSourceKind, str]:
+    """Хто породив подію — вид і назва, придатна для показу людині."""
+    if notification.watch is not None:
+        return NotificationSourceKind.WATCH, notification.watch.listing.title
+    if notification.filter is not None:
+        return NotificationSourceKind.FILTER, notification.filter.name
+    logger.warning(  # pragma: no cover — заборонено CHECK у схемі
+        "Подія %s без джерела: ні filter_id, ні watch_id", notification.id
+    )
+    return NotificationSourceKind.FILTER, ""
 
 
 def _price_drop(notification: Notification) -> PriceDrop | None:
@@ -509,6 +548,30 @@ def _price_drop(notification: Notification) -> PriceDrop | None:
             notification.event_key,
         )
     return drop
+
+
+def _price_shift(notification: Notification) -> PriceShift | None:
+    """Зміна ціни з ключа події `price_change` — і жодного зайвого запиту в базу.
+
+    Дослівно те саме рішення, що в `_price_drop()` вище, і навмисно те саме:
+    подія стеження несе обидві ціни в `event_key`, канал складає «було →
+    стало», не питаючи ні зліпків, ні сусідніх сповіщень.
+
+    Нечитабельний ключ — **не привід не доставити**: повідомлення піде в
+    загальному вигляді (з поточною ціною й без напрямку), а рядок у лозі
+    покаже, що саме зламалося. Мовчазна втрата сповіщення коштувала б людині
+    більше, ніж повідомлення без цінового блоку.
+    """
+    if notification.type is not NotificationType.PRICE_CHANGE:
+        return None
+    shift = PriceShift.parse(notification.event_key)
+    if shift is None:
+        logger.warning(
+            "Подія %s: ключ зміни ціни %r не читається — шлю як звичайне сповіщення",
+            notification.id,
+            notification.event_key,
+        )
+    return shift
 
 
 def _first_photo(listing: Listing) -> str | None:

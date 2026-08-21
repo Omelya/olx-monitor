@@ -33,7 +33,14 @@ export interface HistoryQuery {
 
 export type SearchParams = Record<string, string | string[] | undefined>;
 
-const TYPES = ["new_listing", "price_drop"] as const satisfies NotificationType[];
+const TYPES = [
+  "new_listing",
+  "price_drop",
+  "price_change",
+  "content_change",
+  "listing_removed",
+  "listing_restored",
+] as const satisfies NotificationType[];
 const LISTING_STATUSES = ["active", "removed", "unknown"] as const satisfies ListingStatus[];
 const CHANGES = ["any", "price", "description"] as const satisfies ListingChange[];
 const DELIVERY_STATUSES = ["pending", "sent", "failed"] as const satisfies DeliveryStatus[];
@@ -134,6 +141,12 @@ export interface HistoryView extends Narrowing {
  * оголошення, ціна яких розійшлася з надісланою вже потім (`changed`), і про
  * це ми не писали нікому. Сплутати їх легко, тому вони й сусіди: різницю видно
  * одразу, щойно перемкнути.
+ *
+ * ⚠️ Чотири чипси стеження («Ціна у стеженні», «Знято», «Повернулося», «Опис у
+ * стеженні») названі саме так, а не «Ціна змінилася» й «Опис змінено»: два
+ * останні імені вже зайняті зрізами `changed`, і два різні чипси з однаковим
+ * підписом означали б, що людина навмання тисне то один, то другий. Слово
+ * «стеження» тут — не прикраса, а єдине, що їх розрізняє.
  */
 export const HISTORY_VIEWS: readonly HistoryView[] = [
   { id: "all", label: "Усі", type: null, listingStatus: null, changed: null, deliveryStatus: null },
@@ -141,6 +154,38 @@ export const HISTORY_VIEWS: readonly HistoryView[] = [
     id: "price_drop",
     label: "Ціна впала",
     type: "price_drop",
+    listingStatus: null,
+    changed: null,
+    deliveryStatus: null,
+  },
+  {
+    id: "price_change",
+    label: "Ціна у стеженні",
+    type: "price_change",
+    listingStatus: null,
+    changed: null,
+    deliveryStatus: null,
+  },
+  {
+    id: "listing_removed",
+    label: "Знято",
+    type: "listing_removed",
+    listingStatus: null,
+    changed: null,
+    deliveryStatus: null,
+  },
+  {
+    id: "listing_restored",
+    label: "Повернулося",
+    type: "listing_restored",
+    listingStatus: null,
+    changed: null,
+    deliveryStatus: null,
+  },
+  {
+    id: "content_change",
+    label: "Опис у стеженні",
+    type: "content_change",
     listingStatus: null,
     changed: null,
     deliveryStatus: null,

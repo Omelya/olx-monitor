@@ -24,7 +24,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
 
-from app.models import ChannelType, Listing, NotificationChannel, NotificationType
+from app.models import (
+    ChannelType,
+    Listing,
+    NotificationChannel,
+    NotificationSourceKind,
+    NotificationType,
+)
+from app.notifications import PriceShift
 from app.services.price_drop import PriceDrop
 
 
@@ -36,17 +43,31 @@ class NotificationPayload:
     по-своєму (Telegram — HTML із фото, пошта — лист), а `photo_url` — окремо:
     у async SQLAlchemy звернення до незавантаженого зв'язку це не «повільніше»,
     а виняток. Хто робив запит, той і вирішив, що підвантажив.
+
+    **Джерело — пара «назва + вид», а не сама назва.** Подію породжує або
+    фільтр, або стеження за окремим оголошенням, і канал пише про них різне:
+    «🔎 Фільтр «Смартфони»» проти «👁 Стеження». Виводити це з тексту назви
+    (порожня — значить стеження?) означало б вгадувати, тому вид приходить
+    машиночитно — рівно як `seller_is_business` у `ListingView`.
     """
 
     type: NotificationType
     listing: Listing
-    filter_name: str
+    #: Ім'я фільтра або заголовок оголошення, за яким стежать: у стеження
+    #: власного імені немає й не планується (`app/models/listing_watch.py`).
+    source_name: str
+    source_kind: NotificationSourceKind
     photo_url: str | None = None
     #: Про яке падіння йдеться — лише для `price_drop`. Обидві ціни приходять
     #: із самої події (`notifications.event_key`), а не з поточного стану
     #: оголошення: воно могло подешевшати ще раз, поки подія стояла в черзі, а
     #: повідомлення має відповідати тому, що ми вирішили надіслати.
     price_drop: PriceDrop | None = None
+    #: Про яку зміну ціни йдеться — лише для `price_change` (подія стеження).
+    #: Окреме поле від `price_drop`, бо це різні події: там падіння у фільтра з
+    #: порогами проти спаму, тут зміна в **будь-який** бік у стеження. Ціни так
+    #: само приходять із самої події, а не з оголошення.
+    price_shift: PriceShift | None = None
 
 
 class ChannelSender(Protocol):

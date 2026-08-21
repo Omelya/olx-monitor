@@ -25,6 +25,24 @@ export interface ApiFailure {
   /** Текст для людини, українською. */
   message: string;
   fieldErrors: FieldErrors;
+  /**
+   * Секунди із заголовка `Retry-After` — тільки для 429.
+   *
+   * У тілі відповіді його немає: бекенд віддає його заголовком
+   * (`app/core/rate_limit.py`), тож заповнюється він там, де під рукою є сама
+   * `Response`. Без нього «забагато спроб» довелося б показувати без єдиного,
+   * що людині справді потрібно, — коли можна повторити.
+   */
+  retryAfter?: number;
+}
+
+/** `Retry-After` у секундах. Дата замість числа й будь-яке сміття — `undefined`. */
+export function parseRetryAfter(header: string | null): number | undefined {
+  if (!header) {
+    return undefined;
+  }
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
 }
 
 const NETWORK_FAILURE_MESSAGE =

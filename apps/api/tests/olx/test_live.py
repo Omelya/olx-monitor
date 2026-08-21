@@ -26,6 +26,7 @@ import pytest
 from app.olx import OfferLiveness, OlxClient
 from app.olx.client import _OFFERS_PATH
 from app.olx.errors import OlxBadRequestError
+from app.olx.links import encode_offer_id, parse_offer_id
 from app.olx.models import SearchPage
 from app.olx.params import build_search_params
 from app.schemas.dictionary import CategoryFilterKind, CategoryFilterValueType
@@ -408,6 +409,58 @@ async def test_live_distance_without_city_is_rejected_loudly() -> None:
                 await olx._get_json(_OFFERS_PATH, query)
             assert excinfo.value.status_code == 400
             assert "Distance without location not allowed" in excinfo.value.body_excerpt
+
+
+async def test_live_link_decoding_matches_real_offer_ids() -> None:
+    """Схема кодування id у публічному URL ще та сама — головний детектор.
+
+    Офлайн-тести доводять лише, що ми правильно розбираємо **збережений**
+    корпус. Якщо OLX колись змінить алфавіт кодування, зловити це можна
+    тільки так: беремо свіжу видачу, і для кожного оголошення звіряємо id,
+    який дає розбір його ж `url`, з id із тіла відповіді.
+
+    Живої видачі тут достатньо, і це навмисно дешевше за окремий
+    `check_offer()` на кожне оголошення: пари `url`/`id` вже лежать в одній
+    відповіді, і зайвих запитів у чужий продакшн не треба.
+    """
+    params = build_search_params(FilterParams(category_id=SMARTPHONES_CATEGORY))
+
+    async with OlxClient() as olx:
+        payload = await olx._get_json(_OFFERS_PATH, {**params, "limit": "30"})
+
+    offers = payload["data"] if isinstance(payload, dict) else []
+    assert offers, "видача порожня — звіряти нема на чому"
+
+    for offer in offers:
+        url, offer_id = offer["url"], offer["id"]
+        assert parse_offer_id(url) == offer_id, (
+            f"розбір {url} дав інший id, ніж {offer_id}: схема кодування OLX змінилася"
+        )
+        # І зворотний бік: id має кодуватися рівно в той код, що в URL.
+        assert f"-ID{encode_offer_id(offer_id)}.html" in url
+
+
+async def test_live_decoded_id_resolves_via_check_offer() -> None:
+    """Id, дістаний із посилання, справді резолвиться в OLX.
+
+    Найближче до сценарію користувача: людина вставляє посилання, ми дістаємо
+    з нього id і йдемо ним у API. Оголошення беремо зі свіжої видачі, а не
+    прибиваємо константою, — інакше тест зламався б, щойно конкретне
+    оголошення закриють.
+    """
+    params = build_search_params(FilterParams(category_id=SMARTPHONES_CATEGORY))
+
+    async with OlxClient() as olx:
+        payload = await olx._get_json(_OFFERS_PATH, {**params, "limit": "1"})
+        offers = payload["data"] if isinstance(payload, dict) else []
+        assert offers, "видача порожня — звіряти нема на чому"
+
+        offer_id = parse_offer_id(offers[0]["url"])
+        check = await olx.check_offer(offer_id)
+
+    assert check.liveness is OfferLiveness.ACTIVE
+    assert check.offer is not None
+    assert check.offer.id == offer_id
 
 
 def _visible_total(payload: object) -> int | None:

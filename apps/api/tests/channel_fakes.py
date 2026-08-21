@@ -12,15 +12,23 @@ from dataclasses import dataclass
 from typing import Final
 
 from app.channels import NotificationPayload
-from app.models import ChannelType, NotificationChannel
+from app.models import ChannelType, NotificationChannel, NotificationType
+from app.notifications import PriceShift
 
 
 @dataclass(frozen=True, slots=True)
 class SentPayload:
-    """Одна відправка, як її побачив канал."""
+    """Одна відправка, як її побачив канал.
+
+    `event_type` і `price_shift` тут не для краси: саме за ними видно, що
+    доставка передала каналу подію такою, якою вона лежить у базі, а не
+    звела все до «знайшли нове».
+    """
 
     destination: str
     title: str
+    event_type: NotificationType | None = None
+    price_shift: PriceShift | None = None
 
 
 class FakeChannelSender:
@@ -52,7 +60,19 @@ class FakeChannelSender:
         return self._max_messages_per_run
 
     def destination(self, channel: NotificationChannel) -> str | None:
-        value = channel.config.get("address") if channel.config else None
+        """Адреса з `config` — тим самим ключем, що й справжня пошта.
+
+        ⚠️ **`email`, а не власний вигаданий ключ.** Раніше тут читалося
+        `config["address"]` — ключ, якого `ChannelService` у конфіг не кладе
+        ніколи (`docs/schema.md`: `{"email_address_id", "email",
+        "unsubscribe_token"}`). Наслідок був не «трохи неточно»: спільний
+        `tests/delivery_helpers.py::make_email_channel` збирає канал так, як
+        його лишає підтвердження адреси, і фейк на ньому мовчки віддавав
+        `None`, тобто «канал не налаштований». Тестам доводилося тримати власні
+        копії конструктора з ключем `address` — і перевіряли вони доставку на
+        даних, яких у проді не буває.
+        """
+        value = channel.config.get("email") if channel.config else None
         return str(value) if value else None
 
     async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:
@@ -62,4 +82,11 @@ class FakeChannelSender:
             raise error
         destination = self.destination(channel)
         assert destination is not None
-        self.sent.append(SentPayload(destination=destination, title=payload.listing.title))
+        self.sent.append(
+            SentPayload(
+                destination=destination,
+                title=payload.listing.title,
+                event_type=payload.type,
+                price_shift=payload.price_shift,
+            )
+        )

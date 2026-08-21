@@ -520,13 +520,19 @@ class FilterPoller:
                     for item in items
                 ]
             )
+            # `index_where` обов'язковий: `uq_notifications_event` став
+            # **частковим** (`WHERE filter_id IS NOT NULL`), відколи джерелом
+            # події може бути стеження, а не лише фільтр. Без повторення умови
+            # PostgreSQL не впізнає індекс і падає з «no unique or exclusion
+            # constraint matching the ON CONFLICT specification».
             .on_conflict_do_nothing(
                 index_elements=[
                     Notification.filter_id,
                     Notification.listing_id,
                     Notification.type,
                     Notification.event_key,
-                ]
+                ],
+                index_where=Notification.filter_id.isnot(None),
             )
             .returning(Notification.listing_id)
         )

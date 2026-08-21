@@ -25,6 +25,12 @@
 закреслене «було», нове «стало» і різниця в грошах та відсотках. Решта рядків
 однакова навмисно: людина щодня читає той самий макет, і зміна в ньому має
 означати зміну по суті, а не інший шаблон.
+
+**Джерело — той самий випадок різниці по суті.** Рядок про фільтр («🔎 Фільтр:
+«Смартфони»») для стеження був би неправдою, тому в стеження свій рядок і своя
+позначка («👁 Стеження»), а решта макета не змінюється жодним символом. Що саме
+породило подію, повідомлення не вгадує за текстом назви: це приходить
+машиночитно в `ListingView.source_kind`.
 """
 
 from __future__ import annotations
@@ -34,12 +40,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from app.core.config import settings
-from app.models import Listing
+from app.models import Listing, NotificationSourceKind, NotificationType
 from app.notifications import (
     ListingView,
+    Price,
+    PriceShift,
     build_listing_view,
+    event_mark,
+    event_title,
     format_amount,
     format_percent,
+    removal_notice,
     shorten,
 )
 
@@ -68,33 +79,42 @@ class TelegramMessage:
 def build_listing_message(
     listing: Listing,
     *,
-    filter_name: str,
+    source_name: str,
+    source_kind: NotificationSourceKind,
     photo_url: str | None = None,
     price_drop: PriceDrop | None = None,
+    event_type: NotificationType = NotificationType.NEW_LISTING,
+    price_shift: PriceShift | None = None,
 ) -> TelegramMessage:
     """Сповіщення про одне оголошення.
 
-    `price_drop` перемикає повідомлення з «знайшли нове» на «подешевшало»:
-    інша перша позначка й інший ціновий блок — було, стало, різниця. Решта
-    рядків та сама, і це навмисно: людина читає той самий формат, а не два
-    різні.
+    Подія вирішує рівно три речі: першу позначку, підпис під заголовком і
+    ціновий блок. Решта рядків — місце, продавець, час, посилання — та сама
+    для всіх шести типів, і це навмисно: людина щодня читає той самий макет,
+    і зміна в ньому має означати зміну по суті.
+
+    `price_drop` — падіння у фільтра, `price_shift` — зміна у стеження (там
+    напрямок буває будь-який). Обидва несуть ціни **з події**, а не поточні:
+    подія могла постояти в черзі.
     """
     view = build_listing_view(
         listing,
-        filter_name=filter_name,
+        source_name=source_name,
+        source_kind=source_kind,
         photo_url=photo_url,
         description_limit=settings.telegram_description_max_chars,
     )
     photo = view.photo_url
+    event = _Event(type=event_type, drop=price_drop, shift=price_shift)
 
-    text = _render(view, with_description=True, drop=price_drop)
+    text = _render(view, with_description=True, event=event)
     if photo is not None and len(text) > CAPTION_LIMIT:
-        text = _render(view, with_description=False, drop=price_drop)
+        text = _render(view, with_description=False, event=event)
     if photo is not None and len(text) > CAPTION_LIMIT:
         # Не влазить навіть без опису — картинка дорожча за повідомлення.
         photo = None
     if len(text) > MESSAGE_LIMIT:  # pragma: no cover — заголовок у 4 КБ
-        text = _minimal(view, drop=price_drop)
+        text = _minimal(view, event=event)
     return TelegramMessage(text=text, photo_url=photo)
 
 
@@ -112,10 +132,14 @@ def build_test_message() -> TelegramMessage:
 # ──────────────────────────────── збірка ────────────────────────────────
 
 
-def _render(view: ListingView, *, with_description: bool, drop: PriceDrop | None) -> str:
+def _render(view: ListingView, *, with_description: bool, event: _Event) -> str:
     """Тіло повідомлення. Порядок рядків — від найважливішого до довідкового."""
-    lines = [f"{_mark(drop)} <b>{_escape(view.title)}</b>", ""]
-    lines.extend(_price_lines(view, drop))
+    lines = [f"{event.mark} <b>{_escape(view.title)}</b>", ""]
+    if event.title is not None:
+        # Підпис події стоїть під заголовком, а не замість нього: людина шукає
+        # очима саме оголошення, а «що з ним сталося» читає другим рухом.
+        lines.append(f"<b>{_escape(event.title)}</b>")
+    lines.extend(_price_lines(view, event.drop, event.shift))
 
     if view.location:
         lines.append(f"📍 {_escape(view.location)}")
@@ -126,7 +150,11 @@ def _render(view: ListingView, *, with_description: bool, drop: PriceDrop | None
     if view.published:
         lines.append(f"🕒 {_escape(view.published)}")
 
-    lines.append(f"🔎 Фільтр: «{_escape(view.filter_name)}»")
+    lines.append(_source_line(view))
+
+    notice = event.notice
+    if notice is not None:
+        lines.extend(["", f"<i>{_escape(notice)}</i>"])
 
     if with_description and view.description:
         lines.extend(["", _escape(view.description)])
@@ -135,32 +163,94 @@ def _render(view: ListingView, *, with_description: bool, drop: PriceDrop | None
     return "\n".join(lines)
 
 
-def _minimal(view: ListingView, *, drop: PriceDrop | None) -> str:
+def _minimal(view: ListingView, *, event: _Event) -> str:
     """Аварійний варіант: заголовок, ціна й посилання — і нічого більше.
 
-    Ціна лишається навіть тут: у повідомленні про падіння вона і є весь сенс,
-    а без неї «ціна впала» перетворюється на загадку.
+    Ціна лишається навіть тут: у повідомленні про зміну вона і є весь сенс, а
+    без неї «ціна впала» перетворюється на загадку. З тієї ж причини лишається
+    підпис події: без нього «оголошення знято» не відрізнити від новинки.
     """
-    price = "\n".join(_price_lines(view, drop))
+    price = "\n".join(_price_lines(view, event.drop, event.shift))
+    title = f"<b>{_escape(event.title)}</b>\n\n" if event.title is not None else ""
     return (
-        f"{_mark(drop)} <b>{_escape(shorten(view.title, 60))}</b>\n\n"
+        f"{event.mark} <b>{_escape(shorten(view.title, 60))}</b>\n\n"
+        f"{title}"
         f"{price}\n\n"
         f'<a href="{_escape_attr(view.url)}">Відкрити на OLX</a>'
     )
 
 
-def _mark(drop: PriceDrop | None) -> str:
-    """Перша позначка повідомлення — єдине, що видно ще до тексту."""
-    return "📉" if drop is not None else "🆕"
+def _source_line(view: ListingView) -> str:
+    """Звідки прийшло сповіщення — рядок, який у двох джерел різний.
+
+    Для стеження рядок «🔎 Фільтр: «Смартфони»» був би просто неправдою:
+    жодного фільтра там немає, є оголошення, яке людина обрала сама, і
+    підставляти в шаблон фільтра його заголовок означало б показати те саме
+    двічі — вгорі як заголовок, унизу як «фільтр».
+
+    Це той самий принцип, що й у двох типів події (див. докстрінг модуля):
+    різниця в макеті означає різницю по суті, а не інший шаблон під ті самі
+    дані. Тому позначка й слово свої, а місце в повідомленні — те саме.
+    """
+    if view.source_kind is NotificationSourceKind.WATCH:
+        return "👁 Стеження за оголошенням"
+    return f"🔎 Фільтр: «{_escape(view.source_name)}»"
 
 
-def _price_lines(view: ListingView, drop: PriceDrop | None) -> list[str]:
-    """Ціновий блок: одна ціна для новинки, «було → стало» для падіння.
+@dataclass(frozen=True, slots=True)
+class _Event:
+    """Подія в тому вигляді, в якому її малює це повідомлення.
+
+    Три поля разом відповідають на єдине питання «що саме сталося», і тримати
+    їх укупі дешевше, ніж протягувати три аргументи крізь `_render`,
+    `_minimal` і `_price_lines`.
+    """
+
+    type: NotificationType
+    drop: PriceDrop | None = None
+    shift: PriceShift | None = None
+
+    @property
+    def mark(self) -> str:
+        """Перша позначка повідомлення — єдине, що видно ще до тексту."""
+        if self.drop is not None:
+            return "📉"
+        return event_mark(self.type, self.shift)
+
+    @property
+    def title(self) -> str | None:
+        """Підпис під заголовком. `None` — подія його не потребує."""
+        if self.drop is not None:
+            # Макет «ціна впала» ця задача не міняє: там про подію каже
+            # позначка й ціновий блок, і другий підпис був би повтором.
+            return None
+        return event_title(self.type, self.shift)
+
+    @property
+    def notice(self) -> str | None:
+        """Рядок, який людина не вгадає сама, — поки що лише про відстрочку."""
+        if self.type is NotificationType.LISTING_REMOVED:
+            return removal_notice()
+        return None
+
+
+def _price_lines(
+    view: ListingView, drop: PriceDrop | None, shift: PriceShift | None = None
+) -> list[str]:
+    """Ціновий блок: одна ціна для новинки, «було → стало» для зміни.
 
     Для падіння показуються ціни **з події**, а не поточна ціна оголошення:
     подія могла постояти в черзі, а обіцяти в повідомленні одне число і
-    показувати інше — гірше, ніж запізнитися на хвилину.
+    показувати інше — гірше, ніж запізнитися на хвилину. Те саме правило й для
+    `shift`: обидві ціни приходять із `notifications.event_key`.
+
+    Джерел зміни два, бо подій дві: `drop` — «ціна впала» у фільтра (там
+    напрямок один і гарантований), `shift` — «ціна змінилася» у стеження, де
+    напрямок буває будь-який. Блок один навмисно: людина читає ті самі два
+    рядки, а різницю по суті несе стрілка й слово.
     """
+    if shift is not None:
+        return _shift_lines(view, shift)
     if drop is None:
         return [f"💰 {_escape(view.price)}"]
     was = _escape(format_amount(drop.was, drop.currency))
@@ -170,6 +260,42 @@ def _price_lines(view: ListingView, drop: PriceDrop | None) -> list[str]:
         f"💰 <s>{was}</s> → <b>{now}</b>",
         f"🔻 Дешевше на {amount} ({format_percent(drop.percent)}%)",
     ]
+
+
+def _shift_lines(view: ListingView, shift: PriceShift) -> list[str]:
+    """«Було → стало» зі стеження — з різницею, коли її є з чого рахувати.
+
+    Другий рядок з'являється лише для порівнянних цін: при зміні валюти або
+    коли ціни з одного боку не було, будь-яка «різниця» була б вигаданим
+    числом (те саме правило, що в `PriceDrop.between()`).
+    """
+    was = _escape(_side(shift.was, view))
+    now = _escape(_side(shift.now, view))
+    lines = [f"💰 <s>{was}</s> → <b>{now}</b>"]
+
+    amount = shift.amount
+    percent = shift.percent
+    if amount is None or percent is None or amount == 0:
+        return lines
+
+    money = _escape(format_amount(amount, shift.now.currency))
+    if shift.is_rise:
+        lines.append(f"🔺 Дорожче на {money} ({format_percent(percent)}%)")
+    else:
+        lines.append(f"🔻 Дешевше на {money} ({format_percent(percent)}%)")
+    return lines
+
+
+def _side(price: Price, view: ListingView) -> str:
+    """Одна сторона «було → стало». Ціни не було — так і кажемо.
+
+    `view.price` тут не годиться: це ціна **зараз**, а сторони беруться з
+    події (див. `_price_lines`). Порожній рядок замість «Ціни не було»
+    перетворив би блок на «💰 <s></s> → 500 грн» — тобто на загадку.
+    """
+    if price.amount is None:
+        return "Ціни не було"
+    return format_amount(price.amount, price.currency)
 
 
 def _escape(value: str) -> str:

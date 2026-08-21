@@ -18,6 +18,14 @@ LIMIT 1)`: Postgres виконує його як пошук по індексу
 `LEFT JOIN`, а не `JOIN`: оголошення без жодного зліпка (або без фото) — це
 нормальний рядок історії, а не привід зникнути з видачі.
 
+**Джерело події — теж `LEFT JOIN`, і це не косметика.** Подію породжує або
+фільтр, або стеження за окремим оголошенням, і рівно одне з двох посилань
+непорожнє (`CHECK (num_nonnulls(filter_id, watch_id) = 1)`). Внутрішнє
+з'єднання з `filters` викидало б усі події стеження — і не помилкою, а
+**мовчки**: ні рядка на сторінці, ні одиниці в `total`. Тому обидва з'єднання
+зовнішні, а що саме віддати у `source`, вирішує `_source()` за тим, яке з
+посилань заповнене.
+
 Прапорці «ціна змінилася» / «опис змінено» рахує теж SQL — бо за ними ще й
 фільтрують, а фільтрувати вже завантажену сторінку означало б зламати
 пагінацію: користувач попросив би 20 рядків, а отримав три.
@@ -45,9 +53,11 @@ from typing import Any
 from sqlalchemy import ColumnElement, Row, Select, and_, func, or_, select, true
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import LateralFromClause
 
 from app.models import (
+    REMOVED_GRACE_PERIOD_SECONDS,
     DeliveryFailure,
     DeliveryStatus,
     Filter,
@@ -55,21 +65,24 @@ from app.models import (
     ListingPhoto,
     ListingSnapshot,
     ListingStatus,
+    ListingWatch,
     Notification,
     NotificationDelivery,
+    NotificationSourceKind,
     NotificationType,
 )
+from app.notifications import PriceShift
 from app.olx import render_photo_url
 from app.schemas.notification import (
     CARD_PHOTO_SIZE,
     DEFAULT_PAGE_SIZE,
     ListingChange,
     NotificationDeliveryRead,
-    NotificationFilterRef,
     NotificationListing,
     NotificationPage,
     NotificationPriceDrop,
     NotificationRead,
+    NotificationSourceRef,
 )
 from app.services.filters import FilterService
 from app.services.price_drop import PriceDrop
@@ -300,6 +313,12 @@ def _page(
     """
     photo = _first_photo()
     deliveries = _deliveries()
+    # Оголошення, за яким стежать, — окремий псевдонім `listings`: назви в
+    # стеження своєї немає, і показуємо ми заголовок саме його оголошення, а не
+    # того, якого стосується подія. Зараз це той самий рядок, але зв'язувати
+    # відповідь із цим збігом означало б покластися на те, чого схема не
+    # обіцяє.
+    watched = aliased(Listing, name="watched_listing")
     return (
         select(
             Notification.id,
@@ -311,6 +330,8 @@ def _page(
             deliveries.c.details.label("deliveries"),
             Filter.id.label("filter_id"),
             Filter.name.label("filter_name"),
+            ListingWatch.id.label("watch_id"),
+            watched.title.label("watch_name"),
             Listing.id.label("listing_id"),
             Listing.olx_id,
             Listing.title,
@@ -326,7 +347,12 @@ def _page(
             _description_changed(snapshot).label("description_changed"),
         )
         .join(Listing, Listing.id == Notification.listing_id)
-        .join(Filter, Filter.id == Notification.filter_id)
+        # `outerjoin`, а не `join`: подія стеження не має фільтра взагалі, і
+        # внутрішнє з'єднання викидало б її зі сторінки **мовчки** — ні рядка,
+        # ні лічильника, ні помилки.
+        .outerjoin(Filter, Filter.id == Notification.filter_id)
+        .outerjoin(ListingWatch, ListingWatch.id == Notification.watch_id)
+        .outerjoin(watched, watched.id == ListingWatch.listing_id)
         .outerjoin(snapshot, true())
         .outerjoin(photo, true())
         .outerjoin(deliveries, true())
@@ -350,7 +376,7 @@ def _to_read(row: Row[Any]) -> NotificationRead:
         sent_at=row.sent_at,
         failure=_failure(row.delivery_status, deliveries),
         deliveries=deliveries,
-        filter=NotificationFilterRef(id=row.filter_id, name=row.filter_name),
+        source=_source(row),
         listing=NotificationListing(
             id=row.listing_id,
             olx_id=row.olx_id,
@@ -371,31 +397,75 @@ def _to_read(row: Row[Any]) -> NotificationRead:
         price_changed=row.price_changed,
         description_changed=row.description_changed,
         price_drop=_price_drop(row.type, row.event_key),
+        # Відстрочку обіцяє рівно одна подія — див. поле в `NotificationRead`.
+        removed_grace_period_seconds=(
+            REMOVED_GRACE_PERIOD_SECONDS if row.type is NotificationType.LISTING_REMOVED else None
+        ),
+    )
+
+
+def _source(row: Row[Any]) -> NotificationSourceRef:
+    """Джерело події — те з двох, що в рядку заповнене.
+
+    Порядок перевірки ролі не грає: `CHECK (num_nonnulls(filter_id, watch_id)
+    = 1)` гарантує, що непорожнє рівно одне. `watch_name` — заголовок
+    оголошення, за яким стежать: власного імені в стеження немає
+    (`app/models/listing_watch.py`).
+    """
+    if row.watch_id is not None:
+        return NotificationSourceRef(
+            kind=NotificationSourceKind.WATCH, id=row.watch_id, name=row.watch_name or ""
+        )
+    return NotificationSourceRef(
+        kind=NotificationSourceKind.FILTER, id=row.filter_id, name=row.filter_name
     )
 
 
 def _price_drop(
     notification_type: NotificationType, event_key: str
 ) -> NotificationPriceDrop | None:
-    """Падіння ціни з ключа події — без жодного додаткового запиту.
+    """Зміна ціни з ключа події — без жодного додаткового запиту.
 
-    Подія «ціна впала» несе обидві ціни в собі (`app/services/price_drop.py`),
-    тож рядок історії показує рівно те, що поїхало в канал. Ключ, який не
-    читається (створений старішим кодом або руками), — не привід зламати
-    сторінку: подія лишається в історії без подробиць.
+    Подія несе обидві ціни в собі (`app/services/price_drop.py` для фільтра,
+    `app/services/watches.py` для стеження), тож рядок історії показує рівно
+    те, що поїхало в канал. Ключ, який не читається (створений старішим кодом
+    або руками), — не привід зламати сторінку: подія лишається в історії без
+    подробиць.
+
+    Подій тут дві, і читаються вони різними розборами. `price_drop` — падіння
+    у фільтра, де обидві ціни є завжди. `price_change` — зміна у стеження, де
+    напрямок будь-який, а ціни з одного боку може не бути зовсім; саме тому
+    `PriceShift`, а не `PriceDrop` (чому типів два — у докстрінгу
+    `app/notifications/events.py`).
     """
-    if notification_type is not NotificationType.PRICE_DROP:
-        return None
-    drop = PriceDrop.parse(event_key)
-    if drop is None:
-        return None
-    return NotificationPriceDrop(
-        was=drop.was,
-        now=drop.now,
-        currency=drop.currency,
-        amount=drop.amount,
-        percent=drop.percent,
-    )
+    if notification_type is NotificationType.PRICE_DROP:
+        drop = PriceDrop.parse(event_key)
+        if drop is None:
+            return None
+        return NotificationPriceDrop(
+            was=drop.was,
+            now=drop.now,
+            currency=drop.currency,
+            amount=drop.amount,
+            percent=drop.percent,
+        )
+
+    if notification_type is NotificationType.PRICE_CHANGE:
+        shift = PriceShift.parse(event_key)
+        if shift is None:
+            return None
+        return NotificationPriceDrop(
+            was=shift.was.amount,
+            now=shift.now.amount,
+            currency=shift.now.currency,
+            # Валюта «було» їде окремо лише тоді, коли вона інша: інакше клієнт
+            # мусив би щоразу порівнювати два поля, які майже завжди рівні.
+            was_currency=shift.was.currency if shift.currency_changed else None,
+            amount=shift.amount,
+            percent=shift.percent,
+        )
+
+    return None
 
 
 def _failure(

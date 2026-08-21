@@ -31,6 +31,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+# Імпорт саме модуля помилок, а не пакета `app.olx`: пакет тягне за собою
+# клієнт з httpx і розбір довідників, а тут потрібен лише клас винятку.
+from app.olx.errors import OlxLinkError
+
 logger = logging.getLogger(__name__)
 
 
@@ -219,6 +223,22 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def _handle_api_error(_request: Request, exc: APIError) -> JSONResponse:
         return exc.to_response()
 
+    @app.exception_handler(OlxLinkError)
+    async def _handle_olx_link_error(_request: Request, exc: OlxLinkError) -> JSONResponse:
+        """Нерозібране посилання на оголошення → 422 **зі своїм кодом на причину**.
+
+        Обробник, а не `APIError`-підклас, бо `OlxLinkError` живе в
+        `app/olx/errors.py` — поруч із самим розбором, який про HTTP не знає
+        нічого (`parse_offer_id` — чиста функція без мережі й БД). Переклад у
+        відповідь — робота цього шару, і вона тут одна на всі п'ять причин.
+
+        ⚠️ Коди навмисно **не злипаються** в спільне «невірне посилання»:
+        `olx_link_not_an_offer` («скопійована сторінка пошуку») і
+        `olx_link_foreign_country` («це польський OLX») лікуються по-різному, і
+        одне повідомлення на обидва випадки не сказало б людині, що робити.
+        """
+        return _json_error(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.code, exc.message)
+
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(
         _request: Request, exc: RequestValidationError
@@ -286,16 +306,30 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
         "Ресурс не знайдено",
         {"code": "filter_not_found", "message": "Фільтр не знайдено", "details": None},
     ),
+    # Кодів на цей статус багато: ліміти (`active_filter_limit_reached`,
+    # `watch_limit_reached`), дублі (`watch_already_exists`) і стан чужого
+    # ресурсу, через який дія неможлива (`watch_listing_gone`,
+    # `watch_listing_not_found`, `watch_deleted`, `watch_no_notifications`).
     status.HTTP_409_CONFLICT: (
-        "Конфлікт стану ресурсу",
+        "Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, "
+        "`watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного "
+        "лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) "
+        "і `watch_listing_not_found` (404, id не резолвиться); стан стеження — "
+        "`watch_deleted`, `watch_no_notifications`",
         {
             "code": "active_filter_limit_reached",
             "message": "Досягнуто ліміт активних фільтрів (20).",
             "details": None,
         },
     ),
+    # Той самий випадок, що й у 429/503: один статус — кілька кодів. Крім
+    # загального `validation_error` (помилки полів) сюди приходять п'ять
+    # кодів розбору посилання з `POST /watches`, і вони навмисно роздільні:
+    # «скопійована сторінка пошуку» і «це польський OLX» лікуються по-різному.
     status.HTTP_422_UNPROCESSABLE_CONTENT: (
-        "Дані не пройшли валідацію",
+        "Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й "
+        "розбір посилання: `olx_link_empty`, `olx_link_not_olx`, "
+        "`olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code`",
         {
             "code": "validation_error",
             "message": "Дані не пройшли валідацію",
@@ -330,7 +364,8 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
     # (функції немає в цій конфігурації). Приклад у схемі один, тому решта
     # кодів названа в описі.
     status.HTTP_503_SERVICE_UNAVAILABLE: (
-        "Зовнішня залежність недоступна (`service_unavailable`) або функція "
+        "Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — "
+        "`watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція "
         "не налаштована на сервері (`telegram_not_configured`, `email_not_configured`)",
         {
             "code": "service_unavailable",

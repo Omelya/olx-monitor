@@ -398,6 +398,90 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/watches": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Список своїх стежень
+     * @description Тільки стеження власника токена, найновіші згори — **разом зі зрізом оголошення**: заголовок, ціна, валюта, стан, посилання й перше фото. Сторінка малюється без другого запиту, і сам список — теж один запит, а не один на рядок.
+     *
+     *     Пагінації немає навмисно, як і в `GET /filters`: кількість обмежена лімітом (50 активних), тож повний список — це один невеликий запит.
+     */
+    get: operations["list_watches"];
+    put?: never;
+    /**
+     * Створити стеження за оголошенням
+     * @description Приймає **посилання на оголошення olx.ua** — те саме, яке людина скопіювала з адресного рядка чи з кнопки «Поділитися». Приймається все, чим реально користуються: `www.`/`m.`/голий домен, зі схемою й без, з хвостом `?reason=…&utm_source=…`, а також голий код `ID10X2ds` або числовий id.
+     *
+     *     **Що відбувається далі.** Id закодований у самому посиланні, тож розбір офлайновий і безкоштовний. Потім ми **йдемо в OLX** переконатися, що оголошення існує, — без цього не знати ні його вмісту, ні того, чи є за чим стежити. Три наслідки:
+     *
+     *     * оголошення живе → зберігаємо його й заводимо стеження (**201**);
+     *     * OLX відповів `410` → **409** з кодом `watch_listing_gone`: оголошення вже зняте, стежити ні за чим;
+     *     * OLX відповів `404` → **409** з кодом `watch_listing_not_found`: такого оголошення він не знає — найімовірніше, помилка в посиланні. Це навмисно **різні** коди: `410` означає «точно було і зникло», а з `404` не випливає нічого.
+     *
+     *     Якщо OLX не відповів зовсім — **503** (`watch_olx_unavailable`), і це чесно: наш код справний, мовчить чужий API, і повторити за хвилину має сенс.
+     *
+     *     **Помилка в посиланні — 422, і код у кожної свій**: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country` (польський чи румунський OLX — id-простори країн не пов'язані, тому мовчки декодувати таке посилання не можна), `olx_link_not_an_offer` (сторінка пошуку чи категорії замість оголошення), `olx_link_bad_code`.
+     *
+     *     **Обмеження:** не більше **50** активних стежень (**409**, `watch_limit_reached`) і не двічі за одне оголошення (**409**, `watch_already_exists`; id наявного стеження — у `details`, щоб можна було запропонувати відкрити його).
+     *
+     *     ⚠️ Ендпоінт **обмежений за частотою** — парні виміри IP + користувач (30 на користувача і 60 на адресу за годину), бо кожен виклик коштує запиту в чужий API.
+     *
+     *     **Період — лише пресети**: 900, 3600, 21600, 86400 с (15 хв, 1 год, 6 год, 24 год). Інше значення — **422**. Діапазону, як у фільтрів, тут немає навмисно: одна перевірка стеження коштує **окремий запит в OLX** на кожне оголошення (фільтр читає видачу пачкою по 50), тож частоту звернень до чужого API задаємо ми, а не клієнт.
+     *
+     *     ⚠️ Потрібна **підтверджена пошта акаунта** — той самий гейт на створення, що й у фільтрів і каналів.
+     */
+    post: operations["create_watch"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/watches/{watch_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Одне стеження
+     * @description Повертає стеження за id — з тим самим зрізом оголошення, що й у списку.
+     *
+     *     Стеження іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     */
+    get: operations["read_watch"];
+    put?: never;
+    post?: never;
+    /**
+     * Видалити стеження
+     * @description Видаляє стеження назавжди. Разом з ним зникають його сповіщення (`notifications`) — це FK `ON DELETE CASCADE`. Саме **оголошення не видаляється**: `listings` спільні для всього сервісу, і за тим самим оголошенням цілком можуть стежити інші люди.
+     *
+     *     Стеження іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     */
+    delete: operations["delete_watch"];
+    options?: never;
+    head?: never;
+    /**
+     * Змінити стеження
+     * @description Часткове оновлення: період, три прапорці сповіщень і `is_active`. Не передане поле лишається як було — саме тому `PATCH`, а не `PUT`: полів мало, усі незалежні, а найчастіша дія — перемкнути один прапорець, і змушувати клієнта щоразу надсилати решту означало б повторити ту незручність, від якої фільтрам довелося рятуватися окремим маршрутом `/active`.
+     *
+     *     Зняти всі три прапорці не можна (**409**, `watch_no_notifications`): стеження, яке мовчить про все, — це витрачені запити в OLX і мовчання замість фічі.
+     *
+     *     ⚠️ **Стеження зі статусом `deleted`** (оголошення зникло й не повернулося за добу) приймає **тільки `is_active`**; спроба змінити період чи прапорці дає **409** з кодом `watch_deleted`. Перевірок у такого стеження більше не буде ніколи, тож мовчазне «ок» на новий період створювало б враження, що налаштування працює; але й глуха відмова на спробу **вимкнути** його була б гіршою — людині лишалося б тільки видалити рядок разом з історією.
+     *
+     *     **Період — лише пресети**: 900, 3600, 21600, 86400 с (15 хв, 1 год, 6 год, 24 год). Інше значення — **422**. Діапазону, як у фільтрів, тут немає навмисно: одна перевірка стеження коштує **окремий запит в OLX** на кожне оголошення (фільтр читає видачу пачкою по 50), тож частоту звернень до чужого API задаємо ми, а не клієнт.
+     *
+     *     Стеження іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
+     */
+    patch: operations["update_watch"];
+    trace?: never;
+  };
   "/channels": {
     parameters: {
       query?: never;
@@ -653,7 +737,9 @@ export interface paths {
      *
      *     У кожному рядку два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне чи знято, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
      *
-     *     Подій два типи, і `type` їх розрізняє: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна, і тоді в рядку є `price_drop` з обома цінами. ⚠️ `price_drop` (тип події) — це те, **про що ми сповістили**, а `price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не надсилалося.
+     *     Типів події шість, і `type` їх розрізняє. Від **фільтра**: `new_listing` — знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Від **стеження** за окремим оголошенням: `price_change` (ціна змінилася в будь-який бік), `content_change` (заголовок або опис), `listing_removed` (зняли з OLX — перевірка триває ще 24 години) і `listing_restored` (повернулося за цей час).
+     *
+     *     У подій про ціну (`price_drop` і `price_change`) у рядку є блок `price_drop` з обома цінами — тими самими, що поїхали в канал. ⚠️ Тип події — це те, **про що ми сповістили**, а `price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не надсилалося.
      *
      *     Ціна «на момент сповіщення» береться з найсвіжішого зліпка (`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.
      *
@@ -2119,28 +2205,6 @@ export interface components {
       failure?: components["schemas"]["DeliveryFailure"] | null;
     };
     /**
-     * NotificationFilterRef
-     * @description Фільтр, який знайшов оголошення, — рівно стільки, скільки треба списку.
-     * @example {
-     *       "id": 7,
-     *       "name": "iPhone 15"
-     *     }
-     */
-    NotificationFilterRef: {
-      /**
-       * Id
-       * @description Ідентифікатор фільтра
-       * @example 7
-       */
-      id: number;
-      /**
-       * Name
-       * @description Назва фільтра
-       * @example iPhone 15 у Києві до 20 000
-       */
-      name: string;
-    };
-    /**
      * NotificationListing
      * @description Оголошення **зараз** — те, чим воно стало після сповіщення.
      */
@@ -2246,13 +2310,24 @@ export interface components {
     };
     /**
      * NotificationPriceDrop
-     * @description Про яке саме падіння ми сповістили — «було → стало».
+     * @description Про яку саме зміну ціни ми сповістили — «було → стало».
      *
      *     Береться з самої події (`notifications.event_key`), а не з поточних цін:
      *     після сповіщення ціна могла змінитися ще раз, а рядок історії має
      *     показувати те, що ми справді надіслали. Різниця в грошах і відсотках
      *     рахується там же, де й для повідомлення в канал, — щоб веб і Telegram не
      *     округляли по-різному.
+     *
+     *     Блок обслуговує **дві** події, і межі в них різні. `price_drop` (фільтр) —
+     *     завжди падіння з обома цінами. `price_change` (стеження) — зміна в
+     *     будь-який бік, і там бувають випадки, яких у падіння не буває:
+     *     ціни не було з одного боку («віддам даром» → ціна) або продавець
+     *     перевиставив її в іншій валюті. Саме тому `was`/`now` необов'язкові, а
+     *     `amount`/`percent` — `null`, коли віднімати нема чого: вигадане число тут
+     *     гірше за його відсутність.
+     *
+     *     Напрямок клієнт визначає порівнянням `was` і `now`, а не окремим полем:
+     *     два джерела правди про одне й те саме розійшлися б.
      * @example {
      *       "amount": "1700.00",
      *       "currency": "UAH",
@@ -2264,16 +2339,16 @@ export interface components {
     NotificationPriceDrop: {
       /**
        * Was
-       * @description Ціна, про яку сповіщали до цього
+       * @description Ціна, про яку сповіщали до цього. `null` — ціни не було взагалі
        * @example 29500.00
        */
-      was: string;
+      was?: string | null;
       /**
        * Now
-       * @description Ціна, про яку сповістили тепер
+       * @description Ціна, про яку сповістили тепер. `null` — ціну прибрали
        * @example 27800.00
        */
-      now: string;
+      now?: string | null;
       /**
        * Currency
        * @description Валюта обох цін
@@ -2281,17 +2356,23 @@ export interface components {
        */
       currency?: string | null;
       /**
+       * Was Currency
+       * @description Валюта ціни «було», якщо вона відрізняється від `currency`. `null` — валюта не змінювалася, і тоді обидві ціни в `currency`.
+       * @example USD
+       */
+      was_currency?: string | null;
+      /**
        * Amount
-       * @description На скільки подешевшало
+       * @description На скільки змінилася — завжди додатне число; напрямок видно з `was` і `now`. `null` — віднімати нема чого (змінилася валюта або ціни не було).
        * @example 1700.00
        */
-      amount: string;
+      amount?: string | null;
       /**
        * Percent
-       * @description На скільки подешевшало у відсотках
+       * @description На скільки змінилася у відсотках. `null` — з тієї ж причини, що `amount`
        * @example 5.8
        */
-      percent: string;
+      percent?: string | null;
     };
     /**
      * NotificationRead
@@ -2313,10 +2394,6 @@ export interface components {
      *       ],
      *       "delivery_status": "sent",
      *       "description_changed": false,
-     *       "filter": {
-     *         "id": 7,
-     *         "name": "iPhone 15 у Києві до 20 000"
-     *       },
      *       "id": 512,
      *       "listing": {
      *         "currency": "UAH",
@@ -2330,6 +2407,11 @@ export interface components {
      *       "price_at_notification": "25000.00",
      *       "price_changed": true,
      *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "source": {
+     *         "id": 7,
+     *         "kind": "filter",
+     *         "name": "iPhone 15 у Києві до 20 000"
+     *       },
      *       "type": "new_listing"
      *     }
      */
@@ -2371,8 +2453,8 @@ export interface components {
        * @description Подробиці по кожному каналу — рядок на пару «подія × канал». Порожній список — подію ще не встигли розвести по каналах.
        */
       deliveries?: components["schemas"]["NotificationDeliveryRead"][];
-      /** @description Фільтр, який знайшов оголошення */
-      filter: components["schemas"]["NotificationFilterRef"];
+      /** @description Що породило подію: фільтр, який знайшов оголошення, або стеження за окремим оголошенням. Який саме — каже `source.kind`. */
+      source: components["schemas"]["NotificationSourceRef"];
       /** @description Оголошення в поточному стані */
       listing: components["schemas"]["NotificationListing"];
       /**
@@ -2399,8 +2481,72 @@ export interface components {
        * @example false
        */
       description_changed: boolean;
-      /** @description Про яке падіння ціни ми сповістили. `null` для всіх подій, крім `price_drop`. ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
+      /** @description Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` (падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
       price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
+      /**
+       * Removed Grace Period Seconds
+       * @description Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра.
+       *
+       *     `null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, яку дає саме ця подія («перевірятимемо ще 24 години»), і в решти рядків історії їй немає чого означати. Поле існує, щоб клієнт писав це число з відповіді, а не зі своєї копії константи: дублікат розсинхронізується мовчки, і побачить це тільки користувач.
+       * @example 86400
+       */
+      removed_grace_period_seconds?: number | null;
+    };
+    /**
+     * NotificationSourceKind
+     * @description Звідки взялася подія: фільтр чи стеження за оголошенням.
+     *
+     *     ⚠️ **Колонки під це немає й не треба.** Джерело вже записане в самому
+     *     рядку — заповненим `filter_id` або `watch_id`, і `CHECK (num_nonnulls(...)
+     *     = 1)` стежить, щоб рівно одне з них було непорожнім. Третя копія тієї ж
+     *     правди могла б розійтися з першими двома.
+     *
+     *     Тип потрібен там, де рядок уже покинув базу: у навантаженні для каналу
+     *     (`app/channels/base.py`), у фактах сповіщення (`app/notifications/
+     *     content.py`) і у відповіді історії (`app/schemas/notification.py`). Скрізь
+     *     там від нього залежить, що саме показати людині — «Фільтр «Смартфони»» чи
+     *     «Стеження», — і вгадувати це за текстом назви було б крихко. Той самий
+     *     прийом, що й `seller_is_business` у `ListingView` та `failure` у
+     *     `notification_deliveries`: машинам — значення, людям — текст поруч.
+     * @enum {string}
+     */
+    NotificationSourceKind: "filter" | "watch";
+    /**
+     * NotificationSourceRef
+     * @description Джерело події — фільтр або стеження, рівно стільки, скільки треба списку.
+     *
+     *     Одне посилання на два випадки, а не два необов'язкові поля: у кожної події
+     *     джерело рівно одне (`CHECK (num_nonnulls(filter_id, watch_id) = 1)`), і
+     *     пара «то одне заповнене, то інше» змусила б клієнта перевіряти обидва й
+     *     вигадувати, що показати, коли порожні обидва.
+     *
+     *     `kind` — машиночитний, і саме за ним клієнт обирає підпис і куди веде
+     *     посилання: `id` у фільтра і в стеження свій, зіставляти їх між собою не
+     *     можна.
+     * @example {
+     *       "id": 7,
+     *       "kind": "filter",
+     *       "name": "iPhone 15"
+     *     }
+     */
+    NotificationSourceRef: {
+      /**
+       * @description Що породило подію: `filter` — фільтр, `watch` — стеження за окремим оголошенням
+       * @example filter
+       */
+      kind: components["schemas"]["NotificationSourceKind"];
+      /**
+       * Id
+       * @description Ідентифікатор фільтра або стеження — залежно від `kind`
+       * @example 7
+       */
+      id: number;
+      /**
+       * Name
+       * @description Назва фільтра. Для стеження — заголовок оголошення: власного імені в стеження немає.
+       * @example iPhone 15 у Києві до 20 000
+       */
+      name: string;
     };
     /**
      * NotificationType
@@ -2410,9 +2556,20 @@ export interface components {
      *     саме тому типів може бути кілька на одне оголошення: `new_listing` — один
      *     раз на фільтр, `price_drop` — на кожне падіння ціни, про яке варто написати
      *     (правила — в `app/services/price_drop.py`).
+     *
+     *     Джерел події два, і типи між ними не перетинаються: перші два належать
+     *     **фільтрам**, останні чотири — **стеженням** за окремим оголошенням
+     *     (`listing_watches`). Рівно одне з двох джерел заповнене в кожному рядку —
+     *     за цим стежить `CHECK (num_nonnulls(filter_id, watch_id) = 1)`.
      * @enum {string}
      */
-    NotificationType: "new_listing" | "price_drop";
+    NotificationType:
+      | "new_listing"
+      | "price_drop"
+      | "price_change"
+      | "content_change"
+      | "listing_removed"
+      | "listing_restored";
     /**
      * OwnerType
      * @description `owner_type` — хто подав оголошення.
@@ -2656,6 +2813,273 @@ export interface components {
       created_at: string;
     };
     /**
+     * WatchCreate
+     * @description Тіло `POST /watches` — посилання й що саме сповіщати.
+     * @example {
+     *       "check_interval_seconds": 3600,
+     *       "notify_content": true,
+     *       "notify_price": true,
+     *       "notify_removed": true,
+     *       "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-pro-ID10X2ds.html"
+     *     }
+     */
+    WatchCreate: {
+      /**
+       * Url
+       * @description Посилання на оголошення olx.ua. Приймається все, чим люди реально користуються: `www.`/`m.`/голий домен, зі схемою й без, з хвостом `?utm_source=…`, а також голий код `ID10X2ds` або числовий id.
+       *
+       *     Розбір **офлайновий** (`app/olx/links.py`): id закодований у самому посиланні, тож ходити в OLX заради нього не треба. Кожна причина відмови має власний код — `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code`, — бо «ти скопіював сторінку пошуку» і «це польський OLX» лікуються по-різному.
+       * @example https://www.olx.ua/d/uk/obyavlenie/iphone-15-pro-ID10X2ds.html
+       */
+      url: string;
+      /**
+       * Check Interval Seconds
+       * @description Періодичність перевірки, секунди. Дозволені лише пресети: 900, 3600, 21600, 86400 (15 хв, 1 год, 6 год, 24 год). Інше значення — **422**: одна перевірка коштує окремий запит в OLX, тому частоту задаємо ми, а не клієнт.
+       * @default 3600
+       * @example 3600
+       * @enum {integer}
+       */
+      check_interval_seconds: 900 | 3600 | 21600 | 86400;
+      /**
+       * Notify Price
+       * @description Сповіщати про будь-яку зміну ціни — і вниз, і вгору
+       * @default true
+       * @example true
+       */
+      notify_price: boolean;
+      /**
+       * Notify Content
+       * @description Сповіщати про зміну опису **чи заголовка** — це одна подія на двох
+       * @default true
+       * @example true
+       */
+      notify_content: boolean;
+      /**
+       * Notify Removed
+       * @description Сповіщати, що оголошення зняли (і що воно повернулося)
+       * @default true
+       * @example true
+       */
+      notify_removed: boolean;
+    };
+    /**
+     * WatchListing
+     * @description Зріз оголошення в картці стеження.
+     *
+     *     Поля названі так само, як у `NotificationListing` і `FilterListingRead`:
+     *     списки показують ту саму сутність, і фронтенд має малювати їх одним
+     *     компонентом, а не вчити три діалекти для одного оголошення.
+     */
+    WatchListing: {
+      /**
+       * Id
+       * @description Ідентифікатор оголошення в нашій базі
+       * @example 142
+       */
+      id: number;
+      /**
+       * Olx Id
+       * @description Ідентифікатор оголошення в OLX
+       * @example 930202706
+       */
+      olx_id: number;
+      /**
+       * Title
+       * @description Заголовок
+       * @example iPhone 15 Pro 256GB
+       */
+      title: string;
+      /**
+       * Url
+       * @description Посилання на оголошення в OLX
+       * @example https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html
+       */
+      url: string;
+      /**
+       * Photo Url
+       * @description Перше фото, готове до показу: розмір у шаблон CDN уже підставлено. `null` — фото немає.
+       * @example https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s=400x400
+       */
+      photo_url?: string | null;
+      /**
+       * Price
+       * @description Ціна зараз. `null` — оголошення без ціни (наприклад, «договірна»).
+       * @example 24000.00
+       */
+      price?: string | null;
+      /**
+       * Currency
+       * @description Валюта ціни
+       * @example UAH
+       */
+      currency?: string | null;
+      /**
+       * @description Стан на боці OLX: `active` — ще продається, `removed` — знято, `unknown` — перевірити не вдалося.
+       * @example active
+       */
+      status: components["schemas"]["ListingStatus"];
+    };
+    /**
+     * WatchRead
+     * @description Стеження так, як його бачить власник, — разом зі зрізом оголошення.
+     *
+     *     Оголошення вкладене навмисно: сторінка списку має малюватися **без другого
+     *     запиту**. Заголовок, ціна й фото приїжджають тим самим запитом, що й самі
+     *     стеження (один `LEFT JOIN LATERAL` на фото — прийом із
+     *     `app/services/notifications.py`), а не по запиту на рядок.
+     * @example {
+     *       "check_interval_seconds": 3600,
+     *       "created_at": "2026-08-20T18:30:00Z",
+     *       "id": 12,
+     *       "is_active": true,
+     *       "listing": {
+     *         "currency": "UAH",
+     *         "id": 142,
+     *         "olx_id": 930202706,
+     *         "photo_url": "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s=400x400",
+     *         "price": "24000.00",
+     *         "status": "active",
+     *         "title": "iPhone 15 Pro 256GB",
+     *         "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
+     *       },
+     *       "notify_content": true,
+     *       "notify_price": true,
+     *       "notify_removed": true,
+     *       "removed_grace_period_seconds": 86400,
+     *       "status": "active",
+     *       "updated_at": "2026-08-20T18:30:00Z"
+     *     }
+     */
+    WatchRead: {
+      /**
+       * Id
+       * @description Ідентифікатор стеження
+       * @example 12
+       */
+      id: number;
+      /** @description Оголошення, за яким стежимо, — зріз для картки */
+      listing: components["schemas"]["WatchListing"];
+      /**
+       * Check Interval Seconds
+       * @description Періодичність перевірки, секунди
+       * @example 3600
+       */
+      check_interval_seconds: number;
+      /**
+       * Notify Price
+       * @description Сповіщати про зміну ціни
+       * @example true
+       */
+      notify_price: boolean;
+      /**
+       * Notify Content
+       * @description Сповіщати про зміну опису чи заголовка
+       * @example true
+       */
+      notify_content: boolean;
+      /**
+       * Notify Removed
+       * @description Сповіщати про зняття та відновлення
+       * @example true
+       */
+      notify_removed: boolean;
+      /**
+       * Is Active
+       * @description Чи перевіряє його воркер. `false` — людина призупинила.
+       * @example true
+       */
+      is_active: boolean;
+      /**
+       * @description Що зі стеженням: `active` — перевіряємо; `gone` — OLX відповів 410 і триває відстрочка (оголошення ще можуть відновити) завдовжки `removed_grace_period_seconds`; `deleted` — відстрочка минула, оголошення не повернулося, і перевіряти його більше не будемо.
+       * @example active
+       */
+      status: components["schemas"]["WatchStatus"];
+      /**
+       * Removed At
+       * @description Коли отримали 410 — початок відстрочки. `null` — оголошення на місці.
+       */
+      removed_at?: string | null;
+      /**
+       * Removed Grace Period Seconds
+       * @description Скільки триває відстрочка після 410, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра. Однакове для всіх стежень і не залежить від статусу: це не властивість рядка, а правило сервісу.
+       *
+       *     Поле існує заради тексту: `removed_at` каже, коли відстрочка почалася, але без її довжини клієнт не може написати «перевіряємо ще 24 години», не продублювавши число в себе. Дублікат — це розсинхрон, який видно лише користувачеві.
+       * @default 86400
+       * @example 86400
+       */
+      removed_grace_period_seconds: number;
+      /**
+       * Last Checked At
+       * @description Коли воркер востаннє ходив в OLX за цим стеженням. `null` — жодного разу.
+       */
+      last_checked_at?: string | null;
+      /**
+       * Created At
+       * Format: date-time
+       * @description Створено (UTC)
+       */
+      created_at: string;
+      /**
+       * Updated At
+       * Format: date-time
+       * @description Востаннє змінено (UTC)
+       */
+      updated_at: string;
+    };
+    /**
+     * WatchStatus
+     * @description Стан стеження за окремим оголошенням (`listing_watches.status`).
+     *
+     *     ⚠️ Перехід у `gone` робить **тільки 410**. 404 стану не міняє — це та сама
+     *     доктрина, що й у `ListingStatus`: 410 означає «оголошення точно було і
+     *     зникло», 404 — «id не резолвиться», і з другого не випливає нічого.
+     * @enum {string}
+     */
+    WatchStatus: "active" | "gone" | "deleted";
+    /**
+     * WatchUpdate
+     * @description Тіло `PATCH /watches/{watch_id}` — часткове оновлення.
+     *
+     *     Саме PATCH, а не PUT (на відміну від фільтрів): змінних полів усього п'ять,
+     *     усі незалежні, і найчастіша дія — перемкнути один прапорець. `PUT`, який
+     *     скидав би не передані поля до дефолтів, тут коштував би рівно того, від
+     *     чого фільтрам довелося рятуватися окремим маршрутом `/active`.
+     *
+     *     Не передане поле лишається як було; `null` не приймається — щоб «прибрати
+     *     значення» і «не чіпати» не виглядали однаково.
+     * @example {
+     *       "check_interval_seconds": 21600
+     *     }
+     */
+    WatchUpdate: {
+      /** Check Interval Seconds */
+      check_interval_seconds?: (900 | 3600 | 21600 | 86400) | null;
+      /**
+       * Notify Price
+       * @description Зміна ціни
+       * @example true
+       */
+      notify_price?: boolean | null;
+      /**
+       * Notify Content
+       * @description Зміна опису чи заголовка
+       * @example true
+       */
+      notify_content?: boolean | null;
+      /**
+       * Notify Removed
+       * @description Зняття та відновлення
+       * @example true
+       */
+      notify_removed?: boolean | null;
+      /**
+       * Is Active
+       * @description Призупинити (`false`) чи відновити (`true`) перевірки
+       * @example false
+       */
+      is_active?: boolean | null;
+    };
+    /**
      * WebPushKeyRead
      * @description Відповідь `GET /channels/webpush/key` — публічний ключ VAPID.
      * @example {
@@ -2806,7 +3230,7 @@ export interface operations {
           "application/json": components["schemas"]["UserRead"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2823,7 +3247,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2921,7 +3345,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3002,7 +3426,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3083,7 +3507,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3145,7 +3569,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3327,7 +3751,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3391,7 +3815,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3468,7 +3892,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -3519,7 +3943,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -3631,7 +4055,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -3648,7 +4072,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3728,7 +4152,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3812,7 +4236,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -3829,7 +4253,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3907,7 +4331,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -3991,7 +4415,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -4008,7 +4432,435 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_watches: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WatchRead"][];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  create_watch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WatchCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WatchRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_watch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор стеження */
+        watch_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WatchRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  delete_watch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор стеження */
+        watch_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  update_watch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор стеження */
+        watch_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WatchUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WatchRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4282,7 +5134,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -4299,7 +5151,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4356,7 +5208,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -4414,7 +5266,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -4431,7 +5283,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4478,7 +5330,7 @@ export interface operations {
           "application/json": components["schemas"]["EmailUnsubscribeResult"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4538,7 +5390,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -4613,7 +5465,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4636,7 +5488,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -4694,7 +5546,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4774,7 +5626,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -4791,7 +5643,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4831,7 +5683,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -4903,7 +5755,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4933,7 +5785,11 @@ export interface operations {
       query?: {
         /** @description Показати лише сповіщення цього фільтра. Чужий або неіснуючий id — **404**. */
         filter_id?: number | null;
-        /** @description Тип події: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна. ⚠️ Не плутати з `changed=price`: той відбирає рядки, де ціна змінилася **після** сповіщення, а цей — ті, де сповіщення й було про падіння. */
+        /**
+         * @description Тип події. Два належать **фільтрам**: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Чотири — **стеженням** за окремим оголошенням: `price_change` — ціна змінилася в будь-який бік (зокрема зросла), `content_change` — змінився заголовок або опис, `listing_removed` — оголошення зняли з OLX, `listing_restored` — воно повернулося протягом 24-годинної відстрочки.
+         *
+         *     ⚠️ Не плутати з `changed=price`: той відбирає рядки, де ціна змінилася **після** сповіщення й нікуди не надсилалася, а цей — ті, де сповіщення й було про зміну.
+         */
         type?: components["schemas"]["NotificationType"] | null;
         /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `unknown` — перевірити не вдалося. */
         listing_status?: components["schemas"]["ListingStatus"] | null;
@@ -4995,7 +5851,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -5055,7 +5911,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -5112,7 +5968,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -5135,7 +5991,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -5192,7 +6048,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -5215,7 +6071,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -5269,7 +6125,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;
@@ -5343,7 +6199,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -5366,7 +6222,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Зовнішня залежність недоступна (`service_unavailable`) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
       503: {
         headers: {
           [name: string]: unknown;

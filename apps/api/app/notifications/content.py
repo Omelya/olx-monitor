@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.models import Listing
+from app.models import Listing, NotificationSourceKind
 from app.olx import DEFAULT_PHOTO_SIZE, parse_price, render_photo_url
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,11 @@ _KYIV: Final = "Europe/Kyiv"
 #: Заголовок довший за це — майже напевно спам-простирадло; у сповіщенні від
 #: нього користі немає, а місце (у підписі до фото — буквально) воно з'їдає.
 TITLE_LIMIT: Final = 150
-FILTER_NAME_LIMIT: Final = 80
+
+#: Назва джерела в сповіщенні. Для фільтра це його ім'я, для стеження —
+#: заголовок оголошення (власного імені в стеження немає), а той буває
+#: рівно таким же простирадлом, що й `TITLE_LIMIT` вище, — тому обрізаємо.
+SOURCE_NAME_LIMIT: Final = 80
 
 _CURRENCY_SIGNS: Final[dict[str, str]] = {"UAH": "грн", "USD": "$", "EUR": "€"}
 
@@ -79,7 +83,13 @@ class ListingView:
     #: і зіставляти його з українським текстом було б крихко.
     seller_is_business: bool | None
     published: str | None
-    filter_name: str
+    #: Назва джерела події: ім'я фільтра або заголовок оголошення, за яким
+    #: стежать. Уже обрізана до `SOURCE_NAME_LIMIT`.
+    source_name: str
+    #: Те саме, чим є `source_name`, але машиночитно: канал за цим значенням
+    #: обирає позначку («🔎 Фільтр» проти «👁 Стеження»), і зіставляти її з
+    #: українським текстом було б крихко — рівно як із `seller_is_business`.
+    source_kind: NotificationSourceKind
     description: str | None
     url: str
     photo_url: str | None
@@ -88,7 +98,8 @@ class ListingView:
 def build_listing_view(
     listing: Listing,
     *,
-    filter_name: str,
+    source_name: str,
+    source_kind: NotificationSourceKind,
     photo_url: str | None = None,
     description_limit: int,
     photo_size: int = DEFAULT_PHOTO_SIZE,
@@ -106,7 +117,8 @@ def build_listing_view(
         seller=format_seller(listing),
         seller_is_business=listing.seller_is_business,
         published=format_moment(listing.published_at),
-        filter_name=shorten(filter_name, FILTER_NAME_LIMIT),
+        source_name=shorten(source_name, SOURCE_NAME_LIMIT),
+        source_kind=source_kind,
         description=shorten(listing.description, description_limit) or None,
         url=listing.url,
         photo_url=format_photo_url(photo_url, photo_size),

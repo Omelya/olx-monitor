@@ -15,6 +15,7 @@ from app.services.filter_listings import FilterListingService
 from app.services.filter_values import FilterValueValidator
 from app.services.filters import FilterService
 from app.services.notifications import NotificationService
+from app.services.watches import WatchService
 
 __all__ = [
     "AuthService",
@@ -24,4 +25,5 @@ __all__ = [
     "FilterService",
     "FilterValueValidator",
     "NotificationService",
+    "WatchService",
 ]

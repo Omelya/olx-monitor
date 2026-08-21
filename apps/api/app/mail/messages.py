@@ -30,7 +30,17 @@ import html
 from typing import Final
 
 from app.mail.transport import OutgoingEmail
-from app.notifications import ListingView
+from app.models import NotificationSourceKind, NotificationType
+from app.notifications import (
+    ARROW,
+    ListingView,
+    Price,
+    PriceShift,
+    event_title,
+    format_amount,
+    format_percent,
+    removal_notice,
+)
 
 #: Ширина «паперу» листа. 600 px — межа, за якою Outlook починає різати макет.
 _WIDTH: Final = 600
@@ -50,14 +60,34 @@ _FONT: Final = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Ari
 _UNSUBSCRIBE_LABEL: Final = "Від'єднати пошту від сповіщень"
 
 
-def build_listing_email(address: str, view: ListingView, *, unsubscribe_url: str) -> OutgoingEmail:
-    """Лист про одне знайдене оголошення."""
+def build_listing_email(
+    address: str,
+    view: ListingView,
+    *,
+    unsubscribe_url: str,
+    event_type: NotificationType = NotificationType.NEW_LISTING,
+    price_shift: PriceShift | None = None,
+) -> OutgoingEmail:
+    """Лист про одне оголошення — знайдене або те, з яким щось сталося.
+
+    Подія міняє рівно три речі: підзаголовок, ціновий рядок таблиці й,
+    для знятого, окремий рядок про 24-годинну відстрочку. Решта таблиці не
+    змінюється — той самий принцип, що в Telegram (`app/telegram/messages.py`).
+
+    ⚠️ **HTML і текст мають збігатися за змістом.** Обидві частини складаються
+    з одного набору фактів (`facts`, `title`, `notice`), а не пишуться двічі:
+    інакше вони розійшлися б рівно тоді, коли лист відкриють у клієнті, який
+    показує текстову частину.
+    """
+    title = event_title(event_type, price_shift)
+    notice = removal_notice() if event_type is NotificationType.LISTING_REMOVED else None
+
     rows = [
-        ("Ціна", view.price),
+        _price_row(view, price_shift),
         ("Місце", view.location),
         ("Продавець", view.seller),
         ("Опубліковано", view.published),
-        ("Фільтр", f"«{view.filter_name}»"),
+        _source_row(view),
     ]
     facts = [(label, value) for label, value in rows if value]
 
@@ -66,7 +96,9 @@ def build_listing_email(address: str, view: ListingView, *, unsubscribe_url: str
             _photo(view),
             f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
             f'color:{_TEXT_COLOR};">{_escape(view.title)}</h1>',
+            _event_title(title),
             _facts_table(facts),
+            _notice(notice),
             _description(view.description),
             _button(view.url, "Відкрити на OLX"),
         ]
@@ -74,17 +106,20 @@ def build_listing_email(address: str, view: ListingView, *, unsubscribe_url: str
 
     text_lines = [
         view.title,
+        *([""] if title is None else ["", title]),
         "",
         *[f"{label}: {value}" for label, value in facts],
     ]
+    if notice:
+        text_lines.extend(["", notice])
     if view.description:
         text_lines.extend(["", view.description])
     text_lines.extend(["", f"Відкрити на OLX: {view.url}"])
 
     return OutgoingEmail(
         to=address,
-        subject=_subject(view),
-        html=_document("Нове оголошення", body, unsubscribe_url=unsubscribe_url),
+        subject=_subject(view, title),
+        html=_document(title or "Нове оголошення", body, unsubscribe_url=unsubscribe_url),
         text=_plain(text_lines, unsubscribe_url=unsubscribe_url),
         headers=unsubscribe_headers(unsubscribe_url),
     )
@@ -240,14 +275,90 @@ def unsubscribe_headers(url: str) -> dict[str, str]:
 # ──────────────────────────────── розмітка ────────────────────────────────
 
 
-def _subject(view: ListingView) -> str:
-    """Тема — заголовок і ціна: у списку листів видно саме її.
+def _source_row(view: ListingView) -> tuple[str, str]:
+    """Рядок таблиці фактів про джерело — у двох джерел він різний.
 
-    Назви фільтра в темі немає навмисно: у поштовому клієнті рядок обрізається
-    приблизно на 60 символах, і службове «Фільтр: …» витіснило б те, заради
-    чого лист відкривають.
+    «Фільтр: «Смартфони»» для стеження був би неправдою: фільтра там немає, а
+    підставляти в його шаблон заголовок оголошення означало б повторити те
+    саме, що вже стоїть у заголовку листа. Тому в стеження свій підпис, а
+    решта таблиці не змінюється — рівно як у Telegram
+    (`app/telegram/messages.py`).
+    """
+    if view.source_kind is NotificationSourceKind.WATCH:
+        return ("Джерело", "Стеження за оголошенням")
+    return ("Фільтр", f"«{view.source_name}»")
+
+
+def _price_row(view: ListingView, shift: PriceShift | None) -> tuple[str, str]:
+    """Ціна в таблиці фактів: одна для новинки, «було → стало» для зміни.
+
+    Ціни беруться **з події** (`shift`), а не з оголошення: подія могла
+    постояти в черзі, і показати не те число, яке ми обіцяли, гірше, ніж
+    запізнитися. Той самий принцип, що в `_price_lines()`
+    (`app/telegram/messages.py`).
+    """
+    if shift is None:
+        return ("Ціна", view.price)
+
+    was = _amount(shift.was)
+    now = _amount(shift.now)
+    line = f"{was} {ARROW} {now}"
+
+    amount = shift.amount
+    percent = shift.percent
+    if amount is not None and percent is not None and amount != 0:
+        money = format_amount(amount, shift.now.currency)
+        word = "дорожче" if shift.is_rise else "дешевше"
+        line = f"{line} ({word} на {money}, {format_percent(percent)}%)"
+    return ("Ціна", line)
+
+
+def _amount(price: Price) -> str:
+    """Одна сторона «було → стало». Ціни не було — так і кажемо."""
+    if price.amount is None:
+        return "ціни не було"
+    return format_amount(price.amount, price.currency)
+
+
+def _event_title(title: str | None) -> str:
+    """Підзаголовок «що сталося». Для новинки його немає — і не треба."""
+    if title is None:
+        return ""
+    return (
+        f'<p style="margin:0 0 16px;font-size:16px;font-weight:600;'
+        f'color:{_TEXT_COLOR};">{_escape(title)}</p>'
+    )
+
+
+def _notice(notice: str | None) -> str:
+    """Рядок про 24-годинну відстрочку — те, чого людина не вгадає сама.
+
+    Помітно виділений: без нього «оголошення знято» читається як «сервіс за ним
+    більше не стежить», і саме через це пишуть у підтримку.
+    """
+    if not notice:
+        return ""
+    return (
+        f'<p style="margin:0 0 16px;padding:10px 12px;background:{_BACKGROUND};'
+        f'border-radius:8px;font-size:14px;line-height:1.6;color:{_MUTED_COLOR};">'
+        f"{_escape(notice)}</p>"
+    )
+
+
+def _subject(view: ListingView, event_title: str | None = None) -> str:
+    """Тема — що сталося, заголовок і ціна: у списку листів видно саме її.
+
+    Для подій стеження підпис іде **першим**: у списку листів рядок
+    обрізається приблизно на 60 символах, і «Оголошення знято» має потрапити в
+    ту частину, яку видно без відкривання. Для новинки теми не змінює нічого —
+    вона лишається такою ж, як була.
+
+    Назви фільтра в темі немає навмисно: службове «Фільтр: …» витіснило б те,
+    заради чого лист відкривають.
     """
     title = view.title if len(view.title) <= 70 else f"{view.title[:69].rstrip()}…"
+    if event_title is not None:
+        return f"{event_title}: {title}"
     return f"{title} — {view.price}"
 
 
