@@ -29,7 +29,17 @@ import json
 from dataclasses import dataclass
 from typing import Any, Final
 
-from app.notifications import ListingView, shorten
+from app.models import NotificationSourceKind, NotificationType
+from app.notifications import (
+    ARROW,
+    ListingView,
+    Price,
+    PriceShift,
+    event_title,
+    format_amount,
+    removal_notice,
+    shorten,
+)
 from app.webpush.crypto import MAX_PLAINTEXT_BYTES
 
 #: Розмір фото з CDN OLX. Менший за поштовий (600): у шторці картинка
@@ -69,10 +79,34 @@ class PushMessage:
         return len(self.payload)
 
 
-def build_listing_push(view: ListingView) -> PushMessage:
-    """Сповіщення про одне знайдене оголошення."""
-    facts = [value for value in (view.price, view.location) if value]
-    body = " · ".join([*facts, f"«{view.filter_name}»"])
+def build_listing_push(
+    view: ListingView,
+    *,
+    event_type: NotificationType = NotificationType.NEW_LISTING,
+    price_shift: PriceShift | None = None,
+) -> PushMessage:
+    """Сповіщення про одне оголошення — знайдене або те, з яким щось сталося.
+
+    Подія міняє два перші факти в тілі: підпис («Оголошення знято») і ціновий
+    факт («29 500 грн → 27 800 грн»). Решта — місце й джерело — не змінюється.
+
+    ⚠️ Підпис іде **в тіло, а не в заголовок**: заголовок push — це назва
+    оголошення, і замінити її на «Оголошення знято» означало б сховати те, про
+    яке саме оголошення йдеться. Дублювати ж заголовок у тілі не можна —
+    бюджет у 4 КБ на те саме двічі не витрачається (це вже враховано в
+    `_source_fact()`).
+
+    Ціни беруться з події, а не з оголошення: воно могло змінитися ще раз,
+    поки подія стояла в черзі.
+    """
+    title = event_title(event_type, price_shift)
+    facts = [value for value in (title, _price_fact(view, price_shift), view.location) if value]
+    body = " · ".join([*facts, _source_fact(view)])
+    notice = removal_notice() if event_type is NotificationType.LISTING_REMOVED else None
+    if notice is not None:
+        # Окремим реченням, а не ще одним фактом через «·»: це не властивість
+        # оголошення, а обіцянка сервісу, і читатися вона має як речення.
+        body = f"{body}. {notice}"
     return _fit(
         {
             "title": shorten(view.title, TITLE_LIMIT),
@@ -84,6 +118,25 @@ def build_listing_push(view: ListingView) -> PushMessage:
             **({"image": view.photo_url} if view.photo_url else {}),
         }
     )
+
+
+def _price_fact(view: ListingView, shift: PriceShift | None) -> str:
+    """Ціна в тілі: поточна для новинки, «було → стало» для зміни.
+
+    Різниці в грошах і відсотках тут немає навмисно: у шторці видно два-три
+    рядки, і «29 500 грн → 27 800 грн» людина читає з одного погляду, а
+    «(дешевше на 1 700 грн, 5,8%)» витіснило б місто й джерело.
+    """
+    if shift is None:
+        return view.price
+    return f"{_amount(shift.was)} {ARROW} {_amount(shift.now)}"
+
+
+def _amount(price: Price) -> str:
+    """Одна сторона «було → стало». Ціни не було — так і кажемо."""
+    if price.amount is None:
+        return "ціни не було"
+    return format_amount(price.amount, price.currency)
 
 
 def build_test_push() -> PushMessage:
@@ -98,6 +151,19 @@ def build_test_push() -> PushMessage:
             "badge": BADGE_PATH,
         }
     )
+
+
+def _source_fact(view: ListingView) -> str:
+    """Останній факт у тілі — звідки прийшло сповіщення.
+
+    Для фільтра це його назва в лапках, для стеження — слово «Стеження»: назва
+    джерела там дорівнює заголовку оголошення, який стоїть рядком вище в
+    `title`, і повторювати його в тілі означало б витратити бюджет у 4 КБ на
+    те саме двічі. Розрізняє випадки `source_kind`, а не здогад за текстом.
+    """
+    if view.source_kind is NotificationSourceKind.WATCH:
+        return "Стеження"
+    return f"«{view.source_name}»"
 
 
 def _fit(fields: dict[str, Any]) -> PushMessage:

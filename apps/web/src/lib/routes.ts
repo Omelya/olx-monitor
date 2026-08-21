@@ -4,6 +4,7 @@ export const LOGIN_ROUTE = "/login";
 export const REGISTER_ROUTE = "/register";
 export const FILTERS_ROUTE = "/filters";
 export const NEW_FILTER_ROUTE = "/filters/new";
+export const WATCHES_ROUTE = "/watches";
 export const CHANNELS_ROUTE = "/channels";
 export const HISTORY_ROUTE = "/history";
 export const SETTINGS_ROUTE = "/settings";
@@ -68,6 +69,24 @@ export function filterRoute(id: number): string {
  */
 export function filterListingsRoute(id: number): string {
   return `${FILTERS_ROUTE}/${id}/listings`;
+}
+
+/**
+ * Конкретне стеження у списку.
+ *
+ * Окремої сторінки в стеження немає — усе, що з ним можна зробити, живе в
+ * картці, — тому це якір у списку. Потрібен він рівно для однієї ситуації:
+ * `watch_already_exists` віддає id наявного стеження в `details`, і замість
+ * глухого кута «ви вже стежите за цим» людина отримує посилання, яке
+ * прокручує список до потрібної картки.
+ */
+export function watchAnchor(id: number): string {
+  return `${WATCHES_ROUTE}#watch-${id}`;
+}
+
+/** Id елемента картки — пара до `watchAnchor`, щоб якір і розмітка не розійшлися. */
+export function watchElementId(id: number): string {
+  return `watch-${id}`;
 }
 
 /**

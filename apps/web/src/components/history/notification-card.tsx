@@ -3,12 +3,15 @@ import {
   ArrowUpIcon,
   BellIcon,
   CheckIcon,
+  CircleSlashIcon,
   ClockIcon,
   ImageOffIcon,
   MailIcon,
   PencilLineIcon,
+  RotateCcwIcon,
   SendIcon,
   TrendingDownIcon,
+  TrendingUpIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -20,9 +23,11 @@ import type {
   DeliveryStatus as DeliveryStatusValue,
   NotificationPriceDrop,
   NotificationRead,
+  NotificationSourceRef,
 } from "@/lib/api/types";
 import { formatMoney, priceDirection } from "@/lib/format";
-import { CHANNELS_ROUTE } from "@/lib/routes";
+import { CHANNELS_ROUTE, watchAnchor } from "@/lib/routes";
+import { formatGracePeriod } from "@/lib/watches/grace";
 
 /**
  * Один рядок історії: що надіслали, чим це закінчилося і що з тим оголошенням
@@ -101,6 +106,20 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
 
           {drop ? <DropPrice drop={drop} /> : null}
 
+          {/*
+            Те саме, що поїхало в усі три канали: без цього рядка «знято»
+            читається як «сервіс за ним більше не стежить». Тривалість —
+            з відповіді (`removed_grace_period_seconds`), а не з копії
+            константи бекенда: рядок історії й врізка на `/watches` мають
+            називати одне число (`lib/watches/grace.ts`).
+          */}
+          {item.removed_grace_period_seconds != null ? (
+            <p className="text-muted-foreground text-xs">
+              Перевірятимемо ще {formatGracePeriod(item.removed_grace_period_seconds)} — раптом
+              оголошення повернеться.
+            </p>
+          ) : null}
+
           {drop ? (
             // Ціна після сповіщення — тільки якщо вона таки зрушила ще раз.
             // Інакше це те саме число вдруге, тобто чистий шум.
@@ -124,18 +143,84 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
 }
 
 /**
- * Про що було сповіщення. У «знайдено нове» позначки немає навмисно: це
- * переважна більшість історії, і підписувати кожен рядок «знайдено нове»
- * означало б утопити в шумі ті кілька, які справді інші.
+ * Про що було сповіщення.
+ *
+ * ⚠️ **Тип розбирається переліком, а не через «усе, що не `price_drop`».**
+ * Саме такий здогад тут і стояв: чотири типи подій стеження малювалися як
+ * «Знайдено нове», тобто історія брехала про кожну з них — «оголошення знято»
+ * виглядало як знахідка. Тому `switch` із явним `default`: новий тип події
+ * має або отримати свій значок, або впасти в очі як неописаний, а не тихо
+ * прикинутися новинкою.
+ *
+ * У «знайдено нове» значок сірий і без іконки навмисно: це переважна більшість
+ * історії, і підписувати кожен рядок яскраво означало б утопити в шумі ті
+ * кілька, які справді інші.
  */
 function EventBadge({ item }: { item: NotificationRead }) {
-  if (item.type !== "price_drop") {
-    return <Badge variant="secondary">Знайдено нове</Badge>;
+  switch (item.type) {
+    case "price_drop":
+      return (
+        <Badge className="gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500">
+          <TrendingDownIcon aria-hidden data-icon="inline-start" />
+          Ціна впала
+        </Badge>
+      );
+    case "price_change":
+      // Напрямок несе сама подія (`price_drop` у відповіді), а не поточна ціна:
+      // поки подія стояла в черзі, оголошення могло змінитися ще раз.
+      return <PriceChangeBadge item={item} />;
+    case "content_change":
+      return (
+        <Badge variant="outline" className="gap-1">
+          <PencilLineIcon aria-hidden data-icon="inline-start" />
+          Опис змінено
+        </Badge>
+      );
+    case "listing_removed":
+      return (
+        <Badge variant="destructive" className="gap-1">
+          <CircleSlashIcon aria-hidden data-icon="inline-start" />
+          Оголошення знято
+        </Badge>
+      );
+    case "listing_restored":
+      return (
+        <Badge className="gap-1 border-transparent bg-sky-600 text-white dark:bg-sky-500">
+          <RotateCcwIcon aria-hidden data-icon="inline-start" />
+          Оголошення повернулося
+        </Badge>
+      );
+    default:
+      return <Badge variant="secondary">Знайдено нове</Badge>;
   }
+}
+
+/**
+ * «Ціна змінилася» у стеження — на відміну від `price_drop`, у будь-який бік.
+ *
+ * Напрямок береться з `price_drop` **самої події** (обидві ціни приходять із
+ * `event_key`), а не з розбіжності зрізів: подія могла постояти в черзі, і
+ * значок має відповідати тому, що поїхало в Telegram. Ключ не прочитався —
+ * лишається нейтральне «Ціна змінилася», а не вигаданий напрямок.
+ */
+function PriceChangeBadge({ item }: { item: NotificationRead }) {
+  const shift = item.price_drop ?? null;
+  const rose = shift !== null && Number(shift.now) > Number(shift.was);
+
   return (
-    <Badge className="gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500">
-      <TrendingDownIcon aria-hidden data-icon="inline-start" />
-      Ціна впала
+    <Badge
+      className={
+        rose
+          ? "gap-1 border-transparent bg-amber-600 text-white dark:bg-amber-500"
+          : "gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500"
+      }
+    >
+      {rose ? (
+        <TrendingUpIcon aria-hidden data-icon="inline-start" />
+      ) : (
+        <TrendingDownIcon aria-hidden data-icon="inline-start" />
+      )}
+      {shift === null ? "Ціна змінилася" : rose ? "Ціна зросла" : "Ціна впала"}
     </Badge>
   );
 }
@@ -146,19 +231,36 @@ function EventBadge({ item }: { item: NotificationRead }) {
  * Різницю показуємо готовою, а не рахуємо з двох чисел: бекенд уже порахував її
  * для повідомлення, і другий підрахунок тут рано чи пізно розійшовся б з першим
  * на округленні.
+ *
+ * ⚠️ Блок обслуговує дві події, і в `price_change` (стеження) бувають випадки,
+ * яких у падіння не буває: ціни не було з одного боку або продавець
+ * перевиставив її в іншій валюті. Тоді `amount`/`percent` приходять `null` —
+ * і різниці немає **навмисно**: віднімати там нема чого, а вигадане число
+ * гірше за його відсутність. Валюта «було» береться з `was_currency`, коли
+ * вона своя.
  */
 function DropPrice({ drop }: { drop: NotificationPriceDrop }) {
-  const was = formatMoney(drop.was, drop.currency);
+  const was = formatMoney(drop.was, drop.was_currency ?? drop.currency);
   const now = formatMoney(drop.now, drop.currency);
   const amount = formatMoney(drop.amount, drop.currency);
+  const rose = drop.was !== null && drop.now !== null && Number(drop.now) > Number(drop.was);
 
   return (
     <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-      <span className="text-muted-foreground text-sm line-through">{was}</span>
-      <span className="text-base font-semibold">{now}</span>
-      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-        −{amount} ({formatPercent(drop.percent)}%)
-      </span>
+      <span className="text-muted-foreground text-sm line-through">{was ?? "ціни не було"}</span>
+      <span className="text-base font-semibold">{now ?? "ціну прибрано"}</span>
+      {amount !== null && drop.percent != null ? (
+        <span
+          className={
+            rose
+              ? "text-xs font-medium text-amber-700 dark:text-amber-400"
+              : "text-xs font-medium text-emerald-700 dark:text-emerald-400"
+          }
+        >
+          {rose ? "+" : "−"}
+          {amount} ({formatPercent(drop.percent)}%)
+        </span>
+      ) : null}
     </p>
   );
 }
@@ -168,8 +270,12 @@ function formatPercent(value: string | number): string {
   return String(Number(value)).replace(".", ",");
 }
 
-/** Чи ціна зрушила після того, як ми написали про падіння. */
+/** Чи ціна зрушила після того, як ми написали про зміну. */
 function movedSince(drop: NotificationPriceDrop, listing: NotificationRead["listing"]): boolean {
+  if (drop.now === null) {
+    // Ціну прибрали — «зараз …» тут не додає нічого, крім плутанини.
+    return false;
+  }
   return Number(listing.price) !== Number(drop.now) || listing.currency !== drop.currency;
 }
 
@@ -215,7 +321,7 @@ function StatusBadge({ item }: { item: NotificationRead }) {
 }
 
 /**
- * Підвал картки: коли знайшли, який фільтр і чим закінчилася доставка.
+ * Підвал картки: коли знайшли, що породило подію і чим закінчилася доставка.
  *
  * ⚠️ Доставок у однієї події стільки, скільки в користувача каналів, і статуси
  * в них розходяться: Telegram міг дійти, а пошта — ні. Тому рядок зверху — це
@@ -248,7 +354,7 @@ function Delivery({ item }: { item: NotificationRead }) {
           <ClockIcon aria-hidden className="size-3.5 shrink-0" />
           <RelativeTime iso={item.created_at} />
         </span>
-        <span className="max-w-full min-w-0 truncate">фільтр «{item.filter.name}»</span>
+        <Source source={item.source} />
         <DeliveryStatus item={item} />
       </div>
 
@@ -287,6 +393,40 @@ function Delivery({ item }: { item: NotificationRead }) {
       ) : null}
     </div>
   );
+}
+
+/**
+ * Звідки прийшло сповіщення: фільтр чи стеження за оголошенням.
+ *
+ * Для стеження назви фільтра немає взагалі — `source.name` там дорівнює
+ * заголовку оголошення, який стоїть у картці вище. Показувати його вдруге
+ * підписом «фільтр «…»» означало б і збрехати, і повторитися, тому підпис
+ * свій. Розрізняє випадки `source.kind` (машиночитно), а не здогад за текстом:
+ * це та сама вимога, що й для `failure`.
+ *
+ * ⚠️ **Підпис стеження — посилання, підпис фільтра лишається текстом.** Це не
+ * непослідовність, а різниця в тому, куди вести. У стеження є рівно одне
+ * місце, де з ним щось роблять, — картка в списку `/watches`, і `watchAnchor`
+ * прокручує сторінку саме до неї (той самий якір, яким форма створення веде на
+ * «відкрити наявне» при `watch_already_exists`). У фільтра таких місць два —
+ * форма умови й стрічка знайденого, — і мовчки обрати за людину одне з них
+ * означало б вгадувати; поки вибір не зроблено, чесніше не вдавати посилання
+ * там, де його немає.
+ *
+ * `source.id` для цього приїхав з API з самого початку — саме на цей випадок.
+ */
+function Source({ source }: { source: NotificationSourceRef }) {
+  if (source.kind === "watch") {
+    return (
+      <Link
+        href={watchAnchor(source.id)}
+        className="focus-visible:ring-ring hover:text-foreground max-w-full min-w-0 truncate rounded-sm underline underline-offset-2 focus-visible:ring-3 focus-visible:outline-none"
+      >
+        стеження за оголошенням
+      </Link>
+    );
+  }
+  return <span className="max-w-full min-w-0 truncate">фільтр «{source.name}»</span>;
 }
 
 /** Назви каналів людською мовою. Ключ `""` — канал уже від'єднали. */

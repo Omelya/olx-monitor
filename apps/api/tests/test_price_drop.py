@@ -39,6 +39,7 @@ from app.models import (
     FilterMatch,
     Listing,
     ListingSnapshot,
+    ListingWatch,
     Notification,
     NotificationType,
 )
@@ -48,11 +49,11 @@ from app.services.polling import FilterPoller
 from app.services.price_drop import PriceDrop
 from app.services.tracking import ListingTracker
 from tests.channel_fakes import FakeChannelSender
-from tests.delivery_helpers import make_channel
+from tests.delivery_helpers import make_channel, make_email_channel
 from tests.delivery_helpers import make_listing as make_bare_listing
 from tests.telegram_fakes import FakeTransport
 from tests.test_dedup import HASH_A, HASH_B, listing_payload, set_hashes, twin
-from tests.test_delivery import dispatcher, make_email_channel
+from tests.test_delivery import dispatcher
 from tests.test_polling import FakeOlx, count, make_filter, make_user, offer_payload, search_payload
 from tests.test_tracking import FakeOfferApi, notify, seed_listing
 
@@ -320,6 +321,53 @@ async def test_only_the_filter_that_was_notified_gets_the_event(
 
     (event,) = await price_drops(db_session)
     assert event.filter_id == notification.filter_id
+
+
+async def test_a_watch_event_is_not_mistaken_for_a_notified_filter(
+    db_session: AsyncSession, olx: FakeOfferApi
+) -> None:
+    """🔴 Стеження в `notifications` не має ставати «фільтром, якому вже писали».
+
+    Вибірка «кому вже писали про це оголошення» бере останнє сповіщення
+    кожного фільтра через `DISTINCT ON (filter_id)`, а в події стеження
+    `filter_id` порожній — і для `DISTINCT ON` NULL це окреме значення, тобто
+    така подія проходить у вихід нарівні з фільтрами.
+
+    Наслідок не косметичний, і саме тому цей тест сторожить **фільтр**, а не
+    стеження. Подія з такого рядка створюється без джерела взагалі
+    (`filter_id` і `watch_id` обидва NULL), `CHECK (num_nonnulls(...) = 1)`
+    відхиляє **весь** батч, а `except IntegrityError` в `_insert` ковтає це як
+    «події вже створені». Тобто справжній фільтр, якому падіння належало,
+    мовчки лишається без сповіщення — і винним виглядає він, а не сусіднє
+    стеження.
+    """
+    listing = await seed_listing(db_session, 1001, price=800, published_ago=AGE)
+    entitled = await notify(db_session, listing, email="entitled-filter@example.com")
+    watcher = await make_user(db_session, "watcher@example.com")
+    watch = ListingWatch(user_id=watcher.id, listing_id=listing.id)
+    db_session.add(watch)
+    await db_session.flush()
+    db_session.add(
+        Notification(
+            user_id=watcher.id,
+            watch_id=watch.id,
+            listing_id=listing.id,
+            type=NotificationType.PRICE_CHANGE,
+        )
+    )
+    await db_session.commit()
+    await a_day_passes(db_session)
+    olx.set_active(1001, offer_at(1001, 550))
+
+    async with olx.client() as client:
+        report = await ListingTracker(db_session, client).run(budget=10)
+
+    # Рівно одна подія, і вона фільтрова: стеження свої події отримує від
+    # трекінгу, а не звідси (`app/services/price_drop.py`).
+    assert report.price_drops == 1
+    (event,) = await price_drops(db_session)
+    assert event.filter_id == entitled.filter_id
+    assert event.watch_id is None
 
 
 async def test_currency_change_is_not_a_drop(db_session: AsyncSession, olx: FakeOfferApi) -> None:

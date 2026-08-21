@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from app.models.filter_match import FilterMatch
     from app.models.listing_photo import ListingPhoto
     from app.models.listing_snapshot import ListingSnapshot
+    from app.models.listing_watch import ListingWatch
     from app.models.notification import Notification
 
 
@@ -137,6 +138,9 @@ class Listing(IdMixin, Base):
         back_populates="listing", cascade="all, delete-orphan", passive_deletes=True
     )
     matches: Mapped[list[FilterMatch]] = relationship(
+        back_populates="listing", cascade="all, delete-orphan", passive_deletes=True
+    )
+    watches: Mapped[list[ListingWatch]] = relationship(
         back_populates="listing", cascade="all, delete-orphan", passive_deletes=True
     )
     notifications: Mapped[list[Notification]] = relationship(

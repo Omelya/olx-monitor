@@ -46,14 +46,22 @@ from app.schemas.filter import (
 from app.schemas.notification import (
     ListingChange,
     NotificationDeliveryRead,
-    NotificationFilterRef,
     NotificationListing,
     NotificationPage,
     NotificationRead,
+    NotificationSourceRef,
 )
 from app.schemas.user import UserRead
+from app.schemas.watch import (
+    CHECK_INTERVAL_PRESETS,
+    WatchCreate,
+    WatchListing,
+    WatchRead,
+    WatchUpdate,
+)
 
 __all__ = [
+    "CHECK_INTERVAL_PRESETS",
     "CategoryFilterKind",
     "CategoryFilterList",
     "CategoryFilterRead",
@@ -78,10 +86,10 @@ __all__ = [
     "LogoutRequest",
     "NotificationChannelRead",
     "NotificationDeliveryRead",
-    "NotificationFilterRef",
     "NotificationListing",
     "NotificationPage",
     "NotificationRead",
+    "NotificationSourceRef",
     "OwnerType",
     "RefreshRequest",
     "RegionList",
@@ -91,4 +99,8 @@ __all__ = [
     "TelegramLinkRead",
     "TokenPair",
     "UserRead",
+    "WatchCreate",
+    "WatchListing",
+    "WatchRead",
+    "WatchUpdate",
 ]

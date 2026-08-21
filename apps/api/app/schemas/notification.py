@@ -39,7 +39,15 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import ChannelType, DeliveryFailure, DeliveryStatus, ListingStatus, NotificationType
+from app.models import (
+    REMOVED_GRACE_PERIOD_SECONDS,
+    ChannelType,
+    DeliveryFailure,
+    DeliveryStatus,
+    ListingStatus,
+    NotificationSourceKind,
+    NotificationType,
+)
 
 #: Скільки рядків віддається без явного `limit` і скільки максимум.
 DEFAULT_PAGE_SIZE: Final = 20
@@ -118,13 +126,24 @@ class NotificationDeliveryRead(BaseModel):
 
 
 class NotificationPriceDrop(BaseModel):
-    """Про яке саме падіння ми сповістили — «було → стало».
+    """Про яку саме зміну ціни ми сповістили — «було → стало».
 
     Береться з самої події (`notifications.event_key`), а не з поточних цін:
     після сповіщення ціна могла змінитися ще раз, а рядок історії має
     показувати те, що ми справді надіслали. Різниця в грошах і відсотках
     рахується там же, де й для повідомлення в канал, — щоб веб і Telegram не
     округляли по-різному.
+
+    Блок обслуговує **дві** події, і межі в них різні. `price_drop` (фільтр) —
+    завжди падіння з обома цінами. `price_change` (стеження) — зміна в
+    будь-який бік, і там бувають випадки, яких у падіння не буває:
+    ціни не було з одного боку («віддам даром» → ціна) або продавець
+    перевиставив її в іншій валюті. Саме тому `was`/`now` необов'язкові, а
+    `amount`/`percent` — `null`, коли віднімати нема чого: вигадане число тут
+    гірше за його відсутність.
+
+    Напрямок клієнт визначає порівнянням `was` і `now`, а не окремим полем:
+    два джерела правди про одне й те саме розійшлися б.
     """
 
     model_config = ConfigDict(
@@ -141,20 +160,72 @@ class NotificationPriceDrop(BaseModel):
         }
     )
 
-    was: Decimal = Field(description="Ціна, про яку сповіщали до цього", examples=["29500.00"])
-    now: Decimal = Field(description="Ціна, про яку сповістили тепер", examples=["27800.00"])
+    was: Decimal | None = Field(
+        default=None,
+        description="Ціна, про яку сповіщали до цього. `null` — ціни не було взагалі",
+        examples=["29500.00"],
+    )
+    now: Decimal | None = Field(
+        default=None,
+        description="Ціна, про яку сповістили тепер. `null` — ціну прибрали",
+        examples=["27800.00"],
+    )
     currency: str | None = Field(default=None, description="Валюта обох цін", examples=["UAH"])
-    amount: Decimal = Field(description="На скільки подешевшало", examples=["1700.00"])
-    percent: Decimal = Field(description="На скільки подешевшало у відсотках", examples=["5.8"])
+    was_currency: str | None = Field(
+        default=None,
+        description=(
+            "Валюта ціни «було», якщо вона відрізняється від `currency`. `null` — валюта "
+            "не змінювалася, і тоді обидві ціни в `currency`."
+        ),
+        examples=["USD"],
+    )
+    amount: Decimal | None = Field(
+        default=None,
+        description=(
+            "На скільки змінилася — завжди додатне число; напрямок видно з `was` і `now`. "
+            "`null` — віднімати нема чого (змінилася валюта або ціни не було)."
+        ),
+        examples=["1700.00"],
+    )
+    percent: Decimal | None = Field(
+        default=None,
+        description="На скільки змінилася у відсотках. `null` — з тієї ж причини, що `amount`",
+        examples=["5.8"],
+    )
 
 
-class NotificationFilterRef(BaseModel):
-    """Фільтр, який знайшов оголошення, — рівно стільки, скільки треба списку."""
+class NotificationSourceRef(BaseModel):
+    """Джерело події — фільтр або стеження, рівно стільки, скільки треба списку.
 
-    model_config = ConfigDict(json_schema_extra={"examples": [{"id": 7, "name": "iPhone 15"}]})
+    Одне посилання на два випадки, а не два необов'язкові поля: у кожної події
+    джерело рівно одне (`CHECK (num_nonnulls(filter_id, watch_id) = 1)`), і
+    пара «то одне заповнене, то інше» змусила б клієнта перевіряти обидва й
+    вигадувати, що показати, коли порожні обидва.
 
-    id: int = Field(description="Ідентифікатор фільтра", examples=[7])
-    name: str = Field(description="Назва фільтра", examples=["iPhone 15 у Києві до 20 000"])
+    `kind` — машиночитний, і саме за ним клієнт обирає підпис і куди веде
+    посилання: `id` у фільтра і в стеження свій, зіставляти їх між собою не
+    можна.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"kind": "filter", "id": 7, "name": "iPhone 15"}]}
+    )
+
+    kind: NotificationSourceKind = Field(
+        description=(
+            "Що породило подію: `filter` — фільтр, `watch` — стеження за окремим оголошенням"
+        ),
+        examples=[NotificationSourceKind.FILTER],
+    )
+    id: int = Field(
+        description="Ідентифікатор фільтра або стеження — залежно від `kind`", examples=[7]
+    )
+    name: str = Field(
+        description=(
+            "Назва фільтра. Для стеження — заголовок оголошення: власного імені в стеження немає."
+        ),
+        examples=["iPhone 15 у Києві до 20 000"],
+    )
 
 
 class NotificationListing(BaseModel):
@@ -218,7 +289,11 @@ class NotificationRead(BaseModel):
                             "failure": None,
                         }
                     ],
-                    "filter": {"id": 7, "name": "iPhone 15 у Києві до 20 000"},
+                    "source": {
+                        "kind": "filter",
+                        "id": 7,
+                        "name": "iPhone 15 у Києві до 20 000",
+                    },
                     "listing": {
                         "id": 142,
                         "olx_id": 930202706,
@@ -276,7 +351,12 @@ class NotificationRead(BaseModel):
             "Порожній список — подію ще не встигли розвести по каналах."
         ),
     )
-    filter: NotificationFilterRef = Field(description="Фільтр, який знайшов оголошення")
+    source: NotificationSourceRef = Field(
+        description=(
+            "Що породило подію: фільтр, який знайшов оголошення, або стеження за окремим "
+            "оголошенням. Який саме — каже `source.kind`."
+        )
+    )
     listing: NotificationListing = Field(description="Оголошення в поточному стані")
     price_at_notification: Decimal | None = Field(
         default=None,
@@ -299,10 +379,25 @@ class NotificationRead(BaseModel):
     price_drop: NotificationPriceDrop | None = Field(
         default=None,
         description=(
-            "Про яке падіння ціни ми сповістили. `null` для всіх подій, крім `price_drop`. "
+            "Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` "
+            "(падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). "
             "⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** "
             "сповіщення, а це — те, про що сповіщення й було."
         ),
+    )
+    removed_grace_period_seconds: int | None = Field(
+        default=None,
+        description=(
+            "Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при "
+            "читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` "
+            "у фільтра.\n\n"
+            "`null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, "
+            "яку дає саме ця подія («перевірятимемо ще 24 години»), і в решти рядків "
+            "історії їй немає чого означати. Поле існує, щоб клієнт писав це число з "
+            "відповіді, а не зі своєї копії константи: дублікат розсинхронізується "
+            "мовчки, і побачить це тільки користувач."
+        ),
+        examples=[REMOVED_GRACE_PERIOD_SECONDS],
     )
 
 

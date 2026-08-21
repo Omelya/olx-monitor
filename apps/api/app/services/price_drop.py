@@ -273,6 +273,21 @@ class PriceDropNotifier:
         від нього рахується знижка, і саме воно робить серію дрібних знижень
         одним повідомленням, а не серією.
 
+        🔴 **`filter_id IS NOT NULL` — обов'язкове.** Про те саме оголошення
+        подію може породити і стеження (`notifications.watch_id`), і в такому
+        рядку `filter_id` порожній. Без цієї умови сталося б одразу два лиха, і
+        обидва мовчки. По-перше, `DISTINCT ON` бере NULL за окреме значення,
+        тобто всі події стеження про це оголошення злилися б в одну групу — і
+        вона поїхала б у вихід нарівні з фільтрами. По-друге, подія з цієї
+        групи створювалася б із `filter_id = NULL` **і** `watch_id = NULL`,
+        тобто без джерела взагалі — рівно те, що забороняє
+        `CHECK (num_nonnulls(filter_id, watch_id) = 1)`.
+
+        Стеження при цьому нічого не втрачає: власні події про зміну ціни
+        (`price_change`) йому робить трекінг, і пороги проти спаму там свої —
+        людина обрала конкретне оголошення й хоче знати про будь-яку зміну
+        (див. `app/models/listing_watch.py`). Цей модуль лишається про фільтри.
+
         Ціну до нього дістає той самий `LEFT JOIN LATERAL`, що й історія
         сповіщень: найсвіжіший зліпок не пізніше `created_at`. `LEFT`, а не
         `JOIN`: сповіщення без зліпка до нього — це «ціна невідома», і такий
@@ -284,7 +299,10 @@ class PriceDropNotifier:
                 Notification.user_id.label("user_id"),
                 Notification.created_at.label("created_at"),
             )
-            .where(Notification.listing_id == listing_id)
+            .where(
+                Notification.listing_id == listing_id,
+                Notification.filter_id.isnot(None),
+            )
             .distinct(Notification.filter_id)
             .order_by(
                 Notification.filter_id, Notification.created_at.desc(), Notification.id.desc()
@@ -383,13 +401,19 @@ class PriceDropNotifier:
         statement = (
             pg_insert(Notification)
             .values(list(events))
+            # `index_where` обов'язковий: `uq_notifications_event` став
+            # **частковим** (`WHERE filter_id IS NOT NULL`), відколи джерелом
+            # події може бути стеження, а не лише фільтр. Без повторення умови
+            # PostgreSQL не впізнає індекс і падає з «no unique or exclusion
+            # constraint matching the ON CONFLICT specification».
             .on_conflict_do_nothing(
                 index_elements=[
                     Notification.filter_id,
                     Notification.listing_id,
                     Notification.type,
                     Notification.event_key,
-                ]
+                ],
+                index_where=Notification.filter_id.isnot(None),
             )
             .returning(Notification.listing_id)
         )

@@ -7,7 +7,7 @@ import { dropSession, persistSession, readSession, type Session } from "@/lib/au
 import { isTokenUsable } from "@/lib/auth/tokens";
 
 import { createApiClient, type ApiClient } from "./client";
-import { networkFailure, toApiFailure, type ApiFailure } from "./errors";
+import { networkFailure, parseRetryAfter, toApiFailure, type ApiFailure } from "./errors";
 
 /**
  * Два способи сходити в API з авторизацією.
@@ -48,7 +48,11 @@ function toResult<T>(outcome: FetchOutcome<T>): ApiResult<T> {
     // 204 приходить без тіла — тоді `data` порожня, і це не помилка.
     return { ok: true, data: outcome.data as T };
   }
-  return { ok: false, failure: toApiFailure(outcome.response.status, outcome.error) };
+  const failure = toApiFailure(outcome.response.status, outcome.error);
+  // `Retry-After` живе в заголовках, а не в тілі, тож дістати його можна лише
+  // тут — далі `ApiFailure` їде вже без `Response`.
+  const retryAfter = parseRetryAfter(outcome.response.headers.get("Retry-After"));
+  return { ok: false, failure: retryAfter === undefined ? failure : { ...failure, retryAfter } };
 }
 
 /**

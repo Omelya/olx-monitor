@@ -68,9 +68,12 @@ class TelegramChannelSender:
 
         message = build_listing_message(
             payload.listing,
-            filter_name=payload.filter_name,
+            source_name=payload.source_name,
+            source_kind=payload.source_kind,
             photo_url=payload.photo_url,
             price_drop=payload.price_drop,
+            event_type=payload.type,
+            price_shift=payload.price_shift,
         )
         try:
             await self._sender.send(chat_id, message)

@@ -85,12 +85,19 @@ class EmailChannelSender:
 
         view = build_listing_view(
             payload.listing,
-            filter_name=payload.filter_name,
+            source_name=payload.source_name,
+            source_kind=payload.source_kind,
             photo_url=payload.photo_url,
             description_limit=settings.email_description_max_chars,
             photo_size=PHOTO_SIZE,
         )
-        message = build_listing_email(address, view, unsubscribe_url=unsubscribe_url(token))
+        message = build_listing_email(
+            address,
+            view,
+            unsubscribe_url=unsubscribe_url(token),
+            event_type=payload.type,
+            price_shift=payload.price_shift,
+        )
         try:
             await self._sender.send(message)
         except MailRejectedError as exc:
