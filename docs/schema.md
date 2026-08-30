@@ -37,6 +37,7 @@ erDiagram
 
     filters ||--o{ filter_matches : "знайшов"
     filters ||--o{ notifications : "спричинив"
+    filters ||--o{ poll_runs : "сліди проходів"
 
     listing_watches ||--o{ notifications : "спричинило"
 
@@ -510,6 +511,51 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
   не збій сервісу, а «ще нічого не підключено», і UI має розрізняти ці випадки
   без порівняння рядків.
 
+### `poll_runs`
+
+**Слід одного походу по одному фільтру**: коли пішли, скільки тривало, чим
+закінчилося й скільки це коштувало запитів до OLX. Перший вимір у проєкті —
+до цієї таблиці підсумок опитування жив рівно один рядок логу й зникав разом
+із ним.
+
+| Колонка | Тип | Примітки |
+| --- | --- | --- |
+| `id` | bigint PK | |
+| `filter_id` | bigint → `filters.id` **SET NULL**, nullable | `NULL` — фільтр видалили вже після проходу |
+| `status` | enum `poll_run_status` | `ok` \| `skipped` \| `locked` \| `failed` \| `busy` |
+| `started_at` | timestamptz | він же момент створення рядка: `created_at` тут немає |
+| `finished_at` | timestamptz | |
+| `duration_ms` | int = 0 | різниця двох міток вище, збережена окремо — під перцентилі |
+| `seeding` | bool = false | тихий перший прохід |
+| `backoff` | bool = true/false | прохід не відбувся, бо фільтр був на бекофі після невдач |
+| `pages`, `offers`, `listings_created`, `listings_changed`, `matches`, `notifications`, `duplicates`, `suppressed`, `price_drops` | int = 0 | підсумок проходу — те саме, що бачить `PollResult` |
+| `interval_seconds` | int = 0 | періодичність фільтра **на момент проходу** |
+| `requests` | int = 0 | HTTP-запитів до OLX, разом із тими, після яких був ретрай |
+| `blocked` | int = 0 | скільки з них зарізав WAF (403) |
+| `retries` | int = 0 | скільки разів запит повторювався після 5xx/429/мережі |
+| `error` | text, nullable | текст помилки для `failed` |
+
+⚠️ **Рядок лишає й похід, якого не було.** Лок зайнятий (`locked`), вільного
+слота запиту немає (`busy`), фільтр на бекофі (`skipped` + `backoff`) — без цих
+рядків частка невдач брехала б у кращий бік: у знаменнику лишилися б тільки ті
+проходи, які дійшли до OLX. Пише їх Celery-задача (`app/tasks/polling.py`), бо
+сервіс про них не знає — він у цей момент не запускався. Значення `busy` через
+це є в типі БД і **не** існує в `PollStatus` сервісу.
+
+⚠️ **`filter_id` — `SET NULL`, а не `CASCADE`.** Видалення фільтра не має
+стирати історію вимірів: інакше частка невдач заднім числом покращувалася б
+щоразу, коли хтось видаляє зламаний фільтр — тобто рівно той, який найбільше
+псував статистику.
+
+⚠️ **Рядок незмінний і недовговічний.** Він створюється один раз, після того як
+усе вже сталося, і ніколи не оновлюється — тому тут немає ні `created_at`, ні
+`updated_at`. Росте таблиця швидко (прохід на фільтр кожні 5 хвилин — це ~288
+рядків на фільтр на добу), тож щоденна задача beat зносить усе, старше за
+`POLL_RUN_RETENTION_DAYS` (30 днів за замовчуванням).
+
+Збій запису сюди **не валить опитування**: `app/services/poll_runs.py` пише
+попередження в лог і йде далі. Дірка у вимірах дешевша за непроведений похід.
+
 ---
 
 ## Каскади видалення
@@ -517,7 +563,7 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 | Видаляємо | Зникає | Виживає |
 | --- | --- | --- |
 | `users` | `filters`, `listing_watches`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
-| `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | усе інше |
+| `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | **`poll_runs`** — сліди проходів лишаються з `filter_id = NULL`; і все інше |
 | `listing_watches` | його `notifications` (а з ними — доставки) | **оголошення** — воно спільне, і стеження на нього лише посилається |
 | `notifications` | свої `notification_deliveries` | канали й оголошення |
 | `notification_channels` | нічого | `notification_deliveries` лишаються з `channel_id = NULL` і збереженим `channel_type` |
@@ -554,6 +600,8 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 | `uq_listing_watches_user_listing` | listing_watches | одна людина не стежить за одним оголошенням двічі |
 | `ix_listing_watches_user_id` | listing_watches | список стежень користувача |
 | `ix_listing_watches_listing_id` | listing_watches | зворотний бік: хто стежить за цим оголошенням |
+| `ix_poll_runs_started_at` | poll_runs | «за останні N днів» — головна вибірка звіту, нею ж ходить щоденне прибирання старого |
+| `ix_poll_runs_filter_id_started_at` | poll_runs | другий вимір того самого звіту — «по фільтру за вікно часу» |
 | `ix_notifications_user_id_created_at` | notifications | історія сповіщень користувача за датою — головний запит UI |
 | `ix_notifications_undelivered` *(частковий)* | notifications | черга розведення по каналах; `WHERE delivery_status <> 'sent'`, бо `sent` — це 99% таблиці |
 | `uq_notification_deliveries_channel` *(частковий)* | notification_deliveries | одна доставка на пару «подія × канал»; `WHERE channel_id IS NOT NULL` |
@@ -580,7 +628,7 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 
 Обрано **нативні PostgreSQL enum** (`listing_status`, `watch_status`,
 `notification_channel_type`, `notification_delivery_status`,
-`notification_type`, `notification_delivery_failure`).
+`notification_type`, `notification_delivery_failure`, `poll_run_status`).
 
 * Значення валідує сама БД — жоден скрипт чи ручний `INSERT` не покладе в
   колонку `"Sent"` або `"telegramm"`. З `varchar + CHECK` це теж досяжно, але

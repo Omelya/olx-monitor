@@ -12,18 +12,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from fakeredis.aioredis import FakeRedis
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.locks import OlxRequestSlot, filter_lock
+from app.core.locks import FilterBackoff, OlxRequestSlot, filter_lock
 from app.models import (
     DeliveryStatus,
     Filter,
@@ -33,13 +34,23 @@ from app.models import (
     ListingSnapshot,
     Notification,
     NotificationType,
+    PollRun,
+    PollRunStatus,
     User,
 )
-from app.olx import DEFAULT_MAX_PAGES, MAX_LIMIT, OlxBlockedError, OlxError, SearchPage
+from app.olx import (
+    DEFAULT_MAX_PAGES,
+    MAX_LIMIT,
+    OlxBlockedError,
+    OlxError,
+    OlxRequestStats,
+    SearchPage,
+)
 from app.olx.client import ShouldContinue
 from app.schemas.filter import FilterParams, SortBy
+from app.services.poll_runs import purge_poll_runs
 from app.services.polling import FilterPoller, PollStatus, select_due_filter_ids
-from app.tasks.polling import _poll
+from app.tasks.polling import _due_filter_ids, _poll
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/{}-UA/image;s={{width}}x{{height}}"
 
@@ -58,7 +69,15 @@ class FakeOlx:
     def __init__(self, *pages: dict[str, Any]) -> None:
         self.pages: list[dict[str, Any]] = list(pages)
         self.searches: list[FilterParams] = []
-        self.error: OlxError | None = None
+        # Не лише `OlxError`: телеметрія має пережити й геть несподіваний
+        # виняток, а він за визначенням не з ієрархії клієнта.
+        self.error: Exception | None = None
+        # Лічильники походів — те саме, що накопичує справжній клієнт
+        # (`OlxClient.stats`). Без них прохід не мав би що записати в
+        # `poll_runs`, і телеметрія перевірялася б на нулях.
+        self.requests = 0
+        self.blocked = 0
+        self.retries = 0
 
     def set_pages(self, *pages: dict[str, Any]) -> None:
         self.pages = list(pages)
@@ -66,6 +85,10 @@ class FakeOlx:
     @property
     def calls(self) -> int:
         return len(self.searches)
+
+    @property
+    def stats(self) -> OlxRequestStats:
+        return OlxRequestStats(requests=self.requests, blocked=self.blocked, retries=self.retries)
 
     async def iter_search(
         self,
@@ -78,8 +101,15 @@ class FakeOlx:
     ) -> Any:
         self.searches.append(params)
         if self.error is not None:
+            # Запит усе одно був: справжній клієнт рахує спробу, а вже потім
+            # вирішує, що з відповіддю робити.
+            self.requests += 1
+            if isinstance(self.error, OlxBlockedError):
+                self.blocked += 1
             raise self.error
         for number, payload in enumerate(self.pages[:max_pages]):
+            # Сторінка = один запит до OLX.
+            self.requests += 1
             page = SearchPage.from_api(payload, limit=limit, offset=offset + number * limit)
             yield page
             if not page.has_next:
@@ -716,24 +746,50 @@ async def test_missing_creation_date_never_notifies(db_session: AsyncSession) ->
 # справжній Redis для цього не потрібні.
 
 
-async def test_locked_filter_is_not_polled_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+@asynccontextmanager
+async def _shared_session(session: AsyncSession) -> AsyncIterator[AsyncSession]:
+    """Сесія тесту у вигляді контекстного менеджера — і без закриття."""
+    yield session
+
+
+def use_test_session(monkeypatch: pytest.MonkeyPatch, session: AsyncSession) -> None:
+    """Підставити задачі сесію тесту замість власної.
+
+    Задача відкриває сесію через `session_factory` — тобто до справжньої бази,
+    повз транзакцію тесту. Без підміни її записи телеметрії не було б ні видно,
+    ні відкотити.
+    """
+    monkeypatch.setattr("app.tasks.polling.session_factory", lambda: _shared_session(session))
+
+
+async def test_locked_filter_is_not_polled_twice(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Попереднє опитування ще йде — друге тихо виходить, а не дублює запити."""
     redis = FakeRedis(decode_responses=True)
     monkeypatch.setattr("app.tasks.polling.redis_client", redis)
-    held = filter_lock(redis, 42, ttl_seconds=60)
+    use_test_session(monkeypatch, db_session)
+    user = await make_user(db_session, "locked@example.com")
+    instance = await make_filter(db_session, user)
+    held = filter_lock(redis, instance.id, ttl_seconds=60)
     await held.acquire()
 
-    result = await _poll(42)
+    result = await _poll(instance.id)
 
     assert result is not None
     assert result.status is PollStatus.LOCKED
     await redis.aclose()
 
 
-async def test_poll_waits_for_a_free_olx_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_poll_waits_for_a_free_olx_slot(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Слотів немає — задача не йде в OLX, а повертається в чергу (`None`)."""
     redis = FakeRedis(decode_responses=True)
     monkeypatch.setattr("app.tasks.polling.redis_client", redis)
+    use_test_session(monkeypatch, db_session)
+    user = await make_user(db_session, "busy@example.com")
+    instance = await make_filter(db_session, user)
     busy = [
         OlxRequestSlot(redis, slots=settings.olx_max_concurrent_requests, ttl_seconds=60)
         for _ in range(settings.olx_max_concurrent_requests)
@@ -741,8 +797,269 @@ async def test_poll_waits_for_a_free_olx_slot(monkeypatch: pytest.MonkeyPatch) -
     for slot in busy:
         assert await slot.acquire() is True
 
-    assert await _poll(42) is None
+    assert await _poll(instance.id) is None
     # Лок фільтра при цьому не лишається захопленим — інакше наступна спроба
     # впиралася б уже в нього.
-    assert await filter_lock(redis, 42, ttl_seconds=60).acquire() is True
+    assert await filter_lock(redis, instance.id, ttl_seconds=60).acquire() is True
     await redis.aclose()
+
+
+# ─────────────────────────── сліди проходів ───────────────────────────
+# Мета М0: після кожного походу в OLX у `poll_runs` лишається рядок — і після
+# походу, якого не було, теж. Без других частка невдач брехала б у кращий бік.
+
+
+async def poll_runs(session: AsyncSession) -> list[PollRun]:
+    """Усі сліди проходів у порядку запису."""
+    return list(await session.scalars(select(PollRun).order_by(PollRun.id)))
+
+
+async def test_successful_poll_leaves_a_row(db_session: AsyncSession) -> None:
+    """Прохід записує в `poll_runs` і свій підсумок, і ціну походу в OLX."""
+    user = await make_user(db_session, "telemetry@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001), offer_payload(1002)]))
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    run = (await poll_runs(db_session))[-1]
+    assert result.status is PollStatus.OK
+    assert run.filter_id == instance.id
+    assert run.status is PollRunStatus.OK
+    assert run.seeding is True
+    assert run.backoff is False
+    assert (run.pages, run.offers, run.matches, run.notifications) == (1, 2, 2, 0)
+    assert run.interval_seconds == instance.check_interval_seconds
+    assert run.requests == 1
+    assert (run.blocked, run.retries) == (0, 0)
+    assert run.error is None
+    assert run.finished_at >= run.started_at
+    assert run.duration_ms >= 0
+
+
+async def test_each_poll_counts_only_its_own_requests(db_session: AsyncSession) -> None:
+    """Лічильники клієнта накопичуються — у рядок іде різниця, а не сума."""
+    user = await make_user(db_session, "delta@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+
+    await poller.poll(instance.id)
+    await poller.poll(instance.id)
+
+    first, second = await poll_runs(db_session)
+    assert olx.requests == 2  # той самий клієнт сходив двічі
+    assert first.requests == 1
+    assert second.requests == 1
+
+
+async def test_blocked_poll_records_403_as_a_separate_number(db_session: AsyncSession) -> None:
+    """403 видно окремим числом, а не пошуком підрядка в тексті помилки."""
+    user = await make_user(db_session, "blocked@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    olx.error = OlxBlockedError(httpx.Response(403, text="denied"))
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    run = (await poll_runs(db_session))[-1]
+    assert result.status is PollStatus.FAILED
+    assert run.status is PollRunStatus.FAILED
+    assert run.blocked == 1
+    assert run.requests == 1
+    assert run.error and "403" in run.error
+
+
+async def test_unexpected_crash_still_leaves_a_row(db_session: AsyncSession) -> None:
+    """Несподіваний збій — найдорожчий випадок: без рядка він виглядав би як успіх.
+
+    Виняток при цьому йде далі, гучно: тиша замість трейсбека була б гіршою за
+    дірку у вимірах.
+    """
+    user = await make_user(db_session, "crash@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    olx.error = RuntimeError("щось геть несподіване")
+
+    with pytest.raises(RuntimeError):
+        await FilterPoller(db_session, olx).poll(instance.id)
+
+    run = (await poll_runs(db_session))[-1]
+    assert run.status is PollRunStatus.FAILED
+    assert run.error and "RuntimeError" in run.error
+
+
+async def test_skipped_filter_leaves_a_row_too(db_session: AsyncSession) -> None:
+    """Вимкнений фільтр — це теж факт: рядок є, походу в OLX немає."""
+    user = await make_user(db_session, "off@example.com")
+    instance = await make_filter(db_session, user, is_active=False)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+
+    await FilterPoller(db_session, olx).poll(instance.id)
+
+    run = (await poll_runs(db_session))[-1]
+    assert run.status is PollRunStatus.SKIPPED
+    assert run.backoff is False
+    assert run.requests == 0
+
+
+async def test_locked_poll_leaves_a_row(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Прохід, який не відбувся через лок, теж потрапляє у виміри."""
+    redis = FakeRedis(decode_responses=True)
+    monkeypatch.setattr("app.tasks.polling.redis_client", redis)
+    use_test_session(monkeypatch, db_session)
+    user = await make_user(db_session, "locked-run@example.com")
+    instance = await make_filter(db_session, user)
+    await filter_lock(redis, instance.id, ttl_seconds=60).acquire()
+
+    await _poll(instance.id)
+
+    run = (await poll_runs(db_session))[-1]
+    assert run.filter_id == instance.id
+    assert run.status is PollRunStatus.LOCKED
+    assert run.requests == 0
+    await redis.aclose()
+
+
+async def test_busy_poll_leaves_a_row(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Брак вільного слота — власний статус, якого в `PollStatus` немає."""
+    redis = FakeRedis(decode_responses=True)
+    monkeypatch.setattr("app.tasks.polling.redis_client", redis)
+    use_test_session(monkeypatch, db_session)
+    user = await make_user(db_session, "busy-run@example.com")
+    instance = await make_filter(db_session, user)
+    for _ in range(settings.olx_max_concurrent_requests):
+        slot = OlxRequestSlot(redis, slots=settings.olx_max_concurrent_requests, ttl_seconds=60)
+        assert await slot.acquire() is True
+
+    assert await _poll(instance.id) is None
+
+    run = (await poll_runs(db_session))[-1]
+    assert run.filter_id == instance.id
+    assert run.status is PollRunStatus.BUSY
+    await redis.aclose()
+
+
+async def test_backoff_skip_leaves_a_row_once_per_window(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Фільтр на бекофі лишає рядок — але один на вікно, а не на кожен тік.
+
+    Планувальник ходить кожні десять секунд і бачить пригальмований фільтр
+    щоразу; рядок має означати «прохід, який не відбувся», а не «тік».
+    """
+    redis = FakeRedis(decode_responses=True)
+    monkeypatch.setattr("app.tasks.polling.redis_client", redis)
+    use_test_session(monkeypatch, db_session)
+    user = await make_user(db_session, "paused@example.com")
+    instance = await make_filter(db_session, user)
+    backoff = FilterBackoff(redis, max_delay_seconds=settings.filter_backoff_max_seconds)
+    await backoff.register_failure(instance.id, base_delay_seconds=300)
+
+    assert await _due_filter_ids() == []
+    assert await _due_filter_ids() == []  # другий тік того самого вікна
+
+    runs = await poll_runs(db_session)
+    assert len(runs) == 1
+    assert runs[0].filter_id == instance.id
+    assert runs[0].status is PollRunStatus.SKIPPED
+    assert runs[0].backoff is True
+    await redis.aclose()
+
+
+async def test_broken_telemetry_does_not_break_the_poll(
+    db_session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Збій запису вимірів — це попередження в лог, а не провалений прохід.
+
+    Найправдоподібніший спосіб отримати такий збій — викотити код поперед
+    міграції, тобто лишитися без таблиці; тут вона зникає рівно так само.
+    """
+    user = await make_user(db_session, "no-table@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    await db_session.execute(text("DROP TABLE poll_runs"))
+    await db_session.commit()
+
+    with caplog.at_level("WARNING"):
+        result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.status is PollStatus.OK
+    assert result.matches == 1
+    assert await count(db_session, Listing) == 1
+    assert await count(db_session, FilterMatch) == 1
+    assert "телеметрі" in caplog.text.lower()
+
+
+def test_poll_run_status_knows_every_poll_status() -> None:
+    """Два переліки на одну ідею — і БД мусить знати всі значення сервісу.
+
+    Розійтися вони можуть тільки мовчки: новий стан у `PollStatus` без
+    відповідного значення в типі БД валив би вставку вже в проді.
+    """
+    service = {status.value for status in PollStatus}
+    stored = {status.value for status in PollRunStatus}
+    assert service <= stored
+    # І рівно одне значення, якого сервіс не повертає ніколи.
+    assert stored - service == {PollRunStatus.BUSY.value}
+
+
+async def test_old_runs_are_purged_and_fresh_ones_survive(db_session: AsyncSession) -> None:
+    """Строк зберігання: інакше таблиця росла б безмежно."""
+    user = await make_user(db_session, "retention@example.com")
+    instance = await make_filter(db_session, user)
+    now = datetime.now(UTC)
+    for age_days in (40, 31, 29, 0):
+        moment = now - timedelta(days=age_days)
+        db_session.add(
+            PollRun(
+                filter_id=instance.id,
+                status=PollRunStatus.OK,
+                started_at=moment,
+                finished_at=moment,
+            )
+        )
+    await db_session.commit()
+
+    purged = await purge_poll_runs(db_session, retention_days=30, now=now)
+
+    assert purged == 2
+    assert len(await poll_runs(db_session)) == 2
+
+
+async def test_purge_with_a_broken_retention_deletes_nothing(db_session: AsyncSession) -> None:
+    """Нуль у конфізі — це помилка людини, а не команда «видалити все»."""
+    user = await make_user(db_session, "zero@example.com")
+    instance = await make_filter(db_session, user)
+    moment = datetime.now(UTC) - timedelta(days=365)
+    db_session.add(
+        PollRun(
+            filter_id=instance.id,
+            status=PollRunStatus.OK,
+            started_at=moment,
+            finished_at=moment,
+        )
+    )
+    await db_session.commit()
+
+    assert await purge_poll_runs(db_session, retention_days=0) == 0
+    assert len(await poll_runs(db_session)) == 1
+
+
+async def test_deleting_a_filter_keeps_its_measurements(db_session: AsyncSession) -> None:
+    """Видалення фільтра не має покращувати статистику заднім числом."""
+    user = await make_user(db_session, "gone@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    await FilterPoller(db_session, olx).poll(instance.id)
+
+    await db_session.delete(instance)
+    await db_session.commit()
+
+    run = (await poll_runs(db_session))[-1]
+    assert run.filter_id is None
+    assert run.status is PollRunStatus.OK

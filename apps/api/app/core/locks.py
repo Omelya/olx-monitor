@@ -48,6 +48,9 @@ OLX_SLOT_PREFIX: Final = "olx:slot:"
 FILTER_FAILURES_PREFIX: Final = "olx:failures:filter:"
 FILTER_BACKOFF_PREFIX: Final = "olx:backoff:filter:"
 LISTING_CHECKED_PREFIX: Final = "olx:checked:listing:"
+#: Мітка «про цей бекоф уже є рядок у `poll_runs`». Не лок: її ніхто не знімає,
+#: вона має дожити до кінця свого вікна (`app/tasks/polling.py`).
+POLL_RUN_BACKOFF_PREFIX: Final = "olx:pollrun:backoff:filter:"
 
 #: Скільки лічильник невдач живе без нових невдач. Доба: якщо фільтр цілу добу
 #: не падав, попередню серію можна забути.

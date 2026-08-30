@@ -32,7 +32,14 @@ from app.olx.category_filters import (
     OlxFilterValue,
     parse_category_filters,
 )
-from app.olx.client import DEFAULT_MAX_PAGES, MAX_LIMIT, MAX_OFFSET, OlxClient, ShouldContinue
+from app.olx.client import (
+    DEFAULT_MAX_PAGES,
+    MAX_LIMIT,
+    MAX_OFFSET,
+    OlxClient,
+    OlxRequestStats,
+    ShouldContinue,
+)
 from app.olx.dictionaries import (
     CITIES_MAX_PAGE_SIZE,
     CITIES_PAGE_SIZE,
@@ -116,6 +123,7 @@ __all__ = [
     "OlxParseError",
     "OlxRateLimitError",
     "OlxRegion",
+    "OlxRequestStats",
     "OlxServerError",
     "OlxTransportError",
     "SearchPage",
