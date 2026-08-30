@@ -74,6 +74,7 @@ from app.olx.errors import (
 from app.olx.links import decode_offer_code, encode_offer_id, parse_offer_id
 from app.olx.models import (
     DEFAULT_PHOTO_SIZE,
+    RAW_KEPT_KEYS,
     Offer,
     OfferCheck,
     OfferLiveness,
@@ -95,6 +96,7 @@ __all__ = [
     "DEFAULT_PHOTO_SIZE",
     "MAX_LIMIT",
     "MAX_OFFSET",
+    "RAW_KEPT_KEYS",
     "NoAlpnSSLContext",
     "Offer",
     "OfferCheck",
