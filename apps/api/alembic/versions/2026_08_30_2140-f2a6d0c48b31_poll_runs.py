@@ -21,8 +21,17 @@
 Строк зберігання рядків — `POLL_RUN_RETENTION_DAYS` (30 днів за
 замовчуванням); прибирає їх щоденна задача beat, а не міграція.
 
+**`Revises` вказує на `f5a3c8e0d217`, а не на `e1c2a97f4b30`.** Обидві
+міграції цієї хвилі писалися паралельно в різних гілках від того самого
+предка, і після зведення в базі виявилося б дві голови — `alembic upgrade
+head` на такому дереві падає, не обираючи між ними. Ланцюг вирівняно вручну за
+часом створення файлів: спершу `f5a3c8e0d217` (чистка `listings.raw`), далі
+ця. Порядок довільний і від цього нічого не залежить: та міграція править
+дані в `listings`, ця створює нову таблицю з нуля — спільного об'єкта в них
+немає.
+
 Revision ID: f2a6d0c48b31
-Revises: e1c2a97f4b30
+Revises: f5a3c8e0d217
 Create Date: 2026-08-30 21:40:00.000000
 
 """
@@ -34,7 +43,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "f2a6d0c48b31"
-down_revision: str | None = "e1c2a97f4b30"
+down_revision: str | None = "f5a3c8e0d217"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
