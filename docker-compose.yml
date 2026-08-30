@@ -90,6 +90,10 @@ x-api-environment: &api-environment
   ACCOUNT_PURGE_INTERVAL_SECONDS: ${ACCOUNT_PURGE_INTERVAL_SECONDS:-86400}
   MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
   MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
+  # Телеметрія опитування: скільки днів живуть сліди проходів (`poll_runs`) і
+  # як часто beat прибирає прострочені.
+  POLL_RUN_RETENTION_DAYS: ${POLL_RUN_RETENTION_DAYS:-30}
+  POLL_RUN_PURGE_INTERVAL_SECONDS: ${POLL_RUN_PURGE_INTERVAL_SECONDS:-86400}
   # Клієнт до OLX. User-Agent сюди свідомо не винесений: порожнє значення
   # перетерло б робочий дефолт, а з бібліотечним UA WAF віддає 403.
   OLX_BASE_URL: ${OLX_BASE_URL:-https://www.olx.ua}

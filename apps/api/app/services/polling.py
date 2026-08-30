@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -85,10 +86,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.dedup import DuplicateDetector
-from app.models import Filter, FilterMatch, Listing, Notification, NotificationType, User
-from app.olx import MAX_LIMIT, Offer, OlxBlockedError, OlxError, SearchPage, ShouldContinue
+from app.models import (
+    Filter,
+    FilterMatch,
+    Listing,
+    Notification,
+    NotificationType,
+    PollRun,
+    PollRunStatus,
+    User,
+)
+from app.olx import (
+    MAX_LIMIT,
+    Offer,
+    OlxBlockedError,
+    OlxError,
+    OlxRequestStats,
+    SearchPage,
+    ShouldContinue,
+)
 from app.schemas.filter import FilterParams, SortBy
 from app.services.listings import ListingStore, StoredListing
+from app.services.poll_runs import elapsed_ms, record_poll_runs
 from app.services.price_drop import PriceDropNotifier
 
 logger = logging.getLogger(__name__)
@@ -162,6 +181,15 @@ class OlxSearcher(Protocol):
     нічого не треба.
     """
 
+    @property
+    def stats(self) -> OlxRequestStats:
+        """Лічильники походів клієнта: запити, 403, ретраї.
+
+        Прохід знімає з них два зрізи — до й після — і різницю кладе в
+        `poll_runs`. Сам клієнт нічого не агрегує (`app/olx/client.py`).
+        """
+        ...
+
     def iter_search(
         self,
         params: FilterParams,
@@ -218,6 +246,35 @@ class FilterPoller:
         self._prices = PriceDropNotifier(session)
 
     async def poll(self, filter_id: int) -> PollResult:
+        """Прохід по фільтру — і рядок у `poll_runs` про те, як він минув.
+
+        Телеметрія тут, а не в задачі, з того самого поділу, що й усе інше в
+        цьому файлі: сервіс знає про сам похід і його підсумок, задача — про
+        координацію (лок, слот, бекоф) і пише свої рядки сама.
+        """
+        started_at = datetime.now(UTC)
+        before = self._olx.stats
+        try:
+            result = await self._poll(filter_id)
+        except Exception as exc:
+            # Несподіваний збій — теж похід, і саме він найдорожчий для вимірів:
+            # без рядка систематична поламка виглядала б як «проходів не було»,
+            # тобто стовідсотковий успіх. Виняток іде далі, гучно, як і раніше;
+            # транзакція в цей момент може бути в стані abort, тому спершу
+            # відкіт — і його власний збій не має підмінити собою причину.
+            with suppress(SQLAlchemyError):
+                await self._session.rollback()
+            crashed = PollResult(
+                filter_id=filter_id,
+                status=PollStatus.FAILED,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            await self._record(crashed, started_at=started_at, stats=self._olx.stats.since(before))
+            raise
+        await self._record(result, started_at=started_at, stats=self._olx.stats.since(before))
+        return result
+
+    async def _poll(self, filter_id: int) -> PollResult:
         instance = await self._load(filter_id)
         if instance is None:
             logger.info("Фільтр %s вимкнений або не існує — не опитую", filter_id)
@@ -252,6 +309,44 @@ class FilterPoller:
             logger.exception("Фільтр %s: не вдалося зберегти видачу", instance.id)
             await self._session.rollback()
             return await self._fail(instance, f"збій запису: {exc}", seeding)
+
+    async def _record(
+        self, result: PollResult, *, started_at: datetime, stats: OlxRequestStats
+    ) -> None:
+        """Слід проходу в `poll_runs`.
+
+        Збій запису сюди не долітає: `record_poll_runs` пише попередження й
+        повертає `False` — телеметрія не має права ламати похід
+        (`app/services/poll_runs.py`).
+        """
+        finished_at = datetime.now(UTC)
+        await record_poll_runs(
+            self._session,
+            PollRun(
+                filter_id=result.filter_id,
+                # Значення збігаються за текстом; ширший тип БД знає ще й
+                # `busy`, якого сервіс не повертає ніколи.
+                status=PollRunStatus(result.status.value),
+                started_at=started_at,
+                finished_at=finished_at,
+                duration_ms=elapsed_ms(started_at, finished_at),
+                seeding=result.seeding,
+                pages=result.pages,
+                offers=result.offers,
+                listings_created=result.listings_created,
+                listings_changed=result.listings_changed,
+                matches=result.matches,
+                notifications=result.notifications,
+                duplicates=result.duplicates,
+                suppressed=result.suppressed,
+                price_drops=result.price_drops,
+                interval_seconds=result.interval_seconds,
+                requests=stats.requests,
+                blocked=stats.blocked,
+                retries=stats.retries,
+                error=result.error,
+            ),
+        )
 
     # ─────────────────────────────── читання ───────────────────────────────
 

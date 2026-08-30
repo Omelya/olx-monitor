@@ -26,6 +26,7 @@ from app.olx import (
     OlxClient,
     OlxParseError,
     OlxRateLimitError,
+    OlxRequestStats,
     OlxServerError,
     OlxTransportError,
     SearchPage,
@@ -369,6 +370,46 @@ async def test_network_failure_is_retried_then_reported(
         await client.search(PARAMS)
 
     assert attempts == 3
+
+
+async def test_client_counts_its_own_requests_and_retries(
+    make_client: ClientFactory, no_sleep: list[float], search_response: dict[str, Any]
+) -> None:
+    """Лічильники — рівно те, що потім лягає в `poll_runs` (мета М0).
+
+    Клієнт їх лише накопичує: ні на паузи, ні на ретраї вони не впливають.
+    """
+    client, _ = make_client(
+        [httpx.Response(503, text="upstream down"), json_response(200, search_response)],
+        max_retries=3,
+    )
+
+    await client.search(PARAMS)
+
+    assert client.stats == OlxRequestStats(requests=2, blocked=0, retries=1)
+
+
+async def test_blocked_requests_are_counted_apart(make_client: ClientFactory) -> None:
+    """403 — окреме число, а не пошук підрядка в тексті помилки."""
+    client, _ = make_client(httpx.Response(403, text="denied"))
+
+    with pytest.raises(OlxBlockedError):
+        await client.search(PARAMS)
+
+    assert client.stats == OlxRequestStats(requests=1, blocked=1, retries=0)
+
+
+async def test_stats_are_a_snapshot_not_a_stream(
+    make_client: ClientFactory, search_response: dict[str, Any]
+) -> None:
+    """Два зрізи навколо проходу дають ціну саме цього проходу."""
+    client, _ = make_client(json_response(200, search_response))
+
+    await client.search(PARAMS)
+    before = client.stats
+    await client.search(PARAMS)
+
+    assert client.stats.since(before) == OlxRequestStats(requests=1, blocked=0, retries=0)
 
 
 async def test_non_json_body_is_a_parse_error(make_client: ClientFactory) -> None:

@@ -1,6 +1,6 @@
 """Celery-задачі опитування фільтрів.
 
-Дві задачі, і поділ між ними принциповий.
+Дві задачі власне опитування, і поділ між ними принциповий.
 
 `schedule_due_filters` — планувальник. Раз на десяток секунд бере фільтри, яким
 пора, і ставить **по задачі на кожен**. Одна велика задача, яка обходить усі
@@ -22,11 +22,23 @@
 Ввічливість до OLX тримається на трьох незалежних речах: пауза між запитами
 всередині `OlxClient`, рознесення задач у часі при постановці в чергу і
 глобальна межа одночасних запитів.
+
+Третя задача, `purge_old_poll_runs`, до опитування стосунку не має — вона
+прибирає його сліди (`poll_runs`) за строком зберігання. Живе тут, а не
+окремим модулем, бо це та сама таблиця, яку пишуть дві задачі вище.
+
+🔴 **Проходи, яких не було, теж лишають рядок у `poll_runs`.** Лок зайнятий,
+вільного слота немає, фільтр на бекофі — три причини не піти в OLX, і всі три
+записуються саме звідси: сервіс про них не знає, бо не запускався. Без них
+частка невдач брехала б у кращий бік — у знаменнику лишилися б тільки ті
+проходи, які до OLX дійшли.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from celery import shared_task
@@ -34,10 +46,18 @@ from celery.exceptions import MaxRetriesExceededError
 
 from app.core.config import settings
 from app.core.db import session_factory
-from app.core.locks import FilterBackoff, OlxRequestSlot, filter_lock
+from app.core.locks import (
+    POLL_RUN_BACKOFF_PREFIX,
+    FilterBackoff,
+    OlxRequestSlot,
+    RedisLock,
+    filter_lock,
+)
 from app.core.loop import run_async
 from app.core.redis import redis_client
+from app.models import PollRun, PollRunStatus
 from app.olx import OlxClient
+from app.services.poll_runs import elapsed_ms, purge_poll_runs, record_poll_runs
 from app.services.polling import FilterPoller, PollResult, PollStatus, select_due_filter_ids
 
 logger = logging.getLogger(__name__)
@@ -73,6 +93,12 @@ def poll_filter(self: Any, filter_id: int) -> dict[str, Any]:
     return {"filter_id": filter_id, "status": "busy"}
 
 
+@shared_task(name="app.tasks.polling.purge_old_poll_runs", ignore_result=True)
+def purge_old_poll_runs() -> dict[str, int]:
+    """Прибрати сліди опитування, старші за `POLL_RUN_RETENTION_DAYS`."""
+    return {"purged": run_async(_purge_poll_runs())}
+
+
 async def _due_filter_ids() -> list[int]:
     """Кому пора — за вирахуванням тих, хто зараз на бекофі після невдач."""
     async with session_factory() as session:
@@ -84,14 +110,22 @@ async def _due_filter_ids() -> list[int]:
     paused = await _backoff().paused(filter_ids)
     if paused:
         logger.info("Пропускаю фільтри на бекофі після невдач: %s", sorted(paused))
+        await _record_backoff_skips(sorted(paused))
     return [filter_id for filter_id in filter_ids if filter_id not in paused]
+
+
+async def _purge_poll_runs() -> int:
+    async with session_factory() as session:
+        return await purge_poll_runs(session)
 
 
 async def _poll(filter_id: int) -> PollResult | None:
     """Опитування під локом і слотом. `None` — вільного слота немає."""
+    started_at = datetime.now(UTC)
     lock = filter_lock(redis_client, filter_id, ttl_seconds=settings.filter_lock_ttl_seconds)
     if not await lock.acquire():
         logger.info("Фільтр %s уже опитується — виходжу", filter_id)
+        await _record_missed_poll(filter_id, PollRunStatus.LOCKED, started_at=started_at)
         return PollResult(filter_id=filter_id, status=PollStatus.LOCKED)
 
     try:
@@ -101,6 +135,7 @@ async def _poll(filter_id: int) -> PollResult | None:
             ttl_seconds=settings.olx_request_slot_ttl_seconds,
         )
         if not await slot.acquire():
+            await _record_missed_poll(filter_id, PollRunStatus.BUSY, started_at=started_at)
             return None
         try:
             result = await _run_poll(filter_id)
@@ -136,6 +171,69 @@ async def _run_poll(filter_id: int) -> PollResult:
     # частоту й так обмежує слот.
     async with OlxClient() as olx, session_factory() as session:
         return await FilterPoller(session, olx).poll(filter_id)
+
+
+async def _record_missed_poll(
+    filter_id: int, status: PollRunStatus, *, started_at: datetime
+) -> None:
+    """Слід проходу, який не відбувся через координацію: лок або брак слота.
+
+    Свій рядок похід пише сам, у сервісі (`app/services/polling.py`); сюди
+    долітають лише ті випадки, до сервісу яких справа не дійшла.
+    """
+    finished_at = datetime.now(UTC)
+    async with session_factory() as session:
+        await record_poll_runs(
+            session,
+            PollRun(
+                filter_id=filter_id,
+                status=status,
+                started_at=started_at,
+                finished_at=finished_at,
+                duration_ms=elapsed_ms(started_at, finished_at),
+            ),
+        )
+
+
+async def _record_backoff_skips(filter_ids: Sequence[int]) -> None:
+    """Сліди проходів, які не відбулися через бекоф після невдач.
+
+    ⚠️ **Не на кожен тік планувальника.** Він ходить кожні десять секунд і
+    бачить той самий пригальмований фільтр щоразу, а рядок у `poll_runs` має
+    означати «прохід, який не відбувся», а не «тік планувальника»: без відсічки
+    година бекофу давала б 360 рядків замість десятка, і частка невдач у звіті
+    рахувала б тіки, а не походи.
+
+    Відсічка — ключ у Redis завдовжки в мінімально дозволену періодичність
+    фільтра (`MIN_CHECK_INTERVAL_SECONDS`): частіше за неї прохід не відбувся б
+    у будь-якому разі. Це не лок — знімати його не треба, він має дожити до
+    кінця свого вікна; недоступний Redis означає лише дірку у вимірах.
+    """
+    now = datetime.now(UTC)
+    runs = [
+        PollRun(
+            filter_id=filter_id,
+            status=PollRunStatus.SKIPPED,
+            backoff=True,
+            started_at=now,
+            finished_at=now,
+        )
+        for filter_id in filter_ids
+        if await _backoff_marker(filter_id).acquire()
+    ]
+    if not runs:
+        return
+    async with session_factory() as session:
+        await record_poll_runs(session, *runs)
+
+
+def _backoff_marker(filter_id: int) -> RedisLock:
+    """Ключ «про цей бекоф уже записано» на одне вікно вимірів."""
+    return RedisLock(
+        redis_client,
+        f"{POLL_RUN_BACKOFF_PREFIX}{filter_id}",
+        ttl_seconds=settings.min_check_interval_seconds,
+    )
 
 
 def _backoff() -> FilterBackoff:

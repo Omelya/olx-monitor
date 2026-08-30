@@ -134,6 +134,39 @@ class NotificationSourceKind(StrEnum):
     WATCH = "watch"
 
 
+class PollRunStatus(StrEnum):
+    """Чим закінчився похід по фільтру — рядок у `poll_runs`.
+
+    Дзеркалить `PollStatus` (`app/services/polling.py`) і додає одне значення,
+    якого в ньому немає й бути не може: **`busy`**. Брак вільного слота
+    (`OlxRequestSlot`) — це рішення координації, а не результат опитування:
+    сервіс у цей момент навіть не запускався, тож повертати такий стан із
+    `FilterPoller.poll()` немає звідки (`app/tasks/polling.py`).
+
+    Два переліки замість одного — саме через цю асиметрію. Щоб вони не
+    розійшлися мовчки, `tests/test_polling.py` тримає перевірку, що кожне
+    значення `PollStatus` є й тут.
+
+    ⚠️ **`skipped` тут ширший, ніж у `PollStatus`.** Крім «фільтр зник або
+    вимкнений» він означає ще й «фільтр на бекофі після невдач», і розрізняє
+    ці випадки колонка `backoff`, а не окреме значення типу: бекоф — це не
+    підсумок походу, а причина, з якої походу не було.
+    """
+
+    #: Пройшли й записали.
+    OK = "ok"
+    #: Прохід не відбувся: фільтр зник, вимкнений, чужого користувача — або
+    #: стояв на бекофі (`backoff = true`).
+    SKIPPED = "skipped"
+    #: Попереднє опитування цього фільтра ще тривало.
+    LOCKED = "locked"
+    #: Похід був, але провалився: OLX не відповів як треба, параметри невалідні,
+    #: видача не записалася.
+    FAILED = "failed"
+    #: Вільного слота запиту до OLX не знайшлося — в OLX не ходили взагалі.
+    BUSY = "busy"
+
+
 class DeliveryFailure(StrEnum):
     """Чому доставка не вдалася — машиночитно, щоб UI не парсив текст помилки.
 
@@ -155,6 +188,7 @@ WATCH_STATUS_ENUM = "watch_status"
 DELIVERY_STATUS_ENUM = "notification_delivery_status"
 NOTIFICATION_TYPE_ENUM = "notification_type"
 DELIVERY_FAILURE_ENUM = "notification_delivery_failure"
+POLL_RUN_STATUS_ENUM = "poll_run_status"
 
 
 def pg_enum(python_enum: type[StrEnum], name: str) -> SAEnum:

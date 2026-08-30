@@ -96,6 +96,15 @@ celery_app.conf.update(
             "schedule": float(settings.photo_hash_interval_seconds),
             "options": {"expires": settings.photo_hash_interval_seconds},
         },
+        # Строк зберігання слідів опитування (`poll_runs`). Рядок на прохід на
+        # фільтр — це сотні рядків на фільтр на добу, і корисна в них лише
+        # свіжа історія: звіт дивиться на останні дні, а не на минулий рік.
+        # Раз на добу, бо строк міряється днями (`app/services/poll_runs.py`).
+        "purge-old-poll-runs": {
+            "task": "app.tasks.polling.purge_old_poll_runs",
+            "schedule": float(settings.poll_run_purge_interval_seconds),
+            "options": {"expires": settings.poll_run_purge_interval_seconds},
+        },
         # Прибирання акаунтів, у яких вийшов строк відновлення (14 днів).
         # Найрідша задача розкладу — і єдина, яка щось видаляє назавжди.
         # Раз на добу тут не «щоб не навантажувати», а тому, що частіше просто
