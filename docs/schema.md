@@ -250,7 +250,7 @@ Telegram-чат, прив'язаний до облікового запису.
 | Вміст | `title`, `description`, `price` (numeric 14,2), `currency` (varchar 3), `published_at`, `refreshed_at`, `category_id`, `category_type` |
 | Локація | `region_id`, `region_name`, `city_id`, `city_name`, `district_id`, `district_name`, `latitude`, `longitude` (double) |
 | Продавець | `seller_id` (bigint), `seller_name`, `seller_is_business` |
-| Сире тіло | `raw` (jsonb) — повна відповідь OLX як є |
+| Сире тіло | `raw` (jsonb) — **не** вся відповідь OLX, а список дозволених ключів |
 | Трекінг | `first_seen_at`, `last_seen_at`, `status` (enum), `removed_at` |
 | Дедуплікація | `description_normalized`, `address_normalized`, `duplicate_of_id` (self-FK, **SET NULL**) |
 
@@ -262,8 +262,15 @@ Telegram-чат, прив'язаний до облікового запису.
   (`docs/olx-api/README.md`, розділ 6). Обидві мітки зберігаємо окремо.
 * `price`/`currency` OLX віддає не окремим полем, а всередині `params[key=price]`
   — розкладає fetcher.
-* `raw` — страховка: коли з'ясується, що ми забули розкласти якесь поле, його
-  можна дістати з історії без повторного збору.
+* `raw` — **не** «повна відповідь як є». Туди доживають лише ключі зі списку
+  `RAW_KEPT_KEYS` (`app/olx/models.py`), сьогодні це `id` і `params`; відсів
+  робить `Offer.from_api` на вході, тож зайве в базу не потрапляє взагалі.
+  Причина — §12.1 `docs/competitors.md`: разом із цілим item осідали `user`
+  (ім'я, `uuid`, `last_seen`) і `contact` (ім'я, ознака телефону), тобто
+  персональні дані продавця-фізособи, яких у коді не читає ніхто. `params`
+  лишили тому, що позначка «договірна» не має власної колонки й сповіщення
+  дістають її саме звідти. Наявні рядки почищено міграцією `f5a3c8e0d217`.
+  Додавати ключ до списку можна разом із кодом, який його читає.
 * `status = unknown` — це «перевірити не вдалося» (мережа, 5xx, бан), а **не**
   «знято». Затирати ним `removed` не можна. Сюди ж потрапляє 404 від
   `GET /offers/{id}/`: id не резолвиться, і з цього не випливає, що оголошення

@@ -18,9 +18,14 @@
 обов'язковими вважаємо лише `id`, `url` і `title` — без них об'єкт безглуздий.
 Решта — `None`. Оголошення без ціни (вакансії) — це валідний випадок, а не збій.
 
-**`raw` зберігається цілком.** У схемі БД під це є колонка `listings.raw`
-(див. `docs/schema.md`): коли з'ясується, що ми забули розкласти якесь поле,
-його можна буде дістати з історії, а не перезбирати з OLX.
+**`raw` зберігається за явним списком, а не цілком.** У схемі БД під це є
+колонка `listings.raw` (див. `docs/schema.md`), і донедавна туди лягав увесь
+item OLX. Разом з ним осідали `user` (ім'я, uuid, `last_seen`) і `contact`
+(ім'я, ознака телефону) — персональні дані продавця-фізособи, яких ми ніде не
+читаємо (§12.1 `docs/competitors.md`, місія М1 роадмапу). Тепер `from_api()`
+лишає тільки `RAW_KEPT_KEYS`, і робить це **на вході**: у модель, а отже й у
+БД, зайве просто не потрапляє. Список короткий навмисно — кожен ключ у ньому
+має названого читача в коді.
 """
 
 from __future__ import annotations
@@ -46,6 +51,30 @@ STATE_PARAM_KEY: Final = "state"
 #: Розмір фото за замовчуванням для `OfferPhoto.url()`. 1000×1000 — рекомендація
 #: розвідки для Telegram (§8.4); `link` приймає будь-які значення.
 DEFAULT_PHOTO_SIZE: Final = 1000
+
+#: Єдині ключі сирого item OLX, які доживають до `Offer.raw` (і до колонки
+#: `listings.raw`). Кожен має читача в коді — список виведений з нього, а не
+#: зі здорового глузду:
+#:
+#: * `id` — блоб має лишатися впізнаваним сам по собі: у вивантаженні чи в
+#:   логах без нього неможливо сказати, чиє це тіло. Читається в
+#:   `tests/test_polling.py`;
+#: * `params` — позначка «договірна» (`price.negotiable` / `price.arranged`)
+#:   не має власної колонки, і сповіщення дістають її саме звідси
+#:   (`app/notifications/content.py`, `_is_negotiable`). Тут же лежать
+#:   атрибути категорії, які ми не розкладаємо.
+#:
+#: Решта відсівається. `user` і `contact` — персональні дані (§12.1), і те
+#: мінімальне, що з них потрібне, вже лежить у колонках `listings.seller_id`
+#: та `seller_name`. `category`, `location`, `map`, `photos`, `partner`,
+#: `status`, `description`, `*_time` — уже розкладені в колонки, дубль у JSONB
+#: нічого не додає. `safedeal`, `delivery`, `shop`, `promotion`, `key_params`,
+#: `offer_type`, `protect_phone`, `isGpsrAvailable`, `pushup_time` — не читає
+#: ніхто. Дедуплікація (`app/dedup/`) `raw` не торкається взагалі.
+#:
+#: Додавати ключ сюди можна разом із кодом, який його читає, — і тільки
+#: переконавшись, що це не персональні дані.
+RAW_KEPT_KEYS: Final[frozenset[str]] = frozenset({"id", "params"})
 
 
 def render_photo_url(
@@ -219,8 +248,9 @@ class Offer(OlxModel):
     category_type: str | None = None
 
     #: `user.id` / `user.name` — продавець. Решта об'єкта `user` (вік акаунта,
-    #: `last_seen`) поки не потрібна, тож і не розкладається: у БД під неї
-    #: колонок немає, а `raw` зберігається цілком.
+    #: `last_seen`, `uuid`) не потрібна нікому — і саме тому весь `user` не
+    #: доживає до `raw`: це персональні дані, які нічого не обслуговують
+    #: (§12.1). Тут — рівно те, без чого не працюють дедуплікація й сповіщення.
     seller_id: int | None = None
     seller_name: str | None = None
 
@@ -240,7 +270,7 @@ class Offer(OlxModel):
     #: Саме в таких записах трапляється `last_refresh_time < created_time`.
     partner_code: str | None = None
 
-    #: Повна відповідь як є — страховка на випадок, що ми чогось не розклали.
+    #: Не вся відповідь, а лише `RAW_KEPT_KEYS` — див. докстринг модуля.
     raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 
     @property
@@ -295,7 +325,7 @@ class Offer(OlxModel):
             price=parse_price(params),
             state=_parse_state(params),
             partner_code=_as_str(partner.get("code")),
-            raw=dict(payload),
+            raw=_kept_raw(payload),
         )
 
 
@@ -471,6 +501,16 @@ def _parse_state(params: Any) -> str | None:
         return None
     value = param.get("value")
     return _as_str(value.get("key")) if isinstance(value, Mapping) else None
+
+
+def _kept_raw(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Сирий item → тільки `RAW_KEPT_KEYS`.
+
+    Відсів тут, а не перед записом у БД, — свідомо: усе, що дійшло до `Offer`,
+    рано чи пізно опиняється в `listings.raw` (`services/listings.py`), тож
+    єдина надійна межа — там, де дані входять у наш код (М1).
+    """
+    return {key: value for key, value in payload.items() if key in RAW_KEPT_KEYS}
 
 
 def _parse_photos(photos: Any) -> tuple[OfferPhoto, ...]:
