@@ -12,6 +12,13 @@
   VAPID-ключів — без push, а якщо немає жодного каналу, задача пише
   попередження й тихо виходить.
 
+⚠️ **Вебхук у цьому списку — виняток: налаштовувати в ньому нічого.** Адресу
+й секрет приносить сам користувач, тож серверних креденшелів, за відсутністю
+яких канал можна було б не збирати, просто не існує. Тому умова для нього —
+не «чи є ключі», а `WEBHOOK_ENABLED`, тобто рішення адміністратора: чи взагалі
+дозволено цьому стенду ходити на адреси, які задають ззовні
+(`app/core/config.py`).
+
 Саме **реєстр**, а не `if` у циклі доставки: канал, модуля до якого в цьому
 процесі немає, не вважається активним (`ChannelRegistry.types`), тож подія не
 висітиме в черзі, чекаючи на транспорт, якого не існує.
@@ -34,6 +41,7 @@ from app.channels import (
     ChannelSender,
     EmailChannelSender,
     TelegramChannelSender,
+    WebhookChannelSender,
     WebPushChannelSender,
 )
 from app.core.config import settings
@@ -45,6 +53,8 @@ from app.mail import MailSender
 from app.mail import build_transport as build_mail_transport
 from app.services.delivery import DeliveryReport, NotificationDispatcher
 from app.telegram import TelegramSender, open_transport
+from app.webhook import WebhookSender
+from app.webhook import build_transport as build_webhook_transport
 from app.webpush import WebPushSender
 from app.webpush import build_transport as build_webpush_transport
 
@@ -68,6 +78,7 @@ async def _deliver() -> DeliveryReport:
         settings.telegram_token is None
         and not settings.smtp_configured
         and not settings.webpush_configured
+        and not settings.webhook_configured
     ):
         _warn_about_missing_channels()
         return DeliveryReport()
@@ -95,6 +106,9 @@ async def _deliver() -> DeliveryReport:
             if settings.webpush_configured:
                 push = await stack.enter_async_context(build_webpush_transport())
                 senders.append(WebPushChannelSender(WebPushSender(push)))
+            if settings.webhook_configured:
+                hook = await stack.enter_async_context(build_webhook_transport())
+                senders.append(WebhookChannelSender(WebhookSender(hook)))
 
             session = await stack.enter_async_context(session_factory())
             dispatcher = NotificationDispatcher(session, ChannelRegistry(senders))
@@ -113,6 +127,7 @@ def _warn_about_missing_channels() -> None:
     logger.warning(
         "Не налаштовано жодного каналу доставки: сповіщення накопичуються зі "
         "статусом pending і не надсилаються. Додай у .env TELEGRAM_BOT_TOKEN "
-        "(токен від @BotFather), SMTP_HOST (локально — mailpit) або "
-        "VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY (make vapid-keys)."
+        "(токен від @BotFather), SMTP_HOST (локально — mailpit), "
+        "VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY (make vapid-keys) — або поверни "
+        "WEBHOOK_ENABLED=true, якщо вебхуки вимкнули навмисно."
     )

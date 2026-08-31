@@ -510,6 +510,7 @@ def _payload(notification: Notification) -> NotificationPayload:
     return NotificationPayload(
         type=notification.type,
         listing=notification.listing,
+        event_id=notification.id,
         source_name=name,
         source_kind=kind,
         photo_url=_first_photo(notification.listing),

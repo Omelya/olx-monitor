@@ -17,17 +17,24 @@ if TYPE_CHECKING:
 
 
 class NotificationChannel(IdMixin, TimestampMixin, Base):
-    """Куди саме доставляти: Telegram-чат, пошта, web-push.
+    """Куди саме доставляти: Telegram-чат, пошта, web-push, вебхук.
 
     Специфіка транспорту лежить у `config` (JSONB), а не в колонках, — інакше
     кожен новий канал тягнув би за собою міграцію. Очікуваний вміст:
 
     * `telegram` — `{"telegram_account_id": 12}` або `{"chat_id": 123456789}`;
     * `email`    — `{"email": "user@example.com"}`;
-    * `webpush`  — `{"endpoint": ..., "keys": {"p256dh": ..., "auth": ...}}`.
+    * `webpush`  — `{"endpoint": ..., "keys": {"p256dh": ..., "auth": ...}}`;
+    * `webhook`  — `{"url": "https://…", "secret": "…"}`.
 
-    У MVP реально працює лише `telegram`; решта типів існує в enum, щоб
-    увімкнення email/push не чіпало структуру.
+    ⚠️ **`webhook.secret` — справжній секрет, і це єдиний такий вміст `config`.**
+    Ним підписується тіло кожного запиту (`app/webhook/signing.py`), тож назовні
+    він виходить рівно один раз — у відповіді на створення каналу. У
+    `NotificationChannelRead` його немає й бути не повинно: та схема збирається
+    полем за полем у маршруті, тому нове поле в `config` само собою не протікає
+    (`app/api/routes/channels.py`).
+
+    Оцінка «у MVP працює лише telegram» застаріла: усі чотири канали доставляють.
     """
 
     __tablename__ = "notification_channels"

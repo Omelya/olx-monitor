@@ -44,7 +44,7 @@ from pydantic import SecretStr
 from sqlalchemy import Connection, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-from app.api.deps import get_mail_transport, get_webpush_transport
+from app.api.deps import get_mail_transport, get_webhook_transport, get_webpush_transport
 from app.core.config import settings
 from app.core.db import get_session
 from app.core.rate_limit import RateLimiter, get_rate_limiter
@@ -53,6 +53,7 @@ from app.main import app
 from app.models import User
 from app.webpush import generate_keys, public_key
 from tests.mail_fakes import FakeMailTransport
+from tests.webhook_fakes import FakeWebhookTransport
 from tests.webpush_fakes import FakeWebPushTransport
 
 API_ROOT = Path(__file__).resolve().parent.parent
@@ -161,6 +162,37 @@ def vapid(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     public_key.cache_clear()
     yield public
     public_key.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def no_real_webhook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Жоден тест не має права постукати в справжній чужий сервер.
+
+    ⚠️ Запобіжник тут потрібніший, ніж у пошти й push, і влаштований інакше.
+    Там канал вимикається сам, бо в оточенні немає креденшелів; вебхуку
+    креденшели не потрібні — адресу приносить користувач, — тож він увімкнений
+    **завжди**, і без цього рядка тест, який створив канал на
+    `https://hooks.example.com`, зробив би справжній POST у чужий домен.
+
+    Хто перевіряє сам вебхук, вмикає його фікстурою `webhooks` і підставляє
+    транспорт — рівно як `vapid` вмикає push.
+    """
+    monkeypatch.setattr(settings, "webhook_enabled", False)
+
+
+@pytest.fixture
+def webhooks(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeWebhookTransport]:
+    """Увімкнений канал вебхука з підставним приймачем.
+
+    Робить одразу дві речі, бо поодинці вони нічого не варті: вмикає
+    `WEBHOOK_ENABLED` (інакше маршрут чесно віддає 503) і підміняє транспорт
+    (інакше запит пішов би в мережу). Дзеркалить пару `vapid` + `push`.
+    """
+    monkeypatch.setattr(settings, "webhook_enabled", True)
+    transport = FakeWebhookTransport()
+    app.dependency_overrides[get_webhook_transport] = lambda: transport
+    yield transport
+    app.dependency_overrides.pop(get_webhook_transport, None)
 
 
 @pytest.fixture
