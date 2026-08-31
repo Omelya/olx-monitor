@@ -12,11 +12,21 @@
 спосіб його не отримати — не писати того, під що нема чого підставити.
 
 ⚠️ **Про якорі.** Номери рядків гниють від нашої ж роботи швидше, ніж від
-ринку: у роадмапі 26 із 53 якорів розділів 2–5 показують не той рядок
-(`docs/roadmap.md`, розділ 7.9, п. 8). Усі якорі нижче відкриті руками
-31.08.2026 на гілці `olx-monitor/feature/707-4`. Перевірити один — це
-`sed -n '265p' apps/api/app/dedup/detector.py`: якщо в рядку не те, про що
-написано поруч, **вірити треба коду, а не цьому файлу**, і якір поновити.
+ринку, і цей файл сам це показав: усі якорі нижче були відкриті руками
+31.08.2026 на гілці `olx-monitor/feature/707-4`, а зведення хвилі 3 зсунуло
+дев'ять із них — М5 додала 41 рядок у `app/core/config.py` вище полиці 180 с,
+добір М3 посунув білдери push і Telegram. Тому перевіряти їх треба **після**
+злиття, а не до, і робить це тепер скрипт:
+
+```bash
+python apps/api/scripts/check_doc_anchors.py docs/promises.md
+```
+
+Він каже, які якорі мертві (нема файла чи рядка), і друкує цільовий рядок
+поруч із підписом із документа — **зміст звіряють очима**. Якщо в рядку не те,
+про що написано поруч, **вірити треба коду, а не цьому файлу**, і якір
+поновити. Стан на 31.08.2026 після зведення хвилі 3: 69 якорів, мертвих нема,
+зміст перечитано вручну.
 
 ---
 
@@ -77,19 +87,23 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 > «29 500 ₴ → 27 800 ₴» — в усіх трьох каналах: у Telegram, у листі й у push.
 
 - **Код:** пошта — `apps/api/app/mail/messages.py:307` (`_price_row`);
-  push — `apps/api/app/webpush/messages.py:139` (`_price_fact`);
-  Telegram — `apps/api/app/telegram/messages.py:237` (`_price_lines`).
+  push — `apps/api/app/webpush/messages.py:141` (`_price_fact`);
+  Telegram — `apps/api/app/telegram/messages.py:238` (`_price_lines`).
   Джерело обох чисел одне на три канали —
-  `apps/api/app/channels/base.py:65` (поле `price_drop` у події).
+  `apps/api/app/channels/base.py:75` (поле `price_drop` у події).
 - **Перевірка:** `tests/test_email_messages.py:434`,
-  `tests/test_webpush_crypto.py:388`, `tests/test_telegram_messages.py:311`;
+  `tests/test_webpush_crypto.py:391`, `tests/test_telegram_messages.py:311`;
   наскрізно, від події до листа й push, —
   `tests/test_email_channel.py:396` і `tests/test_webpush_channel.py:700`.
-- **Межа обіцянки:** обидві **ціни** є в усіх трьох, а різниця в грошах і
-  відсотках («дешевше на 1 700 ₴, 5,8 %») — тільки в пошті й Telegram. У push
-  її немає свідомо: рядок різниці витіснив би з тіла місто й джерело
-  (`apps/api/app/webpush/messages.py:148`). Це записано і як відкрита
-  розбіжність — `docs/roadmap.md`, розділ 7.9, п. 10.
+- **Межа обіцянки:** обидві **ціни** й різниця в грошах і відсотках («дешевше
+  на 1 700 ₴, 5,8 %») є в усіх трьох — це закрив добір М3 31.08.2026, і
+  однаковість чотирьох фактів тримає вже не копіпаста, а тест, який звіряє
+  канали між собою на одній події (`tests/test_channels_agree.py:167`).
+  Нерівним лишається інше й не про ціну: у push немає продавця, дати
+  публікації й опису — тіло обмежене 4 КБ, і опис у ньому вимкнено нулем
+  (`apps/api/app/webpush/messages.py:63`). Дослівно це менше фактів, а не
+  інша розмітка, тому пункт лишається відкритим — `docs/roadmap.md`,
+  розділ 7.9, п. 10.
 
 ### 1.5. Слова, яких ви не хочете бачити, відсіюються — і не чіпають схожі
 
@@ -133,7 +147,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   `apps/api/app/schemas/filter.py:166` (`category_id`); Telegram — такий самий
   канал доставки, як пошта й push, `apps/api/app/channels/telegram.py:47`
   (`TelegramChannelSender`), реєстр збирається в
-  `apps/api/app/tasks/delivery.py:89`.
+  `apps/api/app/tasks/delivery.py:100`.
 - **Перевірка:** `tests/test_delivery.py:99` —
   `test_pending_notification_becomes_sent` (подія доходить до Telegram
   наскрізно; тип доставки в тесті — `ChannelType.TELEGRAM`).
@@ -164,7 +178,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 Найменший інтервал, який можна поставити фільтру, — **180 секунд**.
 
-- **Код:** `apps/api/app/core/config.py:482`
+- **Код:** `apps/api/app/core/config.py:523`
   (`min_check_interval_seconds = 180`); межа заходить у схему як `ge` —
   `apps/api/app/schemas/filter.py:405` (`CheckInterval`), і в текст для
   користувача — `apps/api/app/api/routes/filters.py:115`. Значення за
@@ -291,8 +305,8 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 свідомо консервативний режим походу, і всі три числа — конфіг, а не тимчасове
 обмеження, яке колись «оптимізують»:
 
-- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:482`;
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:509`
+- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:523`;
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:550`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).
