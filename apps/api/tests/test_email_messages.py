@@ -27,6 +27,7 @@ from app.mail import (
 )
 from app.models import Listing, NotificationSourceKind, NotificationType
 from app.notifications import NBSP, PriceShift, build_listing_view
+from app.services.price_drop import PriceDrop
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
 UNSUBSCRIBE = "https://olx-monitor.example/email/unsubscribe?token=abc123"
@@ -396,5 +397,90 @@ def test_unreadable_price_key_still_produces_a_letter() -> None:
 
     for part in (message.html, message.text):
         assert "Ціна змінилася" in part
+        assert PRICE in part
+        assert "дешевше" not in part
+
+
+# ─────────────────────── падіння ціни у фільтра ───────────────────────
+#
+# Інша подія, ніж «ціна змінилася» вище: там стеження й напрямок у будь-який
+# бік, тут фільтр із порогами проти спаму (`app/services/price_drop.py`). Поля
+# в події теж різні (`app/channels/base.py`) — а от «було → стало» лист має
+# показати в обох випадках, рівно як Telegram і push.
+
+#: Те саме падіння, що в тестах Telegram, — щоб різницю між каналами було видно.
+DROP = PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH")
+
+
+def drop_email(drop: PriceDrop | None, **overrides: Any) -> Any:
+    """Лист про падіння ціни — так, як його складає канал."""
+    view = build_listing_view(
+        make_listing(**overrides),
+        source_name="iPhone у Києві",
+        source_kind=NotificationSourceKind.FILTER,
+        photo_url=PHOTO_TEMPLATE,
+        description_limit=400,
+        photo_size=PHOTO_SIZE,
+    )
+    return build_listing_email(
+        ADDRESS,
+        view,
+        unsubscribe_url=UNSUBSCRIBE,
+        event_type=NotificationType.PRICE_DROP,
+        price_drop=drop,
+    )
+
+
+def test_filter_price_drop_letter_shows_both_prices_from_the_event() -> None:
+    """Ціни — з події, а не з оголошення: воно могло подешевшати ще раз у черзі."""
+    message = drop_email(DROP, price=Decimal("26000.00"))
+
+    for part in (message.html, message.text):
+        assert f"29{NBSP}500{NBSP}грн" in part
+        assert f"27{NBSP}800{NBSP}грн" in part
+        assert f"дешевше на 1{NBSP}700{NBSP}грн, 5,8%" in part
+        # Поточної ціни оголошення в листі немає взагалі.
+        assert f"26{NBSP}000" not in part
+
+
+def test_filter_price_drop_letter_needs_no_subtitle() -> None:
+    """Те саме рішення, що в Telegram: про подію каже ціна, а не другий підпис."""
+    message = drop_email(DROP)
+
+    for part in (message.html, message.text):
+        assert "Ціна впала" not in part
+        assert "Ціна змінилася" not in part
+
+
+def test_filter_price_drop_subject_carries_both_prices() -> None:
+    """Підпису в цієї події немає, тож у списку листів її розрізняє сама ціна.
+
+    Без цього лист про знижку не відрізнявся б від листа про новинку жодним
+    символом — тоді як Telegram показує 📉, а push стрілку в тілі.
+    """
+    pair = f"29{NBSP}500{NBSP}грн → 27{NBSP}800{NBSP}грн"
+
+    assert drop_email(DROP).subject == f"iPhone 15 Pro 256GB — {pair}"
+
+
+def test_filter_price_drop_letter_keeps_the_rest_of_the_table_and_both_parts() -> None:
+    """Вимоги каналу подія не скасовує, а решта таблиці не змінюється."""
+    message = drop_email(DROP)
+
+    for part in (message.html, message.text):
+        assert "Київ, Солом'янський" in part
+        assert "Приватна особа" in part
+        assert "«iPhone у Києві»" in part
+    assert message.html.strip()
+    assert message.text.strip()
+    assert UNSUBSCRIBE in message.html
+    assert UNSUBSCRIBE in message.text
+
+
+def test_unreadable_drop_key_still_produces_a_letter() -> None:
+    """Ключ не прочитався — лист усе одно йде, з поточною ціною й без різниці."""
+    message = drop_email(None)
+
+    for part in (message.html, message.text):
         assert PRICE in part
         assert "дешевше" not in part

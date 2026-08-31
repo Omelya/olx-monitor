@@ -27,7 +27,7 @@ Telegram. Тут — розмітка, і рішень у ній рівно чо
 from __future__ import annotations
 
 import html
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from app.mail.transport import OutgoingEmail
 from app.models import NotificationSourceKind, NotificationType
@@ -41,6 +41,15 @@ from app.notifications import (
     format_percent,
     removal_notice,
 )
+
+# ⚠️ Тільки для типів. Справжній імпорт `app.services.*` звідси замикає коло:
+# `app.services.__init__` тягне `app.services.channels`, а той імпортує з
+# `app.mail` — тобто з пакета, який на той момент ініціалізований лише
+# наполовину. Ламається на процесі, який починає з пошти, а не з API. Та й
+# напрямок залежності тут зворотний: складання листа не має знати сервісів.
+# Той самий капкан і те саме рішення, що в `app/telegram/messages.py`.
+if TYPE_CHECKING:
+    from app.services.price_drop import PriceDrop
 
 #: Ширина «паперу» листа. 600 px — межа, за якою Outlook починає різати макет.
 _WIDTH: Final = 600
@@ -66,6 +75,7 @@ def build_listing_email(
     *,
     unsubscribe_url: str,
     event_type: NotificationType = NotificationType.NEW_LISTING,
+    price_drop: PriceDrop | None = None,
     price_shift: PriceShift | None = None,
 ) -> OutgoingEmail:
     """Лист про одне оголошення — знайдене або те, з яким щось сталося.
@@ -73,6 +83,11 @@ def build_listing_email(
     Подія міняє рівно три речі: підзаголовок, ціновий рядок таблиці й,
     для знятого, окремий рядок про 24-годинну відстрочку. Решта таблиці не
     змінюється — той самий принцип, що в Telegram (`app/telegram/messages.py`).
+
+    `price_drop` — падіння у фільтра, `price_shift` — зміна у стеження (там
+    напрямок буває будь-який). Це **різні події**, тому й поля різні
+    (`app/channels/base.py`), а спільне в них одне: обидва несуть ціни **з
+    події**, а не поточні — подія могла постояти в черзі.
 
     ⚠️ **HTML і текст мають збігатися за змістом.** Обидві частини складаються
     з одного набору фактів (`facts`, `title`, `notice`), а не пишуться двічі:
@@ -83,7 +98,7 @@ def build_listing_email(
     notice = removal_notice() if event_type is NotificationType.LISTING_REMOVED else None
 
     rows = [
-        _price_row(view, price_shift),
+        _price_row(view, price_drop, price_shift),
         ("Місце", view.location),
         ("Продавець", view.seller),
         ("Опубліковано", view.published),
@@ -118,7 +133,7 @@ def build_listing_email(
 
     return OutgoingEmail(
         to=address,
-        subject=_subject(view, title),
+        subject=_subject(view, title, price_drop),
         html=_document(title or "Нове оголошення", body, unsubscribe_url=unsubscribe_url),
         text=_plain(text_lines, unsubscribe_url=unsubscribe_url),
         headers=unsubscribe_headers(unsubscribe_url),
@@ -289,28 +304,58 @@ def _source_row(view: ListingView) -> tuple[str, str]:
     return ("Фільтр", f"«{view.source_name}»")
 
 
-def _price_row(view: ListingView, shift: PriceShift | None) -> tuple[str, str]:
+def _price_row(
+    view: ListingView, drop: PriceDrop | None, shift: PriceShift | None
+) -> tuple[str, str]:
     """Ціна в таблиці фактів: одна для новинки, «було → стало» для зміни.
 
-    Ціни беруться **з події** (`shift`), а не з оголошення: подія могла
-    постояти в черзі, і показати не те число, яке ми обіцяли, гірше, ніж
-    запізнитися. Той самий принцип, що в `_price_lines()`
-    (`app/telegram/messages.py`).
-    """
-    if shift is None:
-        return ("Ціна", view.price)
+    Джерел зміни два, бо подій дві: `drop` — «ціна впала» у фільтра (напрямок
+    там один і гарантований), `shift` — «ціна змінилася» у стеження, де
+    напрямок буває будь-який. Рядок таблиці при цьому один навмисно: людина
+    читає той самий факт, а різницю по суті несе слово «дешевше»/«дорожче».
+    Той самий поділ, що в `_price_lines()` (`app/telegram/messages.py`), — три
+    канали мають розходитись лише в розмітці.
 
-    was = _amount(shift.was)
-    now = _amount(shift.now)
-    line = f"{was} {ARROW} {now}"
+    Ціни беруться **з події**, а не з оголошення: подія могла постояти в
+    черзі, і показати не те число, яке ми обіцяли, гірше, ніж запізнитися.
+    """
+    if shift is not None:
+        return ("Ціна", _shift_line(shift))
+    if drop is None:
+        return ("Ціна", view.price)
+    money = format_amount(drop.amount, drop.currency)
+    return ("Ціна", f"{_drop_pair(drop)} (дешевше на {money}, {format_percent(drop.percent)}%)")
+
+
+def _drop_pair(drop: PriceDrop) -> str:
+    """Дві ціни падіння — той самий рядок, що йде і в тему листа.
+
+    Валюта в `PriceDrop` одна на обидві ціни, і це не спрощення: 500 USD
+    замість 500 UAH — не знижка, а зміна валюти, і такої події тут не буває
+    (`PriceDrop.between()`).
+    """
+    was = format_amount(drop.was, drop.currency)
+    now = format_amount(drop.now, drop.currency)
+    return f"{was} {ARROW} {now}"
+
+
+def _shift_line(shift: PriceShift) -> str:
+    """«Було → стало» зі стеження — з різницею, коли її є з чого рахувати.
+
+    Дужки з різницею з'являються лише для порівнянних цін: при зміні валюти
+    або коли ціни з одного боку не було, будь-яке число там було б вигаданим
+    (те саме правило, що в `PriceDrop.between()`).
+    """
+    line = f"{_amount(shift.was)} {ARROW} {_amount(shift.now)}"
 
     amount = shift.amount
     percent = shift.percent
-    if amount is not None and percent is not None and amount != 0:
-        money = format_amount(amount, shift.now.currency)
-        word = "дорожче" if shift.is_rise else "дешевше"
-        line = f"{line} ({word} на {money}, {format_percent(percent)}%)"
-    return ("Ціна", line)
+    if amount is None or percent is None or amount == 0:
+        return line
+
+    money = format_amount(amount, shift.now.currency)
+    word = "дорожче" if shift.is_rise else "дешевше"
+    return f"{line} ({word} на {money}, {format_percent(percent)}%)"
 
 
 def _amount(price: Price) -> str:
@@ -345,7 +390,9 @@ def _notice(notice: str | None) -> str:
     )
 
 
-def _subject(view: ListingView, event_title: str | None = None) -> str:
+def _subject(
+    view: ListingView, event_title: str | None = None, drop: PriceDrop | None = None
+) -> str:
     """Тема — що сталося, заголовок і ціна: у списку листів видно саме її.
 
     Для подій стеження підпис іде **першим**: у списку листів рядок
@@ -353,12 +400,23 @@ def _subject(view: ListingView, event_title: str | None = None) -> str:
     ту частину, яку видно без відкривання. Для новинки теми не змінює нічого —
     вона лишається такою ж, як була.
 
+    У падіння ціни власного підпису немає (`event_title` віддає для нього
+    `None` навмисно — див. `app/notifications/events.py`), тож його роботу
+    робить сама ціна: у темі стоїть пара «було → стало», а не одне число.
+    Інакше лист про знижку в списку листів не відрізнявся б від листа про
+    новинку жодним символом — тоді як у Telegram про неї каже позначка 📉, а в
+    push стрілка в тілі. Різниця між каналами має лишатися в розмітці, а не в
+    тому, що канал сказав. Числа тут теж із події, а не з оголошення: воно
+    могло подешевшати ще раз, поки подія стояла в черзі.
+
     Назви фільтра в темі немає навмисно: службове «Фільтр: …» витіснило б те,
     заради чого лист відкривають.
     """
     title = view.title if len(view.title) <= 70 else f"{view.title[:69].rstrip()}…"
     if event_title is not None:
         return f"{event_title}: {title}"
+    if drop is not None:
+        return f"{title} — {_drop_pair(drop)}"
     return f"{title} — {view.price}"
 
 

@@ -14,6 +14,7 @@ from typing import Any
 
 from app.models import Listing, NotificationSourceKind, NotificationType
 from app.notifications import NBSP, PriceShift
+from app.services.price_drop import PriceDrop
 from app.telegram import (
     CAPTION_LIMIT,
     MESSAGE_LIMIT,
@@ -284,6 +285,70 @@ def test_test_message_is_plain_text() -> None:
 
     assert message.photo_url is None
     assert "OLX Monitor" in message.text
+
+
+# ─────────────────────── падіння ціни у фільтра ───────────────────────
+#
+# Подія фільтра, а не стеження: `price_drop` і `price_shift` — навмисно різні
+# поля (`app/channels/base.py`), бо це різні події. Тести стоять тут ще й як
+# зразок семантики: пошта й push повторюють саме її, і якщо Telegram від цього
+# поїде — видно буде звідси.
+
+#: Те саме падіння, що в живих даних хвилі 3 і в `app/services/price_drop.py`.
+DROP = PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH")
+
+
+def drop_message(drop: PriceDrop | None, **overrides: Any) -> Any:
+    """Повідомлення про падіння ціни — так, як його складає канал."""
+    return message_from_filter(
+        make_listing(**overrides),
+        source_name="iPhone у Києві",
+        event_type=NotificationType.PRICE_DROP,
+        price_drop=drop,
+    )
+
+
+def test_filter_price_drop_shows_both_prices_and_the_difference() -> None:
+    """Ціни — з події, а не з оголошення: воно могло подешевшати ще раз у черзі."""
+    message = drop_message(DROP, price=Decimal("26000.00"))
+
+    assert "📉" in message.text
+    assert f"29{NBSP}500{NBSP}грн" in message.text
+    assert f"27{NBSP}800{NBSP}грн" in message.text
+    assert f"Дешевше на 1{NBSP}700{NBSP}грн (5,8%)" in message.text
+    # Поточна ціна оголошення в повідомленні не з'являється взагалі.
+    assert f"26{NBSP}000" not in message.text
+    assert "🆕" not in message.text
+
+
+def test_filter_price_drop_needs_no_subtitle() -> None:
+    """Про подію кажуть позначка й ціновий блок — другий підпис був би повтором.
+
+    Це і є та семантика, яку повторюють пошта й push: `event_title()` віддає
+    для `price_drop` `None` навмисно (`app/notifications/events.py`), тож
+    міняти цього помічника задача 703 не мала жодної потреби.
+    """
+    message = drop_message(DROP)
+
+    assert "Ціна впала" not in message.text
+    assert "Ціна змінилася" not in message.text
+
+
+def test_filter_price_drop_keeps_the_rest_of_the_layout_untouched() -> None:
+    """Різниця між подіями має означати різницю по суті, а не інший шаблон."""
+    message = drop_message(DROP)
+
+    for line in ("📍 Київ, Солом'янський", "👤 Приватна особа", "🕒 13 серпня", "Відкрити на OLX"):
+        assert line in message.text
+    assert "🔎 Фільтр: «iPhone у Києві»" in message.text
+
+
+def test_unreadable_drop_key_still_delivers_a_message() -> None:
+    """Ключ не прочитався — не привід не доставити (`delivery._price_drop()`)."""
+    message = drop_message(None)
+
+    assert f"💰 25{NBSP}000{NBSP}грн" in message.text
+    assert "Дешевше" not in message.text
 
 
 # ─────────────────────────── події стеження ───────────────────────────

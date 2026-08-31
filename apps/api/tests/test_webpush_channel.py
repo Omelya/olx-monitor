@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import json
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -44,8 +46,10 @@ from app.models import (
     NotificationType,
     User,
 )
+from app.notifications import NBSP
 from app.services.channels import channel_subscription
 from app.services.delivery import NotificationDispatcher
+from app.services.price_drop import PriceDrop
 from app.telegram import TelegramSender
 from app.webpush import (
     WebPushAuthError,
@@ -665,3 +669,53 @@ async def test_a_half_written_subscription_is_not_a_destination(
 
     assert channel_subscription(channel) is None
     assert push_sender(FakeWebPushTransport()).destination(channel) is None
+
+
+# ──────────────────────── падіння ціни доїжджає в тіло ────────────────────────
+#
+# Подія «ціна впала» несе обидві ціни в собі (`app/services/price_drop.py`), і
+# канал зобов'язаний віддати їх білдеру. Довго не віддавав: `send()` передавав
+# лише `price_shift`, тобто подію стеження, а падіння у фільтра мовчки губилося
+# — сповіщення про знижку показувало одну поточну ціну замість двох.
+
+
+class RecordingPushSender(WebPushSender):
+    """Відправник, який запам'ятовує **відкрите** навантаження.
+
+    Перехоплювати треба саме тут, а не в транспорті: канал віддає готовий JSON,
+    а шифрує його вже сам відправник, тож транспорт бачить шифротекст до
+    ключів браузера — розібрати його в тесті нічим.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            FakeWebPushTransport(), min_interval_per_subscription=0, sleep=RecordingSleeper()
+        )
+        self.payloads: list[bytes] = []
+
+    async def send(self, subscription: Any, payload: bytes) -> None:
+        self.payloads.append(payload)
+
+
+async def test_a_price_drop_reaches_the_push_with_both_prices(db_session: AsyncSession) -> None:
+    """Канал не має губити `price_drop` дорогою до білдера."""
+    user = await make_user(db_session, "drop-push@example.com")
+    channel = await make_webpush_channel(db_session, user)
+    listing = await make_listing(db_session, 6500)
+    sender = RecordingPushSender()
+
+    await WebPushChannelSender(sender).send(
+        channel,
+        NotificationPayload(
+            type=NotificationType.PRICE_DROP,
+            listing=listing,
+            source_name="Смартфони",
+            source_kind=NotificationSourceKind.FILTER,
+            price_drop=PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH"),
+        ),
+    )
+
+    body = json.loads(sender.payloads[0])["body"]
+    assert f"29{NBSP}500{NBSP}грн → 27{NBSP}800{NBSP}грн" in body
+    # Поточної ціни оголошення (25 000 грн) у тілі немає: ціни — з події.
+    assert f"25{NBSP}000" not in body
