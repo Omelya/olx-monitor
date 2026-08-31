@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,6 +29,7 @@ from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
 
 from app.models import NotificationSourceKind, NotificationType
 from app.notifications import NBSP, ListingView, PriceShift
+from app.services.price_drop import PriceDrop
 from app.webpush import (
     MAX_BODY_BYTES,
     MAX_PLAINTEXT_BYTES,
@@ -370,3 +372,47 @@ def test_new_listing_push_is_untouched_by_this_task() -> None:
     message = build_listing_push(_view()).as_dict()
 
     assert message["body"] == "25 000 грн · Київ, Солом'янський · «iPhone 15»"
+
+
+# ─────────────────────── падіння ціни у фільтра ───────────────────────
+#
+# Інша подія, ніж «ціна змінилася» вище: там стеження й напрямок у будь-який
+# бік, тут фільтр із порогами проти спаму (`app/services/price_drop.py`). Поля
+# в події різні (`app/channels/base.py`), а «було → стало» push має показати в
+# обох випадках — рівно як Telegram і лист.
+
+#: Те саме падіння, що в тестах Telegram і пошти, — щоб різницю було видно.
+DROP = PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH")
+
+
+def test_filter_price_drop_push_shows_both_prices_from_the_event() -> None:
+    """Ціни — з події, а не з оголошення: воно могло подешевшати ще раз у черзі."""
+    message = build_listing_push(
+        _view(), event_type=NotificationType.PRICE_DROP, price_drop=DROP
+    ).as_dict()
+
+    pair = f"29{NBSP}500{NBSP}грн → 27{NBSP}800{NBSP}грн"
+    assert message["body"] == f"{pair} · Київ, Солом'янський · «iPhone 15»"
+    # Поточної ціни оголошення в тілі немає.
+    assert "25 000 грн" not in message["body"]
+
+
+def test_filter_price_drop_push_needs_no_caption() -> None:
+    """Те саме рішення, що в Telegram і в листі: про подію каже сама ціна.
+
+    Різниці в грошах і відсотках тут теж немає — це вже розмітка каналу
+    (`_price_fact()`), і саме нею push і має відрізнятися від пошти.
+    """
+    body = build_listing_push(
+        _view(), event_type=NotificationType.PRICE_DROP, price_drop=DROP
+    ).as_dict()["body"]
+
+    assert "Ціна впала" not in body
+    assert "дешевше" not in body
+
+
+def test_unreadable_drop_key_still_produces_a_push() -> None:
+    """Ключ не прочитався — push усе одно йде, з поточною ціною."""
+    body = build_listing_push(_view(), event_type=NotificationType.PRICE_DROP).as_dict()["body"]
+
+    assert body == "25 000 грн · Київ, Солом'янський · «iPhone 15»"

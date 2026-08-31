@@ -96,6 +96,7 @@ class EmailChannelSender:
             view,
             unsubscribe_url=unsubscribe_url(token),
             event_type=payload.type,
+            price_drop=payload.price_drop,
             price_shift=payload.price_shift,
         )
         try:
