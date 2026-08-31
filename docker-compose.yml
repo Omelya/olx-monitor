@@ -94,6 +94,14 @@ x-api-environment: &api-environment
   # як часто beat прибирає прострочені.
   POLL_RUN_RETENTION_DAYS: ${POLL_RUN_RETENTION_DAYS:-30}
   POLL_RUN_PURGE_INTERVAL_SECONDS: ${POLL_RUN_PURGE_INTERVAL_SECONDS:-86400}
+  # Сторож частки успішних походів: вікно, пороги й гістерезис. Вердикт живе
+  # в Redis і видно його в `GET /health` полем `polling` — не фатальним.
+  POLL_HEALTH_CHECK_INTERVAL_SECONDS: ${POLL_HEALTH_CHECK_INTERVAL_SECONDS:-300}
+  POLL_HEALTH_WINDOW_MINUTES: ${POLL_HEALTH_WINDOW_MINUTES:-60}
+  POLL_HEALTH_MIN_SAMPLES: ${POLL_HEALTH_MIN_SAMPLES:-20}
+  POLL_HEALTH_MIN_SUCCESS_RATE: ${POLL_HEALTH_MIN_SUCCESS_RATE:-0.80}
+  POLL_HEALTH_RECOVERY_SUCCESS_RATE: ${POLL_HEALTH_RECOVERY_SUCCESS_RATE:-0.90}
+  POLL_HEALTH_CONSECUTIVE_WINDOWS: ${POLL_HEALTH_CONSECUTIVE_WINDOWS:-2}
   # Клієнт до OLX. User-Agent сюди свідомо не винесений: порожнє значення
   # перетерло б робочий дефолт, а з бібліотечним UA WAF віддає 403.
   OLX_BASE_URL: ${OLX_BASE_URL:-https://www.olx.ua}

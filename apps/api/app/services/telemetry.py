@@ -5,6 +5,13 @@
 затівалося. Тут — тільки збір даних; друк і аргументи командного рядка живуть
 у `scripts/telemetry_report.py`, бо звіт запускає людина, а не воркер.
 
+Четверте, що звідси береться, — не число, а **форма**: `poll_trend` розкладає
+ту саму частку успішних по відрізках часу. Одне число за вікно не відрізняє
+рівних 90% щодня від шести здорових днів плюс одного мертвого, а лікуються ці
+два випадки по-різному. На ту саму частку — вже без людини — дивиться сторож
+(`app/services/poll_health.py`), і означення success-rate у нього звідси, а не
+своє: два різні числа під однією назвою розійшлися б у перший же тиждень.
+
 **Чому перцентилі рахуються в Python, а не `percentile_cont` у SQL.** Одне
 означення перцентиля в одному місці, яке можна перевірити на папері
 (`tests/test_telemetry.py`), — дорожче за економію на передачі рядків. Обсяг
@@ -30,10 +37,19 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Final
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Float, SQLColumnExpression, cast, func, select, true
+from sqlalchemy import (
+    ColumnElement,
+    DateTime,
+    Float,
+    SQLColumnExpression,
+    cast,
+    func,
+    select,
+    true,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -371,6 +387,119 @@ async def poll_stats(
         without_matches=row.without_matches,
         without_notifications=row.without_notifications,
     )
+
+
+#: Крок графіка частки успішних. Ширшого за добу немає навмисно: сліди живуть
+#: `POLL_RUN_RETENTION_DAYS` днів, і тижневий стовпчик дав би з місяця чотири
+#: точки — це вже не форма, а те саме одне число збоку.
+TrendBucket = Literal["hour", "day"]
+
+#: Скільки часу займає один стовпчик кожного кроку.
+_BUCKET_STEP: Final[dict[str, timedelta]] = {
+    "hour": timedelta(hours=1),
+    "day": timedelta(days=1),
+}
+
+#: До цієї ширини вікна графік малюється по годинах. За дві доби денний крок —
+#: це дві точки, а падіння видно з форми, а не з двох чисел.
+HOURLY_WINDOW_LIMIT: Final = timedelta(days=2)
+
+
+def pick_bucket(window: timedelta) -> TrendBucket:
+    """Крок графіка за шириною вікна: коротке вікно — по годинах, решта — по днях."""
+    return "hour" if window <= HOURLY_WINDOW_LIMIT else "day"
+
+
+@dataclass(frozen=True, slots=True)
+class TrendPoint:
+    """Один стовпчик графіка: відрізок часу і чим скінчилися походи в ньому."""
+
+    #: Початок відрізка, завжди в UTC і вирівняний по кроку.
+    start: datetime
+    #: Проходів усього — знаменник той самий, що й у `PollStats`.
+    total: int
+    ok: int
+    failed: int
+    #: Проходів, у яких трапилася хоч одна 403. Не частина частки успішних, а
+    #: підказка, звідки падіння: WAF чи щось інше.
+    passes_blocked: int
+
+    @property
+    def success_rate(self) -> float | None:
+        """`None` — у відрізку не було жодного походу; це діра, а не нуль."""
+        return share(self.ok, self.total)
+
+
+def _truncate(moment: datetime, bucket: TrendBucket) -> datetime:
+    """Початок стовпчика, у який потрапляє мить. Рахуємо в UTC, як і Postgres."""
+    aligned = moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    return aligned if bucket == "hour" else aligned.replace(hour=0)
+
+
+async def poll_trend(
+    session: AsyncSession,
+    *,
+    since: datetime,
+    bucket: TrendBucket,
+    until: datetime | None = None,
+    filter_id: int | None = None,
+) -> list[TrendPoint]:
+    """Частка успішних походів **у розрізі часу** — те, чого не показує одне число.
+
+    Одне число за тиждень мовчить про те, коли саме почалося падіння і чи воно
+    ще триває: 90% за тиждень — це і рівні 90% щодня, і шість здорових днів
+    плюс один, у якому не вдалося нічого. Лікуються ці два випадки по-різному.
+
+    ⚠️ **Відрізки без жодного походу повертаються порожніми, а не пропускаються.**
+    Це найважливіше в усій функції: повна зупинка опитування не лишає в
+    `poll_runs` жодного рядка, тобто на графіку «тільки те, що знайшлося»
+    виглядала б як відсутність проблеми. Діра в ряді має бути видима дірою.
+
+    Групування робить Postgres (`date_trunc` із явним UTC, щоб крок не залежав
+    від часового поясу з'єднання): за 30 днів це десятки тисяч рядків, і
+    тягнути їх у Python заради `Counter` немає сенсу.
+    """
+    until = until or datetime.now(UTC)
+    bucket_start = func.date_trunc(
+        bucket, PollRun.started_at, "UTC", type_=DateTime(timezone=True)
+    ).label("bucket")
+
+    statement = (
+        select(
+            bucket_start,
+            func.count().label("total"),
+            func.count().filter(PollRun.status == PollRunStatus.OK).label("ok"),
+            func.count().filter(PollRun.status == PollRunStatus.FAILED).label("failed"),
+            func.count().filter(PollRun.blocked > 0).label("passes_blocked"),
+        )
+        .where(PollRun.started_at >= since, PollRun.started_at <= until)
+        .group_by(bucket_start)
+        .order_by(bucket_start)
+    )
+    if filter_id is not None:
+        statement = statement.where(PollRun.filter_id == filter_id)
+
+    measured = {
+        row.bucket.astimezone(UTC): TrendPoint(
+            start=row.bucket.astimezone(UTC),
+            total=row.total,
+            ok=row.ok,
+            failed=row.failed,
+            passes_blocked=row.passes_blocked,
+        )
+        for row in await session.execute(statement)
+    }
+
+    step = _BUCKET_STEP[bucket]
+    points: list[TrendPoint] = []
+    start, last = _truncate(since, bucket), _truncate(until, bucket)
+    while start <= last:
+        points.append(
+            measured.get(start)
+            or TrendPoint(start=start, total=0, ok=0, failed=0, passes_blocked=0)
+        )
+        start += step
+    return points
 
 
 def by_channel(rows: Iterable[LatencyRow]) -> dict[ChannelType, Percentiles]:
