@@ -30,6 +30,8 @@ from app.models import (
     TelegramAccount,
     User,
 )
+from tests.webhook_fakes import SECRET as WEBHOOK_SECRET
+from tests.webhook_fakes import URL as WEBHOOK_URL
 from tests.webpush_fakes import ENDPOINT as PUSH_ENDPOINT
 from tests.webpush_fakes import subscription
 
@@ -139,6 +141,31 @@ async def make_webpush_channel(
         user_id=user.id,
         type=ChannelType.WEBPUSH,
         config=subscription(endpoint).as_config(),
+        is_active=is_active,
+    )
+    session.add(channel)
+    await session.commit()
+    return channel
+
+
+async def make_webhook_channel(
+    session: AsyncSession,
+    user: User,
+    *,
+    url: str = WEBHOOK_URL,
+    secret: str = WEBHOOK_SECRET,
+    is_active: bool = True,
+) -> NotificationChannel:
+    """Канал-вебхук так, як його лишає `POST /channels/webhook`.
+
+    Секрет тут фіксований, а не згенерований: тест, який перевіряє підпис, має
+    рахувати очікуване значення з того самого рядка, а не діставати його з
+    того ж коду, що й підписує.
+    """
+    channel = NotificationChannel(
+        user_id=user.id,
+        type=ChannelType.WEBHOOK,
+        config={"url": url, "secret": secret},
         is_active=is_active,
     )
     session.add(channel)

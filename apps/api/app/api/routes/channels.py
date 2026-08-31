@@ -32,6 +32,7 @@ from app.api.deps import (
     SessionDep,
     TelegramDep,
     VerifiedUser,
+    WebhookDep,
     WebPushDep,
     limit_telegram_link,
 )
@@ -46,6 +47,8 @@ from app.schemas.channel import (
     EmailUnsubscribeResult,
     NotificationChannelRead,
     TelegramLinkRead,
+    WebhookChannelCreate,
+    WebhookChannelCreated,
     WebPushKeyRead,
     WebPushSubscriptionCreate,
     WebPushUnsubscribe,
@@ -55,11 +58,13 @@ from app.services.channels import (
     ChannelView,
     EmailConfirmationExpiredError,
     EmailConfirmationNotFoundError,
+    WebhookUnavailableError,
     WebPushSubscription,
     WebPushSubscriptionInvalidError,
     WebPushUnavailableError,
     channel_email,
     channel_subscription,
+    channel_webhook,
     telegram_chat_id,
 )
 from app.services.email_link import ConfirmStatus, confirm_email_address, unsubscribe_by_token
@@ -123,6 +128,7 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
     """
     account = view.telegram
     subscription = channel_subscription(view.channel)
+    webhook = channel_webhook(view.channel)
     return NotificationChannelRead(
         id=view.channel.id,
         type=view.channel.type,
@@ -131,6 +137,9 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
         telegram_username=account.telegram_username if account else None,
         email=view.email.email if view.email else channel_email(view.channel),
         webpush_endpoint=subscription.endpoint if subscription else None,
+        # Тільки адреса. Секрет лишається в `config` і назовні не виходить —
+        # див. `WebhookChannelCreated`.
+        webhook_url=webhook.url if webhook else None,
         linked_at=view.linked_at,
         created_at=view.channel.created_at,
     )
@@ -379,13 +388,56 @@ async def unsubscribe_webpush(
 
 
 @router.post(
+    "/webhook",
+    response_model=WebhookChannelCreated,
+    status_code=status.HTTP_201_CREATED,
+    summary="Підключити вебхук",
+    description=(
+        "Одна подія — один `POST` на вказану адресу, з тілом JSON і підписом "
+        "`X-Webhook-Signature`.\n\n"
+        "**Секрет у відповіді видно один раз.** Далі його не віддає жоден "
+        "маршрут: `GET /channels` показує лише `webhook_url`. Загубили — "
+        "повторіть цей запит із тією самою адресою: канал лишиться той самий, "
+        "а секрет обернеться.\n\n"
+        "**Ідемпотентно за адресою**, як і підписка push за `endpoint`: той "
+        "самий URL не заводить другий канал і вмикає наявний назад, якщо його "
+        "було вимкнено.\n\n"
+        "⚠️ Адреса має вести **назовні**: `localhost`, приватні діапазони, "
+        "link-local (зокрема метадані хмари) та імена без домену дають `422` "
+        "з кодом `webhook_url_private_host`. Перевірка повторюється перед "
+        "кожною відправкою, бо запис у DNS міняють коли завгодно." + _VERIFIED_NOTE
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_403_FORBIDDEN,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ),
+)
+async def connect_webhook(
+    user: VerifiedUser,
+    channels: ChannelServiceDep,
+    payload: WebhookChannelCreate,
+) -> WebhookChannelCreated:
+    if not settings.webhook_configured:
+        # Зберегти канал, яким сервіс не скористається, — та сама мовчазна
+        # обіцянка, що й підписка push без VAPID: активний і не працює.
+        raise WebhookUnavailableError
+    channel, secret = await channels.connect_webhook(user.id, str(payload.url))
+    return WebhookChannelCreated(
+        channel=_to_read(ChannelView(channel=channel, telegram=None)), secret=secret
+    )
+
+
+@router.post(
     "/{channel_id}/test",
     response_model=ChannelTestResult,
     summary="Надіслати тестове повідомлення",
     description=(
         "Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. "
-        "Працює для всіх трьох каналів: у Telegram піде повідомлення, на "
-        "пошту — лист, у браузер — push.\n\n"
+        "Працює для всіх чотирьох каналів: у Telegram піде повідомлення, на "
+        "пошту — лист, у браузер — push, на вебхук — підписаний POST із "
+        '`event.type = "test"`.\n\n'
         "Успішна перевірка вмикає канал назад, якщо його було вимкнено через "
         "блокування бота, відмову поштового сервера або протухлу підписку." + _OWNERSHIP_NOTE
     ),
@@ -404,9 +456,12 @@ async def send_channel_test(
     telegram: TelegramDep,
     mail: MailDep,
     push: WebPushDep,
+    webhook: WebhookDep,
     channel_id: int = ChannelId,
 ) -> ChannelTestResult:
-    await channels.send_test(user.id, channel_id, telegram=telegram, mail=mail, push=push)
+    await channels.send_test(
+        user.id, channel_id, telegram=telegram, mail=mail, push=push, webhook=webhook
+    )
     return ChannelTestResult(delivered=True, message="Тестове повідомлення надіслано")
 
 
