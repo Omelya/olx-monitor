@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Index, String, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Index, String, Text, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -41,6 +42,11 @@ class Filter(IdMixin, TimestampMixin, Base):
 
     Схему цього JSON тримає Pydantic на рівні API; БД перевіряє лише те, що це
     валідний об'єкт.
+
+    ⚠️ `exclude_words` — навмисно **окрема колонка**, а не ключ у `params`.
+    Усе, що лежить у `params`, їде в запит до OLX, а виключних слів у їхньому
+    API немає взагалі: спроба віддати їх назовні поверне 400. Це наш фільтр,
+    і працює він уже по отриманій видачі (`app/services/exclusions.py`).
     """
 
     __tablename__ = "filters"
@@ -74,6 +80,15 @@ class Filter(IdMixin, TimestampMixin, Base):
     #: `published_at` найсвіжішого оголошення, яке цей фільтр уже бачив.
     #: Потрібне, щоб при першому запуску не розіслати всю історію видачі.
     last_seen_listing_at: Mapped[datetime | None]
+
+    #: Мінус-слова: оголошення, у назві чи описі якого зустрілося будь-яке з
+    #: них, цей фільтр не бачить. `text[]`, а не JSONB, бо форма тут відома й
+    #: незмінна — список коротких рядків, — і жодної потреби в довільній схемі
+    #: немає. Порожній масив (а не NULL) — «нічого не виключаємо»: так відсів
+    #: не мусить розрізняти два види «пусто».
+    exclude_words: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'::text[]"), nullable=False
+    )
 
     user: Mapped[User] = relationship(back_populates="filters")
     matches: Mapped[list[FilterMatch]] = relationship(

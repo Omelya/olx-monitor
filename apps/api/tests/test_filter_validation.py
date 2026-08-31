@@ -518,6 +518,154 @@ async def test_unknown_top_level_field_is_rejected(
     assert response.status_code == 422
 
 
+# ─────────────────────────── виключні слова ────────────────────────────
+#
+# Це наш фільтр, а не параметр OLX, і саме звідси ростуть обидві вимоги до
+# схеми: слова мусять лежати **поруч** з `params` (усе, що всередині, їде в
+# запит до OLX, а мінус-слова там дають 400) і **не** зараховуватись у
+# «мінімум один зі звужувальних». Фільтр без звуження тягне пів-OLX і лише
+# потім щось відкидає — це найдорожчий можливий запит у чужий продакшн.
+
+
+async def test_exclude_words_are_trimmed_lowercased_and_deduped(
+    client: AsyncClient, headers: dict[str, str], db_session: AsyncSession
+) -> None:
+    response = await client.post(
+        "/filters",
+        json=filter_payload(
+            exclude_words=["  На Запчастини ", "на запчастини", "РОЗБИТИЙ", "", "   "]
+        ),
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["exclude_words"] == ["на запчастини", "розбитий"]
+    stored = await db_session.scalar(select(Filter).where(Filter.id == response.json()["id"]))
+    assert stored is not None
+    assert stored.exclude_words == ["на запчастини", "розбитий"]
+
+
+async def test_inner_whitespace_in_a_phrase_is_collapsed(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """«на  запчастини» і «на запчастини» — одна фраза, а не дві."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(exclude_words=["на  запчастини", "на\tзапчастини"]),
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["exclude_words"] == ["на запчастини"]
+
+
+async def test_exclude_words_default_to_an_empty_list(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    response = await client.post("/filters", json=filter_payload(), headers=headers)
+
+    assert response.status_code == 201
+    assert response.json()["exclude_words"] == []
+
+
+async def test_too_many_exclude_words_are_rejected(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    response = await client.post(
+        "/filters",
+        json=filter_payload(exclude_words=[f"слово{number}" for number in range(51)]),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+    assert _fields(response) == {"exclude_words"}
+
+
+async def test_too_long_exclude_word_is_rejected(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    response = await client.post(
+        "/filters", json=filter_payload(exclude_words=["я" * 51]), headers=headers
+    )
+
+    assert response.status_code == 422
+    assert _fields(response) == {"exclude_words"}
+
+
+async def test_word_without_letters_or_digits_is_rejected(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Слово з самих розділових знаків нормалізація з'їдає до порожнечі.
+
+    Зберегти його означало б показати людині фільтр, який ніколи не спрацює, —
+    і не сказати про це.
+    """
+    response = await client.post(
+        "/filters", json=filter_payload(exclude_words=["!!!"]), headers=headers
+    )
+
+    assert response.status_code == 422
+    assert _fields(response) == {"exclude_words"}
+
+
+async def test_exclude_words_inside_params_are_rejected(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """У `params` їм не місце: звідти вони поїхали б у запит до OLX і дали 400."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"query": "iphone", "exclude_words": ["розбитий"]}),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+
+
+async def test_exclude_words_do_not_count_as_a_narrowing_param(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Фільтр «уся видача OLX мінус одне слово» створити не можна."""
+    response = await client.post(
+        "/filters",
+        json=filter_payload(params={"price_to": 5000}, exclude_words=["розбитий"]),
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+    assert "params" in _fields(response)
+
+
+async def test_put_without_exclude_words_clears_them(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """PUT замінює поле цілком — так само, як `check_interval_seconds`."""
+    created = await client.post(
+        "/filters", json=filter_payload(exclude_words=["розбитий"]), headers=headers
+    )
+    filter_id = created.json()["id"]
+
+    updated = await client.put(
+        f"/filters/{filter_id}", json=filter_payload(name="без слів"), headers=headers
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["exclude_words"] == []
+
+
+async def test_exclude_words_survive_save_and_read(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    created = await client.post(
+        "/filters", json=filter_payload(exclude_words=["на запчастини"]), headers=headers
+    )
+    filter_id = created.json()["id"]
+
+    read = await client.get(f"/filters/{filter_id}", headers=headers)
+
+    assert read.status_code == 200
+    assert read.json()["exclude_words"] == ["на запчастини"]
+
+
 # ──────────────────────── формат помилок і схема ───────────────────────
 
 

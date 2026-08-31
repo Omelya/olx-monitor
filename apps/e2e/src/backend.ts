@@ -69,6 +69,8 @@ export interface FilterRecord {
   name: string;
   is_active: boolean;
   params: FilterParams;
+  /** Мінус-слова — окремо від `params`: у запит до OLX вони не їдуть. */
+  exclude_words: string[];
   check_interval_seconds: number;
   warnings: FilterWarning[];
 }
@@ -140,7 +142,11 @@ export async function createFilter(
   account: Account,
   name: string,
   params: FilterParams = { query: "e2e" },
-  overrides: { is_active?: boolean; check_interval_seconds?: number } = {},
+  overrides: {
+    is_active?: boolean;
+    check_interval_seconds?: number;
+    exclude_words?: string[];
+  } = {},
 ): Promise<FilterRecord> {
   return call<FilterRecord>("/filters", {
     method: "POST",
@@ -148,6 +154,7 @@ export async function createFilter(
     body: JSON.stringify({
       name,
       params,
+      exclude_words: overrides.exclude_words ?? [],
       check_interval_seconds: overrides.check_interval_seconds ?? 300,
       is_active: overrides.is_active ?? true,
     }),

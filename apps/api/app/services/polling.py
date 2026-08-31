@@ -62,6 +62,19 @@ type, event_key)` на `notifications`: конфлікт на цьому інд�
 лише повідомляє `app/services/price_drop.py`, що саме змінилося в записаних
 оголошеннях, а кому й за яким порогом писати — вирішує той модуль.
 
+Окремо — **виключні слова фільтра відсіюються ще до всього цього**. Це не
+шостий рубіж новизни, а інша вісь: рубежі вирішують «нове чи вже бачили»,
+мінус-слова — «взагалі не наше». В API OLX такого параметра немає (спроба
+віддати його в запит поверне 400), тому відсів робиться на нашому боці, між
+`_fetch` і `_store` — `app/services/exclusions.py`.
+
+⚠️ **Наслідок, який варто знати:** відсіяне оголошення не потрапляє в
+`listings` цим проходом узагалі — не лише в `filter_matches`. Порядок тут
+навмисний: писати в базу те, чого цей фільтр однаково не побачить, означає
+платити за чуже сміття записом і хешуванням фото. Оголошення не зникає з бази
+назавжди — його збереже прохід будь-якого іншого фільтра, який його бачить, і
+тоді ж воно отримає і знімки, і перевірку на перепост.
+
 Окремо — **`last_checked_at` оновлюється завжди**, навіть коли запит упав.
 Інакше фільтр із помилкою одразу знову потрапляв би у вибірку «кому пора» і
 крутився б без пауз. Пом'якшення при постійних невдачах — `FilterBackoff`
@@ -106,6 +119,7 @@ from app.olx import (
     ShouldContinue,
 )
 from app.schemas.filter import FilterParams, SortBy
+from app.services.exclusions import matched_exclusion
 from app.services.listings import ListingStore, StoredListing
 from app.services.poll_runs import elapsed_ms, record_poll_runs
 from app.services.price_drop import PriceDropNotifier
@@ -299,6 +313,11 @@ class FilterPoller:
             logger.warning("Фільтр %s: опитування не вдалося. %s", instance.id, exc)
             return await self._fail(instance, str(exc), seeding)
 
+        # Шов між «сходили» і «записали»: усе, що зачепило виключне слово, для
+        # цього фільтра не існує — і не доходить ні до `listings`, ні до
+        # `filter_matches`.
+        offers = self._drop_excluded(instance, offers)
+
         try:
             return await self._store(instance, offers, pages=pages, seeding=seeding)
         except SQLAlchemyError as exc:
@@ -441,6 +460,40 @@ class FilterPoller:
                 .limit(1)
             )
         )
+
+    def _drop_excluded(self, instance: Filter, offers: Sequence[Offer]) -> list[Offer]:
+        """Викинути з видачі те, що зачепило виключне слово цього фільтра.
+
+        Синхронний метод серед асинхронних навмисно: у базу він не ходить —
+        мінус-слова вже лежать у самому фільтрі, а порівняння суто текстове
+        (`app/services/exclusions.py`).
+
+        Лог тут не зайвий і не гучний: без нього людина бачила б у підсумку
+        проходу менше оголошень, ніж їх було у видачі, без жодного пояснення —
+        а «фільтр мовчить» це найгірший стан, який тільки може бути тихим.
+        Пишемо лише коли справді щось відсіяли, і показуємо, яке саме слово
+        спрацювало: найчастіша помилка — мінус-слово, ширше, ніж здавалося.
+        """
+        if not instance.exclude_words:
+            return list(offers)
+
+        kept: list[Offer] = []
+        dropped: list[str] = []
+        for offer in offers:
+            word = matched_exclusion(instance.exclude_words, offer.title, offer.description)
+            if word is None:
+                kept.append(offer)
+            else:
+                dropped.append(f"{offer.id} («{word}»)")
+        if dropped:
+            logger.info(
+                "Фільтр %s: відсіяно виключними словами %s з %s — %s",
+                instance.id,
+                len(dropped),
+                len(offers),
+                ", ".join(dropped),
+            )
+        return kept
 
     # ─────────────────────────────── запис ───────────────────────────────
 

@@ -337,8 +337,8 @@ def _listing_values(offer: Offer) -> dict[str, Any]:
         # Заділ під дедуплікацію (хвиля 3): самі колонки логікою MVP не
         # використовуються, але заповнювати їх треба вже зараз — інакше
         # пошук перепостів стартує з порожньою історією.
-        "description_normalized": _normalized(offer.description),
-        "address_normalized": _normalized(location.as_text),
+        "description_normalized": normalize_text(offer.description),
+        "address_normalized": normalize_text(location.as_text),
     }
 
 
@@ -385,10 +385,21 @@ def _clip(value: str | None, limit: int) -> str | None:
     return value[:limit]
 
 
-def _normalized(value: str | None) -> str | None:
+def normalize_text(value: str | None) -> str | None:
     """Текст без розділових знаків, зайвих пробілів і регістру.
 
-    Саме в такому вигляді його порівнюватиме `pg_trgm` при пошуку перепостів.
+    Саме в такому вигляді він лягає в `listings.description_normalized` і
+    `listings.address_normalized`, і саме так його порівнюватиме `pg_trgm` при
+    пошуку перепостів.
+
+    Функція **публічна навмисно**: це єдина нормалізація тексту в проєкті, і
+    другий її діалект був би не спрощенням, а тихим розходженням. Відсів за
+    виключними словами (`app/services/exclusions.py`) проганяє через неї обидві
+    сторони порівняння — і оголошення, і саме слово, — тому «iPhone-15» у
+    видачі й «iphone 15» у фільтрі означають одне й те саме.
+
+    >>> normalize_text("Продам iPhone-15,  ТЕРМІНОВО!")
+    'продам iphone 15 терміново'
     """
     if not value:
         return None
