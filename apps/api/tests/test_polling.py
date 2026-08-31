@@ -215,6 +215,7 @@ async def make_filter(
     is_active: bool = True,
     check_interval_seconds: int = 300,
     last_checked_at: datetime | None = None,
+    exclude_words: Sequence[str] = (),
 ) -> Filter:
     instance = Filter(
         user_id=user.id,
@@ -223,6 +224,7 @@ async def make_filter(
         check_interval_seconds=check_interval_seconds,
         is_active=is_active,
         last_checked_at=last_checked_at,
+        exclude_words=list(exclude_words),
     )
     session.add(instance)
     await session.commit()

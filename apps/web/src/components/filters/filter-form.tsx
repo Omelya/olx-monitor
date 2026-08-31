@@ -15,6 +15,7 @@ import { FormAlert } from "@/components/form-alert";
 import { MultiSelectField } from "@/components/form/multi-select-field";
 import { SelectField } from "@/components/form/select-field";
 import { TextField } from "@/components/form/text-field";
+import { TextareaField } from "@/components/form/textarea-field";
 import { InfoNote } from "@/components/info-note";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +45,9 @@ import {
   CHECK_INTERVAL_OPTIONS,
   CURRENCIES,
   filterFormSchema,
+  formatExcludeWords,
   ITEM_STATES,
+  MAX_EXCLUDE_WORDS,
   OWNER_TYPES,
   type FilterFormInput,
   type FilterFormValues,
@@ -80,6 +83,7 @@ const INTERVAL_OPTIONS = CHECK_INTERVAL_OPTIONS.map(({ value, label }) => ({
 const FORM_FIELDS = [
   "name",
   "query",
+  "exclude_words",
   "category_id",
   "region_id",
   "city_id",
@@ -167,6 +171,9 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
     defaultValues: {
       name: filter?.name ?? "",
       ...paramsToFormFields(filter?.params),
+      // Не з `params`: виключні слова — наш фільтр, і в параметрах пошуку OLX
+      // їх немає й бути не може (див. `apps/api/app/models/filter.py`).
+      exclude_words: formatExcludeWords(filter?.exclude_words),
       check_interval_seconds: String(filter?.check_interval_seconds ?? DEFAULT_CHECK_INTERVAL),
       is_active: filter?.is_active ?? true,
       // Заповнює секція додаткових фільтрів, коли приїде довідник категорії.
@@ -269,6 +276,21 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
               label="Пошуковий запит"
               placeholder="iphone 15 pro"
               description="Те саме, що ви вписали б у рядок пошуку на OLX."
+            />
+
+            <TextareaField
+              name="exclude_words"
+              label="Виключити оголошення зі словами"
+              placeholder={"на запчастини\nне робочий\nрозбитий"}
+              spellCheck={false}
+              description={
+                <>
+                  Одне слово або фраза на рядок, до {MAX_EXCLUDE_WORDS}. Оголошення, у назві чи
+                  описі якого зустрінеться будь-яке з них, ви не отримаєте. Збіг — за цілим словом:
+                  «ігри» не зачепить «тигри». Словоформи не розкриваються — «ігор» треба вписати
+                  окремим рядком.
+                </>
+              }
             />
 
             <CategoryField />

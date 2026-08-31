@@ -83,6 +83,9 @@ export async function createFilterAction(input: unknown): Promise<ActionResult> 
       body: {
         name: values.name,
         params: formFieldsToParams(values),
+        // Поруч із `params`, а не всередині: виключні слова в запит до OLX не
+        // їдуть — відсів робить воркер уже по отриманій видачі.
+        exclude_words: values.exclude_words,
         check_interval_seconds: values.check_interval_seconds,
         is_active: values.is_active,
       },
@@ -119,6 +122,10 @@ export async function updateFilterAction(filterId: number, input: unknown): Prom
       body: {
         name: values.name,
         params: formFieldsToParams(values, current.data.params),
+        // PUT замінює поле цілком, і форма завжди шле повний список — саме
+        // тому переносити щось із `current` тут не треба (на відміну від
+        // `params`, де є ключі, яких форма не показує).
+        exclude_words: values.exclude_words,
         check_interval_seconds: values.check_interval_seconds,
         is_active: values.is_active,
       },
