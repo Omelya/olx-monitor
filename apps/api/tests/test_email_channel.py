@@ -13,6 +13,7 @@ Resend вона означає недійсний API-ключ, тобто на�
 from __future__ import annotations
 
 import smtplib
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -48,7 +49,9 @@ from app.models import (
     NotificationType,
     User,
 )
+from app.notifications import NBSP
 from app.services.delivery import NotificationDispatcher
+from app.services.price_drop import PriceDrop
 from app.telegram import TelegramSender
 from tests.conftest import auth_headers, create_user_with_tokens, error_code
 from tests.delivery_helpers import (
@@ -380,3 +383,39 @@ async def test_successful_test_switches_the_channel_back_on(
 
     assert response.status_code == 200, response.text
     assert (await client.get("/channels", headers=headers)).json()[0]["is_active"] is True
+
+
+# ──────────────────────── падіння ціни доїжджає в лист ────────────────────────
+#
+# Подія «ціна впала» несе обидві ціни в собі (`app/services/price_drop.py`), і
+# канал зобов'язаний віддати їх білдеру. Довго не віддавав: `send()` передавав
+# лише `price_shift`, тобто подію стеження, а падіння у фільтра мовчки губилося
+# — лист про знижку показував одну поточну ціну замість двох.
+
+
+async def test_a_price_drop_reaches_the_letter_with_both_prices(
+    db_session: AsyncSession,
+) -> None:
+    """Канал не має губити `price_drop` дорогою до білдера."""
+    user = await make_user(db_session, "drop-mail@example.com")
+    channel = await make_email_channel(db_session, user)
+    listing = await make_listing(db_session, 5900)
+    transport = FakeMailTransport()
+
+    await email_sender(transport).send(
+        channel,
+        NotificationPayload(
+            type=NotificationType.PRICE_DROP,
+            listing=listing,
+            source_name="Смартфони",
+            source_kind=NotificationSourceKind.FILTER,
+            price_drop=PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH"),
+        ),
+    )
+
+    letter = transport.last
+    for part in (letter.html, letter.text):
+        assert f"29{NBSP}500{NBSP}грн" in part
+        assert f"27{NBSP}800{NBSP}грн" in part
+        # Поточної ціни оголошення (25 000 грн) у листі немає: ціни — з події.
+        assert f"25{NBSP}000" not in part
