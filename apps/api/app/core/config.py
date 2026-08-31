@@ -113,6 +113,30 @@ class Settings(BaseSettings):
     #: більшу кількість запитів.
     poll_run_purge_interval_seconds: int = 24 * 60 * 60
 
+    # ── Сторож частки успішних походів ───────────────────────────────
+    #: Як часто beat перевіряє частку успішних походів. 5 хв: частіше — це
+    #: той самий висновок про те саме вікно, бо вікно рухається повільніше.
+    poll_health_check_interval_seconds: int = 300
+    #: Ширина вікна, за яке рахується частка. Година, а не доба: за добу
+    #: падіння, що почалося годину тому, розчиниться в здорових проходах і
+    #: сторож промовчить саме тоді, коли він потрібен.
+    poll_health_window_minutes: int = 60
+    #: ⚠️ Мінімальна вибірка: менше проходів у вікні — сторож мовчить і не
+    #: рухає лічильники серій. Три проходи, з яких один провалився, дають
+    #: 67% — і це не падіння, а мала вибірка. Година при дефолтному періоді
+    #: 300 с — це 12 проходів на фільтр, тобто 20 набирається вже на двох.
+    poll_health_min_samples: int = Field(default=20, ge=1)
+    #: Нижній поріг: частка успішних під ним — вікно «погане».
+    poll_health_min_success_rate: float = Field(default=0.80, ge=0.0, le=1.0)
+    #: Верхній поріг: тільки з нього вікно вважається «добрим». Зазор між
+    #: порогами і є гістерезис — стан на межі не перемикається щотіку, бо
+    #: між 0.80 і 0.90 вікно не доводить нічого й лише скидає обидві серії.
+    poll_health_recovery_success_rate: float = Field(default=0.90, ge=0.0, le=1.0)
+    #: Скільки поспіль однакових вікон потрібно, щоб перемкнути стан — в
+    #: обидва боки. Одне вікно — це один невдалий тік планувальника; два —
+    #: це вже те, що триває.
+    poll_health_consecutive_windows: int = Field(default=2, ge=1)
+
     # ── Воркер: трекінг стану відомих оголошень ──────────────────────
     #: Як часто beat запускає прохід трекінгу. 5 хв: разом із бюджетом це й є
     #: стеля трафіку задачі — див. `LISTING_TRACKER_BATCH_SIZE`.
@@ -535,6 +559,22 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _check_poll_health_thresholds(self) -> Settings:
+        """Поріг тривоги не може стояти вище за поріг одужання.
+
+        Інакше гістерезису немає взагалі: вікно було б одночасно й поганим, і
+        добрим, і стан перемикався б щотіку — рівно те миготіння, заради якого
+        порогів два. Ловимо на старті, а не в задачі о третій ночі.
+        """
+        if self.poll_health_recovery_success_rate < self.poll_health_min_success_rate:
+            raise ValueError(
+                "POLL_HEALTH_RECOVERY_SUCCESS_RATE "
+                f"({self.poll_health_recovery_success_rate}) не може бути меншим за "
+                f"POLL_HEALTH_MIN_SUCCESS_RATE ({self.poll_health_min_success_rate})"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_jwt_secret(self) -> Settings:
         """Секрет обов'язковий на staging/prod; локально — генерується разовий.
 
@@ -635,6 +675,17 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "prod"
+
+    @property
+    def poll_health_state_ttl_seconds(self) -> int:
+        """Скільки живе запис сторожа в Redis без оновлення.
+
+        Не окрема ручка, а похідне від періоду перевірки: десять тіків із
+        запасом переживають рестарт воркера й короткий простій beat, але не
+        дають знятому сторожу лишити по собі вічний вердикт. Година знизу —
+        щоб дуже частий період не робив запис одноразовим.
+        """
+        return max(10 * self.poll_health_check_interval_seconds, 3600)
 
 
 @lru_cache

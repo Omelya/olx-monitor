@@ -32,6 +32,7 @@ celery_app = Celery(
         "app.tasks.watches",
         "app.tasks.dedup",
         "app.tasks.accounts",
+        "app.tasks.telemetry",
     ],
 )
 
@@ -104,6 +105,17 @@ celery_app.conf.update(
             "task": "app.tasks.polling.purge_old_poll_runs",
             "schedule": float(settings.poll_run_purge_interval_seconds),
             "options": {"expires": settings.poll_run_purge_interval_seconds},
+        },
+        # Сторож частки успішних походів в OLX. Єдина задача розкладу, яка
+        # нічого не робить із даними — вона дивиться. Потрібна тому, що звіт
+        # запускає людина, і падіння частки 200-х інакше бачить рівно той, хто
+        # запустив скрипт, і рівно тоді, коли запустив (роадмап 3.2).
+        # Вердикт лягає в Redis (`app/services/poll_health.py`), звідти його
+        # видно в `GET /health` і в звіті — не фатально й не в логах.
+        "check-poll-success-rate": {
+            "task": "app.tasks.telemetry.check_poll_success_rate",
+            "schedule": float(settings.poll_health_check_interval_seconds),
+            "options": {"expires": settings.poll_health_check_interval_seconds},
         },
         # Прибирання акаунтів, у яких вийшов строк відновлення (14 днів).
         # Найрідша задача розкладу — і єдина, яка щось видаляє назавжди.
