@@ -33,6 +33,20 @@
 зниження: 800 → 550 (31%, 250 ₴) і 33 500 → 32 000 (4.5%, 1500 ₴). Кон'юнкція
 («і відсотки, і гривні») відсіяла б і те, і те, тому тут диз'юнкція.
 
+**Чиї це пороги.** Числа з конфіга — дефолт сервісу, а не константа: фільтр може
+поставити власні (`filters.price_drop_min_percent` і
+`filters.price_drop_min_amount`). «Мене цікавлять падіння від 10 %» — це
+налаштування, і людина, яка стежить за телевізорами, має право на інший поріг,
+ніж людина, яка стежить за велосипедами.
+
+🔴 **`NULL` у колонці — це «як у всіх», а не «нуль».** Порожній поріг означає
+дефолт сервісу, і саме тому `worth_sending()` приймає `DropThresholds`, а не
+читає `settings` сам: рішення «чи писати» тепер залежить від того, **кому**
+пишемо, і мовчазний доступ до глобальних налаштувань зсередини значення втратив
+би цю залежність рівно там, де вона з'явилася. Фільтр без власних порогів
+поводиться біт у біт як до появи колонок — це перевіряє окремий тест
+(`tests/test_price_thresholds.py`).
+
 **Підвищення ціни не сповіщає ніколи.** Воно й так видне в історії, а
 повідомлення «стало дорожче» не має адресата.
 
@@ -72,7 +86,7 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import LateralFromClause
 
 from app.core.config import settings
-from app.models import Listing, ListingSnapshot, Notification, NotificationType
+from app.models import Filter, Listing, ListingSnapshot, Notification, NotificationType
 from app.services.listings import StoredListing
 
 logger = logging.getLogger(__name__)
@@ -88,6 +102,40 @@ _PERCENT_SCALE: Final = Decimal("0.1")
 _EVENT_KEY_RE: Final = re.compile(
     rf"^(?P<was>\d+(?:\.\d+)?){ARROW}(?P<now>\d+(?:\.\d+)?)(?: (?P<currency>[A-Z]{{1,3}}))?$"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class DropThresholds:
+    """Наскільки має подешевшати оголошення, щоб про це варто було написати.
+
+    Два числа й одне правило («спрацьовує будь-який») — рівно те, що описано в
+    докстрінгу модуля. Тип потрібен, щоб пороги їхали в `worth_sending()` одним
+    значенням: два `Decimal | None` у сигнатурі рано чи пізно переплутали б
+    місцями, а «відсоток» і «гривні» тут різняться лише порядком аргументів.
+
+    ⚠️ **Порожнє значення означає «як у всіх», а не «нуль».** Саме тому розбір
+    `NULL → дефолт` живе в одному місці — `resolve()`, — а не повторюється в
+    кожного, хто читає колонку фільтра.
+    """
+
+    min_percent: Decimal
+    min_amount: Decimal
+
+    @classmethod
+    def resolve(
+        cls, *, min_percent: Decimal | None = None, min_amount: Decimal | None = None
+    ) -> DropThresholds:
+        """Пороги фільтра, а де їх немає — дефолти сервісу.
+
+        Два порожніх аргументи дають рівно ту пару чисел, що діяла до появи
+        пофільтрових порогів, — і це не збіг, а вимога сумісності: фільтр, у
+        якому людина нічого не налаштовувала, має сповіщати так само, як
+        сповіщав.
+        """
+        return cls(
+            min_percent=(settings.price_drop_min_percent if min_percent is None else min_percent),
+            min_amount=(settings.price_drop_min_amount if min_amount is None else min_amount),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,15 +160,18 @@ class PriceDrop:
         """На скільки подешевшало у відсотках — округлено, це число для людини."""
         return self._ratio.quantize(_PERCENT_SCALE)
 
-    @property
-    def worth_sending(self) -> bool:
-        """Чи варте це падіння повідомлення (пороги — у докстрінгу модуля)."""
+    def worth_sending(self, thresholds: DropThresholds) -> bool:
+        """Чи варте це падіння повідомлення (правило — у докстрінгу модуля).
+
+        Пороги приходять аргументом, а не читаються з `settings`, і це навмисно:
+        відколи їх може задати фільтр, «варте сповіщення» не має відповіді без
+        питання «кому». Обов'язковий аргумент (а не `None` за замовчуванням)
+        робить неможливим найтихішу з можливих помилок — випадково розіслати
+        всім за глобальним порогом, маючи під рукою пофільтровий.
+        """
         if self.amount <= 0:
             return False
-        return (
-            self._ratio >= settings.price_drop_min_percent
-            or self.amount >= settings.price_drop_min_amount
-        )
+        return self._ratio >= thresholds.min_percent or self.amount >= thresholds.min_amount
 
     @property
     def event_key(self) -> str:
@@ -245,7 +296,14 @@ class PriceDropNotifier:
             drop = PriceDrop.between(
                 row.price, item.price, was_currency=row.currency, currency=item.currency
             )
-            if drop is None or not drop.worth_sending:
+            if drop is None:
+                continue
+            # Пороги — цього фільтра, а не сервісу: `NULL` у колонках `resolve()`
+            # сам переведе в дефолти.
+            thresholds = DropThresholds.resolve(
+                min_percent=row.price_drop_min_percent, min_amount=row.price_drop_min_amount
+            )
+            if not drop.worth_sending(thresholds):
                 continue
             events.append(
                 {
@@ -311,8 +369,21 @@ class PriceDropNotifier:
         )
         notified = _price_at(listing_id, latest.c.created_at)
         rows = await self._session.execute(
-            select(latest.c.filter_id, latest.c.user_id, notified.c.price, notified.c.currency)
+            select(
+                latest.c.filter_id,
+                latest.c.user_id,
+                notified.c.price,
+                notified.c.currency,
+                # Пороги їдуть тим самим запитом: інакше на кожен фільтр у
+                # видачі був би окремий SELECT, а фільтрів тут стільки ж,
+                # скільки людей стежить за цим оголошенням.
+                Filter.price_drop_min_percent,
+                Filter.price_drop_min_amount,
+            )
             .select_from(latest)
+            # `join`, а не `outerjoin`: `filter_id` тут уже не NULL (умова
+            # вище), а FK гарантує, що рядок фільтра існує.
+            .join(Filter, Filter.id == latest.c.filter_id)
             .outerjoin(notified, true())
         )
         return rows.all()
@@ -364,6 +435,7 @@ class PriceDropNotifier:
             .where(notified.c.currency.is_not_distinct_from(targets.c.currency))
             .group_by(targets.c.id, targets.c.price, targets.c.currency)
         )
+        thresholds = await self._thresholds(filter_id)
         drops: dict[int, PriceDrop] = {}
         for row in await self._session.execute(statement):
             drop = PriceDrop.between(
@@ -372,7 +444,7 @@ class PriceDropNotifier:
                 was_currency=row.currency,
                 currency=row.currency,
             )
-            if drop is not None and drop.worth_sending:
+            if drop is not None and drop.worth_sending(thresholds):
                 drops[row.id] = drop
                 logger.info(
                     "Оголошення %s — перепост, дешевший за надіслане (%s → %s %s): "
@@ -384,6 +456,31 @@ class PriceDropNotifier:
                     filter_id,
                 )
         return drops
+
+    async def _thresholds(self, filter_id: int) -> DropThresholds:
+        """Пороги одного фільтра — окремим запитом, бо фільтр тут один.
+
+        У `_announce_to_watchers()` фільтрів стільки, скільки людей стежить за
+        оголошенням, і пороги там їдуть join-ом. Тут фільтр рівно один на всю
+        пачку перепостів, тож join у `GROUP BY`-запит додав би дві колонки й
+        нічого не зекономив.
+
+        Фільтра немає — беруться дефолти сервісу. Такого не буває (FK), але
+        падати на порожньому рядку заради теоретичної неможливості дорожче, ніж
+        повестися як завжди.
+        """
+        row = (
+            await self._session.execute(
+                select(Filter.price_drop_min_percent, Filter.price_drop_min_amount).where(
+                    Filter.id == filter_id
+                )
+            )
+        ).first()
+        if row is None:  # pragma: no cover — FK не дає події без фільтра
+            return DropThresholds.resolve()
+        return DropThresholds.resolve(
+            min_percent=row.price_drop_min_percent, min_amount=row.price_drop_min_amount
+        )
 
     # ──────────────────────────────── запис ────────────────────────────────
 

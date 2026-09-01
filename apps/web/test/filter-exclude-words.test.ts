@@ -34,6 +34,8 @@ function formValues(overrides: Partial<FilterFormInput> = {}): FilterFormInput {
     distance: "",
     price_from: "",
     price_to: "",
+    price_drop_min_percent: "",
+    price_drop_min_amount: "",
     currency: "",
     state: [],
     owner_type: "",

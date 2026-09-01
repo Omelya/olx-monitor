@@ -72,6 +72,20 @@ listing_watch.py`, `app/services/tracking.py`): 410 означає «оголо�
 Відстрочку запускає тільки 410. Той самий поділ тримає і створення стеження:
 410 дає `watch_listing_gone`, 404 — `watch_listing_not_found`.
 
+### Цільова ціна
+
+«Скажи, коли впаде нижче 20 000 ₴» — це `listing_watches.target_price` разом із
+власною валютою. Поріг **глушить події, а не породжує їх**: подія `price_change`
+складається тими самими правилами, що й завжди, а поріг лише вирішує, чи варто
+про неї писати (`within_target()`). Порожній поріг не глушить нічого, тобто
+стеження без нього поводиться біт у біт як до появи поля.
+
+Помилка тут іде в бік повідомлення: непорівнянне (ціну прибрали, валюту
+перевиставили) поріг пропускає. Це протилежно до порогів фільтра
+(`app/services/price_drop.py`), і причина та сама, з якої стеження взагалі
+окрема сутність — про одне обране руками оголошення краще сказати зайве, ніж
+промовчати.
+
 ### Графік у відстрочці
 
 Поки стеження в `gone`, обраний людиною період більше не орієнтир: добовий дав
@@ -116,7 +130,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import LateralFromClause
 
 from app.core.config import settings
-from app.core.errors import ConflictError, ErrorDetail, NotFoundError, ServiceUnavailableError
+from app.core.errors import (
+    ConflictError,
+    ErrorDetail,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationError,
+)
 from app.models import (
     REMOVED_GRACE_PERIOD,
     Listing,
@@ -127,6 +147,7 @@ from app.models import (
     User,
     WatchStatus,
 )
+from app.notifications import Price, prices_comparable
 from app.olx import (
     Offer,
     OfferCheck,
@@ -234,6 +255,26 @@ class WatchSilentError(ConflictError):
     message = "Лишіть увімкненим хоча б один тип сповіщень — інакше стеження нічого не повідомить"
 
 
+class WatchTargetPriceError(ValidationError):
+    """Цільова ціна для оголошення, у якого ціни немає взагалі.
+
+    Вакансії й «віддам даром» приходять з OLX без ціни й без валюти, а поріг
+    без валюти порівнювати нема з чим — його довелося б або зберігати
+    непорівнянним (тобто мовчки недіючим), або вигадати йому валюту. Обидва
+    варіанти гірші за чесну відмову: налаштування, яке нічого не робить, людина
+    виявляє не одразу, а через тиждень мовчання.
+
+    Саме 422, а не 409: людина може прибрати число з поля й зберегти стеження —
+    це помилка вводу, а не глухий кут стану.
+    """
+
+    code = "watch_target_price_no_currency"
+    message = (
+        "У цього оголошення немає ціни — порівнювати цільову ціну нема з чим. "
+        "Приберіть її або стежте за оголошенням без порога."
+    )
+
+
 class WatchOlxUnavailableError(ServiceUnavailableError):
     """OLX не відповів, а без нього створити стеження неможливо.
 
@@ -307,6 +348,11 @@ class WatchService:
         `parse_offer_id` кидає підкласи `OlxLinkError` — кожен зі своїм `code`;
         у 422 їх перекладає HTTP-шар (`app/api/routes/watches.py`), бо це
         помилки **вводу людини**, а не стану ресурсу.
+
+        Валюту цільової ціни ставить сервіс, а не клієнт: у форми її взяти
+        нізвідки, крім самого оголошення, а зайве поле у вводі — це зайвий
+        спосіб помилитися. Тому «нижче 20 000» означає «нижче 20 000 у валюті
+        цього оголошення на момент, коли поріг задали».
         """
         olx_id = parse_offer_id(data.url)
         await self._ensure_slot(user_id)
@@ -320,6 +366,8 @@ class WatchService:
             notify_price=data.notify_price,
             notify_content=data.notify_content,
             notify_removed=data.notify_removed,
+            target_price=data.target_price,
+            target_currency=await self._target_currency(listing_id, data.target_price),
         )
         self._session.add(watch)
         try:
@@ -413,6 +461,15 @@ class WatchService:
         if watch.status is WatchStatus.DELETED and set(changes) - {"is_active"}:
             raise WatchDeletedError
 
+        # Валюта порога — не поле клієнта, а наслідок його числа (див. `create`).
+        # Тому вона додається сюди, а не приходить у `changes`, і йде разом із
+        # ним однією транзакцією: інакше `CHECK` «обидві або жодної» ловив би
+        # проміжний стан.
+        if "target_price" in changes:
+            target_price = changes["target_price"]
+            assert target_price is None or isinstance(target_price, Decimal)
+            changes["target_currency"] = await self._target_currency(watch.listing_id, target_price)
+
         # ⚠️ Перевіряємо **до** присвоєння, а не після. Виняток, кинутий уже
         # після `setattr`, лишив би на об'єкті брудні атрибути: рядок живе в
         # identity map сесії, і найближчий чужий `commit()` тихо записав би
@@ -443,6 +500,24 @@ class WatchService:
         logger.info("Видалено стеження id=%s (user_id=%s)", watch_id, user_id)
 
     # ──────────────────────────── допоміжне ────────────────────────────
+
+    async def _target_currency(self, listing_id: int, target_price: Decimal | None) -> str | None:
+        """Валюта цільової ціни: та, що зараз в оголошення. `None` — порога немає.
+
+        Валюта береться **в момент запису**, а не читається щоразу з
+        оголошення. Різниця з'являється рівно тоді, коли продавець перевиставляє
+        ціну в іншій валюті: із записаною валютою «нижче 20 000 ₴» лишається
+        порівнянням у гривнях і просто перестає збігатися з новою ціною, а без
+        неї те саме число мовчки перетворилося б на «нижче 20 000 $».
+        """
+        if target_price is None:
+            return None
+        currency = await self._session.scalar(
+            select(Listing.currency).where(Listing.id == listing_id)
+        )
+        if currency is None:
+            raise WatchTargetPriceError
+        return str(currency)
 
     async def _owned_row(self, user_id: int, watch_id: int) -> ListingWatch:
         """Сам рядок (не схема) для зміни й видалення. Власник — у `WHERE`."""
@@ -502,6 +577,8 @@ def _watch_query() -> Select[Any]:
             ListingWatch.notify_price,
             ListingWatch.notify_content,
             ListingWatch.notify_removed,
+            ListingWatch.target_price,
+            ListingWatch.target_currency,
             ListingWatch.is_active,
             ListingWatch.status,
             ListingWatch.removed_at,
@@ -544,6 +621,8 @@ def _to_read(row: Row[Any]) -> WatchRead:
         notify_price=row.notify_price,
         notify_content=row.notify_content,
         notify_removed=row.notify_removed,
+        target_price=row.target_price,
+        target_currency=row.target_currency,
         is_active=row.is_active,
         status=row.status,
         removed_at=row.removed_at,
@@ -591,6 +670,18 @@ class WatchTarget:
     notify_price: bool
     notify_content: bool
     notify_removed: bool
+    target_price: Decimal | None = None
+    target_currency: str | None = None
+
+    @property
+    def price_target(self) -> Price:
+        """Цільова ціна як звичайна сторона порівняння.
+
+        `Price` — той самий тип, яким користуються всі три канали
+        (`app/notifications/events.py`). Порога немає → `amount is None`, тобто
+        порівнювати нема з чим, і `within_target()` нічого не глушить.
+        """
+        return Price(amount=self.target_price, currency=self.target_currency)
 
     @property
     def check_interval(self) -> timedelta:
@@ -716,6 +807,40 @@ def price_event_key(
     return f"{_side(was, was_currency)}{ARROW}{_side(now, currency)}"
 
 
+def within_target(price: Price, target: Price) -> bool:
+    """Чи вкладається ціна в цільову — і чи поріг узагалі має що сказати.
+
+    `True` у двох випадках, і другий важливіший за перший.
+
+    **Ціна не вища за цільову** — те, заради чого поріг задають. Саме `<=`, а не
+    `<`: людина, яка написала «нижче 20 000», рівно за 20 000 купує, і мовчання
+    на цій ціні вона сприйняла б як поламану фічу, а не як точність.
+
+    **Порівнювати нема чого** — і тоді поріг **не глушить нічого**. Правило
+    порівнянності одне на весь сервіс (`prices_comparable()` у
+    `app/notifications/events.py`): обидві ціни на місці й валюта та сама. Під
+    «нема чого» потрапляють три різні стани, і в жодному з них мовчати не можна:
+
+    * порога немає взагалі — тоді стеження поводиться рівно як до появи цього
+      поля, і це вимога сумісності, а не поблажка;
+    * ціну прибрали («договірна») — сама по собі подія, за якою людина й
+      стежить;
+    * продавець перевиставив ціну в іншій валюті — теж подія, і в нас вона
+      свідомо оброблена окремо (`price_event_key()`).
+
+    Помилка тут іде в бік повідомлення, а не мовчання, і це протилежно до
+    порогів фільтра (`app/services/price_drop.py`). Причина та сама, з якої
+    стеження взагалі окрема сутність: фільтр показує видачу, і зайве
+    повідомлення там — спам; стеження людина завела руками на **одне**
+    оголошення, і зайве повідомлення там — щонайбільше зайвий рядок, тоді як
+    пропущене означає, що фіча не працює.
+    """
+    if not prices_comparable(price, target):
+        return True
+    assert price.amount is not None and target.amount is not None
+    return price.amount <= target.amount
+
+
 async def select_due_watches(
     session: AsyncSession, *, limit: int, now: datetime | None = None
 ) -> list[WatchTarget]:
@@ -759,6 +884,8 @@ async def select_due_watches(
             ListingWatch.notify_price,
             ListingWatch.notify_content,
             ListingWatch.notify_removed,
+            ListingWatch.target_price,
+            ListingWatch.target_currency,
         )
         .join(Listing, Listing.id == ListingWatch.listing_id)
         .join(User, User.id == ListingWatch.user_id)
@@ -784,6 +911,8 @@ async def select_due_watches(
             notify_price=row.notify_price,
             notify_content=row.notify_content,
             notify_removed=row.notify_removed,
+            target_price=row.target_price,
+            target_currency=row.target_currency,
         )
         for row in await session.execute(statement)
     ]
@@ -962,13 +1091,22 @@ class WatchChecker:
 
         Оголошення, якого до цього проходу в базі не було, подій не дає взагалі:
         порівнювати нема з чим (`before is None`).
+
+        **Цільова ціна тут глушить, а не породжує.** Подія `price_change`
+        складається тими самими правилами, що й до неї; поріг лише вирішує, чи
+        варто про неї писати (`within_target()`). Тому порожній поріг дає рівно
+        колишню поведінку, а «поріг + вимкнений `notify_price`» — мовчання: два
+        поля про ціну не мають сперечатися, і головніше з них те, яким людина
+        сказала «про ціну не пиши».
         """
         if before is None:
             return
 
-        if target.notify_price and (before.price, before.currency) != (
-            stored.price,
-            stored.currency,
+        price_changed = (before.price, before.currency) != (stored.price, stored.currency)
+        if (
+            target.notify_price
+            and price_changed
+            and within_target(Price(stored.price, stored.currency), target.price_target)
         ):
             await self._event(
                 target,

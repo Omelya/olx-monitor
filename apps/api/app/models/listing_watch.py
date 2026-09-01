@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Index, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -88,6 +98,15 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
             "notify_price OR notify_content OR notify_removed",
             name="at_least_one_notify",
         ),
+        # Поріг і його валюта живуть тільки разом: «нижче 20 000» без валюти
+        # неможливо порівняти з ціною, а валюта без числа нічого не означає.
+        # Одна умова замість двох nullable-полів, за якими довелося б стежити
+        # кожному читачеві.
+        CheckConstraint(
+            "(target_price IS NULL) = (target_currency IS NULL)",
+            name="target_price_currency_together",
+        ),
+        CheckConstraint("target_price IS NULL OR target_price > 0", name="target_price_positive"),
         Index("ix_listing_watches_user_id", "user_id"),
         # Головний запит воркера: «за якими стеженнями пора сходити в OLX».
         # Точний аналог `ix_filters_active_last_checked_at`, і частковий з тієї
@@ -126,6 +145,28 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
     #: Прапорець один: хто просив сказати про зникнення, той хоче почути й що
     #: воно повернулося.
     notify_removed: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
+
+    #: Цільова ціна: «скажи, коли впаде нижче 20 000 ₴». `NULL` — порога немає,
+    #: і стеження поводиться рівно як до появи цієї колонки.
+    #:
+    #: 🔴 **Поріг глушить, а не породжує події.** Він не додає нового типу
+    #: сповіщення й не вмикається замість `notify_price`: подія `price_change`
+    #: складається тими самими правилами, що й раніше, а поріг лише вирішує,
+    #: чи варто про неї писати. Тому «поріг + вимкнений `notify_price`» — це
+    #: мовчання, а не «сповіщати тільки про поріг»: людина, яка не хоче чути
+    #: про ціну, не має чути про неї й через друге поле.
+    #:
+    #: **Валюта зберігається поруч, і це не надмірність.** «Нижче 20 000 ₴» не
+    #: має сенсу для оголошення в доларах, а валюту оголошення продавець
+    #: цілком може перевиставити. Без власної валюти порога число мовчки
+    #: змінило б зміст — з 20 000 ₴ на 20 000 $. Правило порівняння при цьому
+    #: одне на весь сервіс: порівнюємо лише порівнянне (`prices_comparable()`
+    #: в `app/notifications/events.py`), а непорівнянне поріг не глушить —
+    #: див. `app/services/watches.py`.
+    target_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    #: Валюта порога — та, що була в оголошення в момент, коли поріг задали.
+    #: Довжина як у `listings.currency`: це та сама величина.
+    target_currency: Mapped[str | None] = mapped_column(String(3))
 
     #: Людина може призупинити стеження, не видаляючи його.
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)

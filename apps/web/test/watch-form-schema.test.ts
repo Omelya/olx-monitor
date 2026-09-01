@@ -31,6 +31,7 @@ function formValues(overrides: Partial<WatchFormInput> = {}): WatchFormInput {
     notify_price: true,
     notify_content: true,
     notify_removed: true,
+    target_price: "",
     ...overrides,
   };
 }

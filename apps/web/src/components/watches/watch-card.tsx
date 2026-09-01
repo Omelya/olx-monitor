@@ -222,10 +222,15 @@ function WatchStatusBadge({
  *
  * Показувати всі три з перекресленими вимкненими означало б витратити рядок на
  * те, чого не буде; людину цікавить, про що їй напишуть.
+ *
+ * ⚠️ Цільова ціна вбудована в ярлик «ціна», а не стоїть окремим: вона не є
+ * четвертою подією — вона звужує ту саму. Окремий ярлик поруч читався б як
+ * «сповіщатимемо ще й про поріг», тобто рівно навпаки.
  */
 function NotifyBadges({ watch }: { watch: WatchRead }) {
+  const target = formatMoney(watch.target_price, watch.target_currency);
   const enabled = [
-    watch.notify_price ? "ціна" : null,
+    watch.notify_price ? (target ? `ціна нижче ${target}` : "ціна") : null,
     watch.notify_content ? "опис і заголовок" : null,
     watch.notify_removed ? "зняття" : null,
   ].filter((label): label is string => label !== null);

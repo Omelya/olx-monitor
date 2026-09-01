@@ -86,6 +86,11 @@ export async function createFilterAction(input: unknown): Promise<ActionResult> 
         // Поруч із `params`, а не всередині: виключні слова в запит до OLX не
         // їдуть — відсів робить воркер уже по отриманій видачі.
         exclude_words: values.exclude_words,
+        // Рядком, а не числом: на бекенді це `Decimal`, і зайвий прохід через
+        // подвійну точність тут нічого не додає, крім похибки. `null` —
+        // «дефолт сервісу», а не нуль.
+        price_drop_min_percent: values.price_drop_min_percent,
+        price_drop_min_amount: values.price_drop_min_amount,
         check_interval_seconds: values.check_interval_seconds,
         is_active: values.is_active,
       },
@@ -126,6 +131,10 @@ export async function updateFilterAction(filterId: number, input: unknown): Prom
         // тому переносити щось із `current` тут не треба (на відміну від
         // `params`, де є ключі, яких форма не показує).
         exclude_words: values.exclude_words,
+        // PUT замінює й ці поля: порожні в формі означають `null`, тобто
+        // «поверни дефолт сервісу».
+        price_drop_min_percent: values.price_drop_min_percent,
+        price_drop_min_amount: values.price_drop_min_amount,
         check_interval_seconds: values.check_interval_seconds,
         is_active: values.is_active,
       },

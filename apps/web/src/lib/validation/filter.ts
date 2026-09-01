@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { Currency, ItemState, OwnerType } from "@/lib/api/types";
 import { isRangeKey, RANGE_FROM, RANGE_TO } from "@/lib/filters/category-params";
+import { optionalDecimal } from "@/lib/validation/decimal";
 
 /**
  * Валідація форми фільтра.
@@ -19,6 +20,10 @@ export const QUERY_MAX_LENGTH = 200;
 export const MAX_EXCLUDE_WORDS = 50;
 export const MAX_EXCLUDE_WORD_LENGTH = 50;
 export const MAX_PRICE = 1_000_000_000_000;
+/** Стеля власного порога у відсотках — та сама, що в `numeric(5,2)` на бекенді. */
+export const MAX_PRICE_DROP_MIN_PERCENT = 100;
+/** Стеля власного порога в грошах — те, що вміщає `numeric(14,2)`. */
+export const MAX_PRICE_DROP_MIN_AMOUNT = 999_999_999_999.99;
 export const MIN_CHECK_INTERVAL_SECONDS = 180;
 export const MAX_CHECK_INTERVAL_SECONDS = 86_400;
 
@@ -249,6 +254,19 @@ export const filterFormSchema = z
     distance: optionalDistance(),
     price_from: optionalPrice("Ціна від"),
     price_to: optionalPrice("Ціна до"),
+    // Пороги «варте сповіщення» — не параметри пошуку: у `params` вони не
+    // потрапляють (`formFieldsToParams` бере лише перелічені ключі), бо в OLX
+    // такого поняття немає взагалі. Порожнє поле = `null` = дефолт сервісу.
+    price_drop_min_percent: optionalDecimal({
+      label: "Поріг у відсотках",
+      max: MAX_PRICE_DROP_MIN_PERCENT,
+      tooBig: `не більше ${MAX_PRICE_DROP_MIN_PERCENT} %`,
+    }),
+    price_drop_min_amount: optionalDecimal({
+      label: "Поріг у грошах",
+      max: MAX_PRICE_DROP_MIN_AMOUNT,
+      tooBig: "завелике значення",
+    }),
     currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
     // Мультивибір: OLX приймає масив (`filter_enum_state[0]`, `[1]`, …). Порожній
     // список — «без обмеження», тобто ключ `state` прибирається на виході.

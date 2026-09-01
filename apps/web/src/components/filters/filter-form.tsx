@@ -41,6 +41,7 @@ import {
 import { createFilterAction, updateFilterAction } from "@/lib/filters/actions";
 import { paramsToFormFields, readOnlyParamLabels } from "@/lib/filters/params";
 import { FILTERS_ROUTE, LOGIN_ROUTE } from "@/lib/routes";
+import { formatDecimal } from "@/lib/validation/decimal";
 import {
   CHECK_INTERVAL_OPTIONS,
   CURRENCIES,
@@ -92,6 +93,8 @@ const FORM_FIELDS = [
   "price_from",
   "price_to",
   "currency",
+  "price_drop_min_percent",
+  "price_drop_min_amount",
   "state",
   "owner_type",
   "check_interval_seconds",
@@ -174,6 +177,10 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
       // Не з `params`: виключні слова — наш фільтр, і в параметрах пошуку OLX
       // їх немає й бути не може (див. `apps/api/app/models/filter.py`).
       exclude_words: formatExcludeWords(filter?.exclude_words),
+      // Так само не з `params`: порогів зниження ціни в API OLX немає, це
+      // наше налаштування сповіщення. Порожнє поле означає «як у всіх».
+      price_drop_min_percent: formatDecimal(filter?.price_drop_min_percent),
+      price_drop_min_amount: formatDecimal(filter?.price_drop_min_amount),
       check_interval_seconds: String(filter?.check_interval_seconds ?? DEFAULT_CHECK_INTERVAL),
       is_active: filter?.is_active ?? true,
       // Заповнює секція додаткових фільтрів, коли приїде довідник категорії.
@@ -311,6 +318,34 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
               options={CURRENCY_OPTIONS}
               placeholder="будь-яка"
             />
+          </FieldGroup>
+        </FieldSet>
+
+        <FieldSet>
+          <FieldLegend>Коли писати про зниження ціни</FieldLegend>
+          <FieldGroup>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <TextField
+                name="price_drop_min_percent"
+                label="Від, %"
+                inputMode="decimal"
+                placeholder="5"
+                description="Порожнє — як у всіх (5 %)."
+              />
+              <TextField
+                name="price_drop_min_amount"
+                label="Або від, грошей"
+                inputMode="decimal"
+                placeholder="500"
+                description="Порожнє — як у всіх (500)."
+              />
+            </div>
+            <p className="text-muted-foreground text-xs leading-relaxed">
+              Спрацьовує <strong>будь-який</strong> із двох порогів: 5 % ловить дешеві товари, де
+              гривні мало важать, а 500 ₴ — дорогі, де мало важать відсотки. Щоб отримувати лише
+              великі знижки, підніміть обидва. Поріг у грошах рахується у валюті оголошення — курсів
+              ми не перераховуємо.
+            </p>
           </FieldGroup>
         </FieldSet>
 

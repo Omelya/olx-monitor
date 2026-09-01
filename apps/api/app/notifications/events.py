@@ -83,6 +83,23 @@ class Price:
     currency: str | None
 
 
+def prices_comparable(left: Price, right: Price) -> bool:
+    """Чи є що порівнювати: обидві ціни на місці й валюта та сама.
+
+    Єдине формулювання цього правила на весь сервіс. Його вже ділять три канали
+    через `PriceShift.comparable` (пошта, Telegram, push показують різницю рівно
+    тоді, коли вона є), а `PriceDrop.between()` відмовляється рахувати падіння
+    за тією ж умовою. Цільова ціна стеження — четвертий читач: «нижче 20 000 ₴»
+    не має сенсу для оголошення в доларах, і вирішувати це власним `if`-ом
+    означало б завести другий діалект того самого правила.
+
+    Функція, а не метод, саме тому: сторони порівняння не завжди «було» і
+    «стало». У порога це «ціна зараз» і «те, чого людина чекає», — не зміна в
+    часі, але та сама умова порівнянності.
+    """
+    return left.amount is not None and right.amount is not None and left.currency == right.currency
+
+
 @dataclass(frozen=True, slots=True)
 class PriceShift:
     """Зміна ціни в будь-який бік — те, чого `PriceDrop` навмисно не вміє.
@@ -108,11 +125,7 @@ class PriceShift:
     @property
     def comparable(self) -> bool:
         """Чи є що віднімати: обидві ціни на місці й валюта та сама."""
-        return (
-            self.was.amount is not None
-            and self.now.amount is not None
-            and not self.currency_changed
-        )
+        return prices_comparable(self.was, self.now)
 
     @property
     def amount(self) -> Decimal | None:

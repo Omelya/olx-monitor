@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { WatchCreate } from "@/lib/api/types";
+import { optionalDecimal } from "@/lib/validation/decimal";
 
 /**
  * Валідація форми стеження.
@@ -15,6 +16,10 @@ import type { WatchCreate } from "@/lib/api/types";
  *    а ТЗ вимагає показати це **в формі до відправки**, а не червоною
  *    помилкою після. Правило живе тут, щоб форма й дія перевіряли його одним
  *    і тим самим кодом.
+ *
+ * Цільова ціна ("нижче 20 000") валідується тут як звичайне десяткове поле;
+ * валюти в формі немає навмисно — її ставить бекенд із самого оголошення, бо
+ * взяти її у формі більше нізвідки (`WatchService._target_currency`).
  *
  * Саме посилання тут **не розбирається**: розбір живе на бекенді
  * (`app/olx/links.py`), він знає про `m.`/`www.`/голий код і про чужі країни,
@@ -31,6 +36,9 @@ import type { WatchCreate } from "@/lib/api/types";
  * зламає збірку тут, а не мовчки розійдеться з API.
  */
 export type CheckIntervalPreset = WatchCreate["check_interval_seconds"];
+
+/** Стеля цільової ціни — те, що вміщає `numeric(14,2)` на бекенді. */
+export const MAX_TARGET_PRICE = 999_999_999_999.99;
 
 export const CHECK_INTERVAL_PRESETS: readonly { value: CheckIntervalPreset; label: string }[] = [
   { value: 900, label: "кожні 15 хвилин" },
@@ -66,6 +74,13 @@ export const watchFormSchema = z
     notify_price: z.boolean(),
     notify_content: z.boolean(),
     notify_removed: z.boolean(),
+    // Порожнє поле = `null` = «порога немає», тобто сповіщати про будь-яку
+    // зміну ціни. Рядком до самого API — див. `lib/validation/decimal.ts`.
+    target_price: optionalDecimal({
+      label: "Цільова ціна",
+      max: MAX_TARGET_PRICE,
+      tooBig: "завелике значення",
+    }),
   })
   // Те саме правило, що на бекенді (409 `watch_no_notifications`). Помилка
   // навмисно прив'язана до `notify_price` — до першого прапорця групи: так
@@ -77,6 +92,22 @@ export const watchFormSchema = z
 
 export type WatchFormInput = z.input<typeof watchFormSchema>;
 export type WatchFormValues = z.output<typeof watchFormSchema>;
+
+/**
+ * Чи налаштований поріг, який усе одно нічого не зробить.
+ *
+ * Цільова ціна **глушить** події про ціну, а не вмикає їх (див.
+ * `apps/api/app/models/listing_watch.py`). Тому «поріг є, а `notify_price`
+ * знято» — це мовчання, і сказати про це треба в формі: помилкою тут воно не є
+ * (стеження цілком валідне), але людина, яка щойно вписала «нижче 20 000»,
+ * очікує протилежного.
+ */
+export function hasIdleTargetPrice(values: {
+  notify_price?: boolean;
+  target_price?: string;
+}): boolean {
+  return Boolean(values.target_price?.trim()) && !values.notify_price;
+}
 
 /** Чи вибрано хоч одну подію — для стану кнопки ще до спроби відправити. */
 export function hasAnyNotification(values: {
