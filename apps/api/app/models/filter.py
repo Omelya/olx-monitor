@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Index, String, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    Text,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -41,12 +53,35 @@ class Filter(IdMixin, TimestampMixin, Base):
 
     Схему цього JSON тримає Pydantic на рівні API; БД перевіряє лише те, що це
     валідний об'єкт.
+
+    ⚠️ `exclude_words` — навмисно **окрема колонка**, а не ключ у `params`.
+    Усе, що лежить у `params`, їде в запит до OLX, а виключних слів у їхньому
+    API немає взагалі: спроба віддати їх назовні поверне 400. Це наш фільтр,
+    і працює він уже по отриманій видачі (`app/services/exclusions.py`).
+
+    Те саме стосується `price_drop_min_percent` і `price_drop_min_amount`: це
+    не параметри пошуку, а налаштування **нашого** сповіщення про зниження
+    ціни, і в `params` їм місця немає. Обидва nullable, і `NULL` означає «як
+    у всіх» — див. коментар над колонками.
     """
 
     __tablename__ = "filters"
     __table_args__ = (
         CheckConstraint("check_interval_seconds > 0", name="check_interval_positive"),
         CheckConstraint("jsonb_typeof(params) = 'object'", name="params_is_object"),
+        # Пороги «варте сповіщення» — або NULL (діє дефолт сервісу), або
+        # осмислене число. Нуль і від'ємне тут не «вимкнути поріг», а сміття:
+        # поріг 0% пропускав би будь-яке падіння разом із похибкою округлення,
+        # тобто перетворював би фільтр на джерело спаму мовчки.
+        CheckConstraint(
+            "price_drop_min_percent IS NULL "
+            "OR (price_drop_min_percent > 0 AND price_drop_min_percent <= 100)",
+            name="price_drop_min_percent_range",
+        ),
+        CheckConstraint(
+            "price_drop_min_amount IS NULL OR price_drop_min_amount > 0",
+            name="price_drop_min_amount_positive",
+        ),
         Index("ix_filters_user_id", "user_id"),
         # Головний запит воркера: «які активні фільтри пора перевіряти».
         # Частковий індекс — бо неактивні фільтри воркера не цікавлять ніколи,
@@ -74,6 +109,34 @@ class Filter(IdMixin, TimestampMixin, Base):
     #: `published_at` найсвіжішого оголошення, яке цей фільтр уже бачив.
     #: Потрібне, щоб при першому запуску не розіслати всю історію видачі.
     last_seen_listing_at: Mapped[datetime | None]
+
+    #: Мінус-слова: оголошення, у назві чи описі якого зустрілося будь-яке з
+    #: них, цей фільтр не бачить. `text[]`, а не JSONB, бо форма тут відома й
+    #: незмінна — список коротких рядків, — і жодної потреби в довільній схемі
+    #: немає. Порожній масив (а не NULL) — «нічого не виключаємо»: так відсів
+    #: не мусить розрізняти два види «пусто».
+    exclude_words: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'::text[]"), nullable=False
+    )
+
+    #: Наскільки має подешевшати оголошення, щоб цей фільтр про це написав, —
+    #: **власний** поріг замість спільного на весь сервіс. Пороги два, і
+    #: спрацьовує будь-який; правила цілком описані в
+    #: `app/services/price_drop.py`, тут — лише зберігання.
+    #:
+    #: 🔴 **`NULL` — це не «нуль» і не «вимкнено», а «як у всіх».** Порожнє
+    #: значення означає дефолт сервісу (`price_drop_min_percent` і
+    #: `price_drop_min_amount` у `app/core/config.py`), і саме тому колонки
+    #: nullable, а не `NOT NULL DEFAULT 5`. Різниця не косметична: із
+    #: записаним дефолтом зміна порога сервісу перестала б діяти на наявні
+    #: фільтри — вони назавжди лишилися б зі значенням, скопійованим у день
+    #: створення, і ніхто б цього не помітив.
+    #:
+    #: `numeric`, а не `float`: обидва числа порівнюються з цінами
+    #: (`numeric(14,2)`), і рахувати поріг у подвійній точності означало б
+    #: вирішувати долю сповіщення бітом округлення.
+    price_drop_min_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    price_drop_min_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
 
     user: Mapped[User] = relationship(back_populates="filters")
     matches: Mapped[list[FilterMatch]] = relationship(

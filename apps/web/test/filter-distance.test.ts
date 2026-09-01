@@ -36,6 +36,9 @@ function formValues(overrides: Partial<FilterFormValues> = {}): FilterFormValues
   return {
     name: "Фільтр",
     query: "",
+    // Виключні слова в `params` не потрапляють ніколи — це наш фільтр, а не
+    // параметр OLX, — тож тут вони просто мовчазний порожній список.
+    exclude_words: [],
     category_id: null,
     region_id: null,
     city_id: null,
@@ -43,6 +46,9 @@ function formValues(overrides: Partial<FilterFormValues> = {}): FilterFormValues
     distance: null,
     price_from: null,
     price_to: null,
+    // Пороги зниження ціни — теж не параметр OLX: у `params` вони не їдуть.
+    price_drop_min_percent: null,
+    price_drop_min_amount: null,
     currency: "",
     state: [],
     owner_type: "",

@@ -22,12 +22,22 @@ Telegram. Тут — розмітка, і рішень у ній рівно чо
 **Екранування.** Заголовки OLX містять `<`, `>` і `&` — у HTML-частині вони
 без екранування перетворюють лист на биту розмітку, а `href` з лапками
 дозволив би вставити чужий атрибут.
+
+**Один лист на кілька подій — і той самий лист на одну.** `build_digest_email`
+приймає пачку, і пачка з однієї події складається рівно в те, що складалося
+до групування: та сама тема, та сама розмітка, той самий текст. Це не
+економія коду, а умова — інакше «звичайний» лист тихо змінився б від задачі
+про пошту, і перевіряти довелося б два формати замість одного. Тому обидва
+випадки збирають блок оголошення однією функцією (`_listing_block`,
+`_listing_lines`), а різняться лише шапкою, темою і роздільником.
 """
 
 from __future__ import annotations
 
 import html
-from typing import Final
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final
 
 from app.mail.transport import OutgoingEmail
 from app.models import NotificationSourceKind, NotificationType
@@ -41,6 +51,15 @@ from app.notifications import (
     format_percent,
     removal_notice,
 )
+
+# ⚠️ Тільки для типів. Справжній імпорт `app.services.*` звідси замикає коло:
+# `app.services.__init__` тягне `app.services.channels`, а той імпортує з
+# `app.mail` — тобто з пакета, який на той момент ініціалізований лише
+# наполовину. Ламається на процесі, який починає з пошти, а не з API. Та й
+# напрямок залежності тут зворотний: складання листа не має знати сервісів.
+# Той самий капкан і те саме рішення, що в `app/telegram/messages.py`.
+if TYPE_CHECKING:
+    from app.services.price_drop import PriceDrop
 
 #: Ширина «паперу» листа. 600 px — межа, за якою Outlook починає різати макет.
 _WIDTH: Final = 600
@@ -59,6 +78,43 @@ _FONT: Final = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Ari
 
 _UNSUBSCRIBE_LABEL: Final = "Від'єднати пошту від сповіщень"
 
+#: Чому подій у листі кілька. Не ввічливість: людина, яка звикла до окремого
+#: листа на кожну новинку, без цього рядка вирішить, що решта загубилася.
+_DIGEST_NOTE: Final = "Зібрали в один лист, щоб не надсилати кілька поспіль."
+
+#: Межа між оголошеннями в згрупованому листі. `<hr>`, а не рамка блока:
+#: Outlook малює його движком Word, і горизонтальна лінія — одна з небагатьох
+#: речей, які там виглядають однаково з рештою клієнтів.
+_RULE: Final = f'<hr style="border:0;border-top:1px solid {_BORDER_COLOR};margin:24px 0;">'
+
+#: Те саме в текстовій частині: без видимої межі два оголошення читаються як
+#: одне з дивними полями.
+_TEXT_RULE: Final = ["", "————————", ""]
+
+#: Скільки символів заголовка лишається в темі згрупованого листа. Менше за
+#: поодинокі 70: попереду вже стоїть «3 сповіщення», а видно однаково ~60.
+_DIGEST_TITLE_LIMIT: Final = 45
+
+
+@dataclass(frozen=True, slots=True)
+class LetterEvent:
+    """Одна подія так, як її бачить лист.
+
+    Рівно те з `NotificationPayload`, що впливає на розмітку, і вже у вигляді
+    `ListingView`: складання листа не знає ні про моделі бази, ні про межі
+    опису — їх вибрав канал (`app/channels/email.py`).
+
+    `price_drop` — падіння у фільтра, `price_shift` — зміна у стеження (там
+    напрямок буває будь-який). Це **різні події**, тому й поля різні
+    (`app/channels/base.py`), а спільне в них одне: обидва несуть ціни **з
+    події**, а не поточні — подія могла постояти в черзі.
+    """
+
+    view: ListingView
+    event_type: NotificationType = NotificationType.NEW_LISTING
+    price_drop: PriceDrop | None = None
+    price_shift: PriceShift | None = None
+
 
 def build_listing_email(
     address: str,
@@ -66,61 +122,78 @@ def build_listing_email(
     *,
     unsubscribe_url: str,
     event_type: NotificationType = NotificationType.NEW_LISTING,
+    price_drop: PriceDrop | None = None,
     price_shift: PriceShift | None = None,
 ) -> OutgoingEmail:
     """Лист про одне оголошення — знайдене або те, з яким щось сталося.
 
-    Подія міняє рівно три речі: підзаголовок, ціновий рядок таблиці й,
-    для знятого, окремий рядок про 24-годинну відстрочку. Решта таблиці не
-    змінюється — той самий принцип, що в Telegram (`app/telegram/messages.py`).
-
-    ⚠️ **HTML і текст мають збігатися за змістом.** Обидві частини складаються
-    з одного набору фактів (`facts`, `title`, `notice`), а не пишуться двічі:
-    інакше вони розійшлися б рівно тоді, коли лист відкриють у клієнті, який
-    показує текстову частину.
+    Пачка з однієї події, і саме тому функція лишилася: більшість викликів
+    (тестовий лист, тести формату) знають рівно одну подію, і змушувати їх
+    складати список означало б платити за групування там, де його немає.
     """
-    title = event_title(event_type, price_shift)
-    notice = removal_notice() if event_type is NotificationType.LISTING_REMOVED else None
-
-    rows = [
-        _price_row(view, price_shift),
-        ("Місце", view.location),
-        ("Продавець", view.seller),
-        ("Опубліковано", view.published),
-        _source_row(view),
-    ]
-    facts = [(label, value) for label, value in rows if value]
-
-    body = "".join(
-        [
-            _photo(view),
-            f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
-            f'color:{_TEXT_COLOR};">{_escape(view.title)}</h1>',
-            _event_title(title),
-            _facts_table(facts),
-            _notice(notice),
-            _description(view.description),
-            _button(view.url, "Відкрити на OLX"),
-        ]
+    return build_digest_email(
+        address,
+        [LetterEvent(view, event_type, price_drop, price_shift)],
+        unsubscribe_url=unsubscribe_url,
     )
 
-    text_lines = [
-        view.title,
-        *([""] if title is None else ["", title]),
-        "",
-        *[f"{label}: {value}" for label, value in facts],
-    ]
-    if notice:
-        text_lines.extend(["", notice])
-    if view.description:
-        text_lines.extend(["", view.description])
-    text_lines.extend(["", f"Відкрити на OLX: {view.url}"])
+
+def build_digest_email(
+    address: str, events: Sequence[LetterEvent], *, unsubscribe_url: str
+) -> OutgoingEmail:
+    """Лист про пачку подій — від однієї до скількох дала доставка.
+
+    ⚠️ **Пачка з однієї події складається в той самий лист, що й до
+    групування** — до символу: та сама тема, та сама розмітка, той самий
+    текст. Інакше задача про групування тихо змінила б вигляд звичайного
+    листа, і перевіряти довелося б два формати замість одного.
+
+    Що додає пачка з двох і більше: шапку з числом подій і рядком, чому вони
+    разом, роздільник між оголошеннями і тему з тим самим числом. Самі блоки
+    оголошень збираються тією ж парою функцій, що й поодинокий лист.
+
+    ⚠️ **HTML і текст мають збігатися за змістом.** Обидві частини складаються
+    з одного набору фактів (`_facts`, `_head`, `_notice_of`), а не пишуться
+    двічі: інакше вони розійшлися б рівно тоді, коли лист відкриють у клієнті,
+    який показує текстову частину.
+    """
+    if not events:
+        raise ValueError("Лист без жодної події зібрати не можна")
+    if len(events) == 1:
+        return _single_letter(address, events[0], unsubscribe_url=unsubscribe_url)
+    return _digest_letter(address, events, unsubscribe_url=unsubscribe_url)
+
+
+def _single_letter(address: str, event: LetterEvent, *, unsubscribe_url: str) -> OutgoingEmail:
+    """Лист про одну подію — рівно той, який складався до групування."""
+    head = _head(event)
+    return OutgoingEmail(
+        to=address,
+        subject=_subject(event.view, head, event.price_drop),
+        html=_document(
+            head or "Нове оголошення", _listing_block(event), unsubscribe_url=unsubscribe_url
+        ),
+        text=_plain(_listing_lines(event), unsubscribe_url=unsubscribe_url),
+        headers=unsubscribe_headers(unsubscribe_url),
+    )
+
+
+def _digest_letter(
+    address: str, events: Sequence[LetterEvent], *, unsubscribe_url: str
+) -> OutgoingEmail:
+    """Кілька подій одним листом: шапка, оголошення через межу, той самий підвал."""
+    heading = f"{len(events)} {_events_word(len(events))}"
+    body = _digest_heading(heading) + _RULE.join(_listing_block(item) for item in events)
+
+    lines = [heading, _DIGEST_NOTE]
+    for item in events:
+        lines.extend([*_TEXT_RULE, *_listing_lines(item)])
 
     return OutgoingEmail(
         to=address,
-        subject=_subject(view, title),
-        html=_document(title or "Нове оголошення", body, unsubscribe_url=unsubscribe_url),
-        text=_plain(text_lines, unsubscribe_url=unsubscribe_url),
+        subject=_digest_subject(events),
+        html=_document(heading, body, unsubscribe_url=unsubscribe_url),
+        text=_plain(lines, unsubscribe_url=unsubscribe_url),
         headers=unsubscribe_headers(unsubscribe_url),
     )
 
@@ -275,6 +348,113 @@ def unsubscribe_headers(url: str) -> dict[str, str]:
 # ──────────────────────────────── розмітка ────────────────────────────────
 
 
+def _listing_block(event: LetterEvent) -> str:
+    """Одне оголошення в тілі листа.
+
+    Той самий блок і в поодинокому листі, і в кожному оголошенні згрупованого —
+    саме тому групування не має де змінити вигляд звичайного листа.
+    """
+    view = event.view
+    return "".join(
+        [
+            _photo(view),
+            f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
+            f'color:{_TEXT_COLOR};">{_escape(view.title)}</h1>',
+            _event_title(_head(event)),
+            _facts_table(_facts(event)),
+            _notice(_notice_of(event)),
+            _description(view.description),
+            _button(view.url, "Відкрити на OLX"),
+        ]
+    )
+
+
+def _listing_lines(event: LetterEvent) -> list[str]:
+    """Те саме оголошення текстом — з того самого набору фактів, що й HTML."""
+    view = event.view
+    head = _head(event)
+    notice = _notice_of(event)
+    lines = [
+        view.title,
+        *([""] if head is None else ["", head]),
+        "",
+        *[f"{label}: {value}" for label, value in _facts(event)],
+    ]
+    if notice:
+        lines.extend(["", notice])
+    if view.description:
+        lines.extend(["", view.description])
+    lines.extend(["", f"Відкрити на OLX: {view.url}"])
+    return lines
+
+
+def _facts(event: LetterEvent) -> list[tuple[str, str]]:
+    """Таблиця фактів про оголошення. Порожніх рядків у ній не буває.
+
+    Подія міняє в ній рівно один рядок — ціновий; решта не змінюється, той
+    самий принцип, що в Telegram (`app/telegram/messages.py`).
+    """
+    view = event.view
+    rows = [
+        _price_row(view, event.price_drop, event.price_shift),
+        ("Місце", view.location),
+        ("Продавець", view.seller),
+        ("Опубліковано", view.published),
+        _source_row(view),
+    ]
+    return [(label, value) for label, value in rows if value]
+
+
+def _head(event: LetterEvent) -> str | None:
+    """Підзаголовок «що сталося». Для новинки його немає — і не треба."""
+    return event_title(event.event_type, event.price_shift)
+
+
+def _notice_of(event: LetterEvent) -> str | None:
+    """Рядок про відстрочку перевірки — лише для знятого оголошення."""
+    if event.event_type is not NotificationType.LISTING_REMOVED:
+        return None
+    return removal_notice()
+
+
+def _digest_heading(heading: str) -> str:
+    """Шапка згрупованого листа: скільки подій і чому вони разом."""
+    return (
+        f'<p style="margin:0 0 4px;font-size:16px;font-weight:600;'
+        f'color:{_TEXT_COLOR};">{_escape(heading)}</p>'
+        f'<p style="margin:0 0 20px;font-size:13px;line-height:1.6;'
+        f'color:{_MUTED_COLOR};">{_escape(_DIGEST_NOTE)}</p>'
+    )
+
+
+def _digest_subject(events: Sequence[LetterEvent]) -> str:
+    """Тема згрупованого листа: скільки подій і перша з них.
+
+    Число — першим: у списку листів рядок обрізається приблизно на 60
+    символах, і «3 сповіщення» має потрапити в ту частину, яку видно без
+    відкривання. Заголовок першого оголошення поруч — щоб лист не виглядав
+    службовим повідомленням ні про що; решта чекає всередині.
+    """
+    title = events[0].view.title
+    short = (
+        title
+        if len(title) <= _DIGEST_TITLE_LIMIT
+        else f"{title[: _DIGEST_TITLE_LIMIT - 1].rstrip()}…"
+    )
+    return f"{len(events)} {_events_word(len(events))}: {short}"
+
+
+def _events_word(count: int) -> str:
+    """«3 сповіщення» / «5 сповіщень» — без бібліотек відмінювання.
+
+    Гілок дві, а не три: у цього слова форма для одного і для двох-чотирьох
+    збігається. Той самий прийом, що в `_hours()`.
+    """
+    if count % 10 in (1, 2, 3, 4) and count % 100 not in (11, 12, 13, 14):
+        return "сповіщення"
+    return "сповіщень"
+
+
 def _source_row(view: ListingView) -> tuple[str, str]:
     """Рядок таблиці фактів про джерело — у двох джерел він різний.
 
@@ -289,28 +469,58 @@ def _source_row(view: ListingView) -> tuple[str, str]:
     return ("Фільтр", f"«{view.source_name}»")
 
 
-def _price_row(view: ListingView, shift: PriceShift | None) -> tuple[str, str]:
+def _price_row(
+    view: ListingView, drop: PriceDrop | None, shift: PriceShift | None
+) -> tuple[str, str]:
     """Ціна в таблиці фактів: одна для новинки, «було → стало» для зміни.
 
-    Ціни беруться **з події** (`shift`), а не з оголошення: подія могла
-    постояти в черзі, і показати не те число, яке ми обіцяли, гірше, ніж
-    запізнитися. Той самий принцип, що в `_price_lines()`
-    (`app/telegram/messages.py`).
-    """
-    if shift is None:
-        return ("Ціна", view.price)
+    Джерел зміни два, бо подій дві: `drop` — «ціна впала» у фільтра (напрямок
+    там один і гарантований), `shift` — «ціна змінилася» у стеження, де
+    напрямок буває будь-який. Рядок таблиці при цьому один навмисно: людина
+    читає той самий факт, а різницю по суті несе слово «дешевше»/«дорожче».
+    Той самий поділ, що в `_price_lines()` (`app/telegram/messages.py`), — три
+    канали мають розходитись лише в розмітці.
 
-    was = _amount(shift.was)
-    now = _amount(shift.now)
-    line = f"{was} {ARROW} {now}"
+    Ціни беруться **з події**, а не з оголошення: подія могла постояти в
+    черзі, і показати не те число, яке ми обіцяли, гірше, ніж запізнитися.
+    """
+    if shift is not None:
+        return ("Ціна", _shift_line(shift))
+    if drop is None:
+        return ("Ціна", view.price)
+    money = format_amount(drop.amount, drop.currency)
+    return ("Ціна", f"{_drop_pair(drop)} (дешевше на {money}, {format_percent(drop.percent)}%)")
+
+
+def _drop_pair(drop: PriceDrop) -> str:
+    """Дві ціни падіння — той самий рядок, що йде і в тему листа.
+
+    Валюта в `PriceDrop` одна на обидві ціни, і це не спрощення: 500 USD
+    замість 500 UAH — не знижка, а зміна валюти, і такої події тут не буває
+    (`PriceDrop.between()`).
+    """
+    was = format_amount(drop.was, drop.currency)
+    now = format_amount(drop.now, drop.currency)
+    return f"{was} {ARROW} {now}"
+
+
+def _shift_line(shift: PriceShift) -> str:
+    """«Було → стало» зі стеження — з різницею, коли її є з чого рахувати.
+
+    Дужки з різницею з'являються лише для порівнянних цін: при зміні валюти
+    або коли ціни з одного боку не було, будь-яке число там було б вигаданим
+    (те саме правило, що в `PriceDrop.between()`).
+    """
+    line = f"{_amount(shift.was)} {ARROW} {_amount(shift.now)}"
 
     amount = shift.amount
     percent = shift.percent
-    if amount is not None and percent is not None and amount != 0:
-        money = format_amount(amount, shift.now.currency)
-        word = "дорожче" if shift.is_rise else "дешевше"
-        line = f"{line} ({word} на {money}, {format_percent(percent)}%)"
-    return ("Ціна", line)
+    if amount is None or percent is None or amount == 0:
+        return line
+
+    money = format_amount(amount, shift.now.currency)
+    word = "дорожче" if shift.is_rise else "дешевше"
+    return f"{line} ({word} на {money}, {format_percent(percent)}%)"
 
 
 def _amount(price: Price) -> str:
@@ -331,7 +541,7 @@ def _event_title(title: str | None) -> str:
 
 
 def _notice(notice: str | None) -> str:
-    """Рядок про 24-годинну відстрочку — те, чого людина не вгадає сама.
+    """Рядок про відстрочку перевірки — те, чого людина не вгадає сама.
 
     Помітно виділений: без нього «оголошення знято» читається як «сервіс за ним
     більше не стежить», і саме через це пишуть у підтримку.
@@ -345,7 +555,9 @@ def _notice(notice: str | None) -> str:
     )
 
 
-def _subject(view: ListingView, event_title: str | None = None) -> str:
+def _subject(
+    view: ListingView, event_title: str | None = None, drop: PriceDrop | None = None
+) -> str:
     """Тема — що сталося, заголовок і ціна: у списку листів видно саме її.
 
     Для подій стеження підпис іде **першим**: у списку листів рядок
@@ -353,12 +565,23 @@ def _subject(view: ListingView, event_title: str | None = None) -> str:
     ту частину, яку видно без відкривання. Для новинки теми не змінює нічого —
     вона лишається такою ж, як була.
 
+    У падіння ціни власного підпису немає (`event_title` віддає для нього
+    `None` навмисно — див. `app/notifications/events.py`), тож його роботу
+    робить сама ціна: у темі стоїть пара «було → стало», а не одне число.
+    Інакше лист про знижку в списку листів не відрізнявся б від листа про
+    новинку жодним символом — тоді як у Telegram про неї каже позначка 📉, а в
+    push стрілка в тілі. Різниця між каналами має лишатися в розмітці, а не в
+    тому, що канал сказав. Числа тут теж із події, а не з оголошення: воно
+    могло подешевшати ще раз, поки подія стояла в черзі.
+
     Назви фільтра в темі немає навмисно: службове «Фільтр: …» витіснило б те,
     заради чого лист відкривають.
     """
     title = view.title if len(view.title) <= 70 else f"{view.title[:69].rstrip()}…"
     if event_title is not None:
         return f"{event_title}: {title}"
+    if drop is not None:
+        return f"{title} — {_drop_pair(drop)}"
     return f"{title} — {view.price}"
 
 

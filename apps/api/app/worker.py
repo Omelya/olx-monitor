@@ -32,6 +32,8 @@ celery_app = Celery(
         "app.tasks.watches",
         "app.tasks.dedup",
         "app.tasks.accounts",
+        "app.tasks.telemetry",
+        "app.tasks.lifecycle",
     ],
 )
 
@@ -80,7 +82,7 @@ celery_app.conf.update(
         },
         # Перевірка стежень за окремими оголошеннями. Окремо від трекінгу, а
         # не гілкою в ньому: трекінг НІКОЛИ не перевіряє зняте (`status !=
-        # removed`), а вся 24-годинна відстрочка — саме про перевірку знятого.
+        # removed`), а вся двотижнева відстрочка — саме про перевірку знятого.
         # Тік частий, бо період перевірки обирає людина: прохід бере лише тих,
         # кому пора, а частий тік лише зменшує затримку між «пора» і «перевірено».
         "check-listing-watches": {
@@ -96,8 +98,38 @@ celery_app.conf.update(
             "schedule": float(settings.photo_hash_interval_seconds),
             "options": {"expires": settings.photo_hash_interval_seconds},
         },
+        # Строк зберігання слідів опитування (`poll_runs`). Рядок на прохід на
+        # фільтр — це сотні рядків на фільтр на добу, і корисна в них лише
+        # свіжа історія: звіт дивиться на останні дні, а не на минулий рік.
+        # Раз на добу, бо строк міряється днями (`app/services/poll_runs.py`).
+        "purge-old-poll-runs": {
+            "task": "app.tasks.polling.purge_old_poll_runs",
+            "schedule": float(settings.poll_run_purge_interval_seconds),
+            "options": {"expires": settings.poll_run_purge_interval_seconds},
+        },
+        # Сторож частки успішних походів в OLX. Єдина задача розкладу, яка
+        # нічого не робить із даними — вона дивиться. Потрібна тому, що звіт
+        # запускає людина, і падіння частки 200-х інакше бачить рівно той, хто
+        # запустив скрипт, і рівно тоді, коли запустив (роадмап 3.2).
+        # Вердикт лягає в Redis (`app/services/poll_health.py`), звідти його
+        # видно в `GET /health` і в звіті — не фатально й не в логах.
+        "check-poll-success-rate": {
+            "task": "app.tasks.telemetry.check_poll_success_rate",
+            "schedule": float(settings.poll_health_check_interval_seconds),
+            "options": {"expires": settings.poll_health_check_interval_seconds},
+        },
+        # Життєвий цикл оголошень: зняте два тижні тому їде в архів (з
+        # вичищенням персональних даних — це і є відповідь на §12.1), архівне
+        # старше за три місяці видаляється назавжди разом з історією.
+        # ⚠️ Прохід обмежений бюджетом (`LISTING_LIFECYCLE_BATCH_SIZE`): перший
+        # запуск на живій базі бачить усе накопичене за весь час, і без бюджету
+        # взяв би це однією транзакцією (`app/services/lifecycle.py`).
+        "run-listing-lifecycle": {
+            "task": "app.tasks.lifecycle.run_listing_lifecycle",
+            "schedule": float(settings.listing_lifecycle_interval_seconds),
+            "options": {"expires": settings.listing_lifecycle_interval_seconds},
+        },
         # Прибирання акаунтів, у яких вийшов строк відновлення (14 днів).
-        # Найрідша задача розкладу — і єдина, яка щось видаляє назавжди.
         # Раз на добу тут не «щоб не навантажувати», а тому, що частіше просто
         # немає що робити: строк міряється днями.
         "purge-deleted-accounts": {

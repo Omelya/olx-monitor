@@ -146,7 +146,7 @@ async def run_check(session: AsyncSession, olx: FakeOfferApi, *, budget: int = 1
 
 
 async def set_removed_at(session: AsyncSession, watch: ListingWatch, moment: datetime) -> None:
-    """Пересунути мітку зняття в БД — саме так перевіряється межа 24 годин.
+    """Пересунути мітку зняття в БД — саме так перевіряються межі відстрочки.
 
     ⚠️ Мітками часу, а не `sleep`: чекати добу в тесті неможливо, а підміняти
     `now()` означало б перевіряти заглушку, а не логіку.
@@ -200,10 +200,19 @@ def test_content_event_key_is_deterministic_and_distinguishes_field_boundary() -
     assert content_event_key("a", "b") != content_event_key("b", "a")
 
 
-def test_grace_interval_is_the_smaller_of_the_two() -> None:
-    """У відстрочці — не рідше ніж раз на годину, але й не частіше, ніж просили."""
-    assert grace_check_interval(timedelta(days=1)) == WATCH_GRACE_CHECK_INTERVAL
-    assert grace_check_interval(timedelta(minutes=30)) == timedelta(minutes=30)
+def test_grace_interval_keeps_the_chosen_period_as_the_lower_bound() -> None:
+    """У відстрочці крок — сходинка за віком зняття, але не частіше, ніж просили.
+
+    ⚠️ Це навмисно **не** те, що було: раніше тут стояв `min`, тобто добовий
+    період у відстрочці прискорювався до години. Тепер період людини —
+    нижня межа, а сходинки лише не дають графіку розтягнутися.
+
+    Самі сходинки з їхніми числами — у `tests/test_watch_grace_schedule.py`.
+    """
+    assert grace_check_interval(timedelta(hours=1)) == WATCH_GRACE_CHECK_INTERVAL
+    # Добовий період лишається добовим і на початку відстрочки, і в кінці.
+    assert grace_check_interval(timedelta(days=1)) == timedelta(days=1)
+    assert grace_check_interval(timedelta(days=1), timedelta(days=10)) == timedelta(days=1)
 
 
 # ─────────────────────────── переходи машини станів ───────────────────────────
@@ -271,7 +280,7 @@ async def test_grace_expiry_closes_watch_without_a_request_or_a_notification(
     calls_after_removal = olx.calls
     events_after_removal = await events(db_session, watch)
 
-    # Межа 24 годин — міткою в БД, а не очікуванням.
+    # Межа відстрочки — міткою в БД, а не очікуванням.
     await set_removed_at(
         db_session, watch, datetime.now(UTC) - REMOVED_GRACE_PERIOD - timedelta(minutes=1)
     )
@@ -294,7 +303,7 @@ async def test_grace_expiry_closes_watch_without_a_request_or_a_notification(
 async def test_watch_inside_grace_is_still_checked(
     db_session: AsyncSession, olx: FakeOfferApi
 ) -> None:
-    """Доба ще не минула — стеження перевіряється далі, бо його можуть відновити."""
+    """Відстрочка ще не минула — стеження перевіряється далі: його можуть відновити."""
     watch, _ = await seed_watch(db_session, olx_id=GONE_OLX_ID)
     olx.set_gone(GONE_OLX_ID)
     await run_check(db_session, olx)
@@ -695,13 +704,14 @@ async def test_watch_is_not_checked_before_its_interval_elapses(
     assert len(await select_due_watches(db_session, limit=10)) == 1
 
 
-async def test_grace_uses_its_own_shorter_schedule(
+async def test_grace_uses_its_own_schedule_for_a_rare_chosen_period(
     db_session: AsyncSession, olx: FakeOfferApi
 ) -> None:
-    """У відстрочці добовий період не діє: крок — не рідше ніж раз на годину.
+    """У відстрочці добовий період не прискорюється — він і є нижня межа.
 
-    Інакше стеження з добовим періодом дало б рівно одну перевірку за всю
-    відстрочку й майже напевно прогавило б відновлення.
+    ⚠️ Це протилежне до того, що робив старий `min`: раніше стеження з добовим
+    періодом у відстрочці перевірялося раз на годину. Людина, яка обрала добу,
+    обрала її свідомо, і зняття оголошення не привід ходити за неї частіше.
     """
     watch, _ = await seed_watch(
         db_session,
@@ -713,15 +723,86 @@ async def test_grace_uses_its_own_shorter_schedule(
     await db_session.refresh(watch)
     assert watch.status is WatchStatus.GONE
 
-    # Минуло дві години: за добовим періодом ще рано, за кроком відстрочки — пора.
+    await _checked_ago(db_session, watch, timedelta(hours=2))
+    assert await select_due_watches(db_session, limit=10) == [], "добовий період — нижня межа"
+
+    await _checked_ago(db_session, watch, timedelta(hours=25))
+    assert len(await select_due_watches(db_session, limit=10)) == 1
+
+
+async def test_grace_step_grows_with_the_age_of_the_removal(
+    db_session: AsyncSession, olx: FakeOfferApi
+) -> None:
+    """🔴 SQL знає ті самі сходинки, що й Python, — інакше графіки розійшлися б.
+
+    Тут перевіряється рівно те, чого не видно з чистих функцій: `select_due_watches`
+    рахує крок сам, у Postgres, і його `CASE` має давати ту саму сходинку, що
+    `grace_step()`. Три віки зняття, і на кожному — пара «ще рано / вже пора».
+
+    Період стеження тут погодинний (дефолтний), тож нижня межа не втручається.
+    """
+    watch, _ = await seed_watch(db_session, olx_id=GONE_OLX_ID)
+    olx.set_gone(GONE_OLX_ID)
+    await run_check(db_session, olx)
+    await db_session.refresh(watch)
+    assert watch.status is WatchStatus.GONE
+
+    cases = (
+        # вік зняття, очікуваний крок
+        (timedelta(hours=3), timedelta(hours=1)),
+        (timedelta(days=3), timedelta(hours=6)),
+        (timedelta(days=10), timedelta(days=1)),
+    )
+    for age, step in cases:
+        await set_removed_at(db_session, watch, datetime.now(UTC) - age)
+
+        await _checked_ago(db_session, watch, step - timedelta(minutes=5))
+        assert await select_due_watches(db_session, limit=10) == [], f"вік {age}: ще рано"
+
+        await _checked_ago(db_session, watch, step + timedelta(minutes=5))
+        assert len(await select_due_watches(db_session, limit=10)) == 1, f"вік {age}: вже пора"
+
+
+async def test_watch_restored_on_the_tenth_day_returns_to_active(
+    db_session: AsyncSession, olx: FakeOfferApi
+) -> None:
+    """Головна обіцянка задачі: повернення на 10-й день ще помічається.
+
+    До подовження відстрочки таке стеження вже давно було б `deleted`, і людина
+    не дізналася б нічого. Тепер воно живе, перевіряється (рідше, але живе) — і
+    повернення дає `active`, знятий `removed_at` і подію про відновлення.
+    """
+    watch, _ = await seed_watch(db_session, olx_id=GONE_OLX_ID)
+    olx.set_gone(GONE_OLX_ID)
+    await run_check(db_session, olx)
+    assert await status_of(db_session, watch) is WatchStatus.GONE
+
+    # Десятий день відстрочки: закриватися ще рано, крок — добовий.
+    await set_removed_at(db_session, watch, datetime.now(UTC) - timedelta(days=10))
+    await _checked_ago(db_session, watch, timedelta(days=1, hours=1))
+    assert len(await select_due_watches(db_session, limit=10)) == 1
+
+    olx.gone.discard(GONE_OLX_ID)
+    olx.set_active(GONE_OLX_ID, offer_payload(GONE_OLX_ID))
+    report = await run_check(db_session, olx)
+
+    assert report.restored == 1
+    assert report.deleted == 0
+    await db_session.refresh(watch)
+    assert watch.status is WatchStatus.ACTIVE
+    assert watch.removed_at is None
+    types = [type_ for type_, _ in await events(db_session, watch)]
+    assert NotificationType.LISTING_RESTORED.value in types
+
+
+async def _checked_ago(db_session: AsyncSession, watch: ListingWatch, ago: timedelta) -> None:
+    """Пересунути `last_checked_at` у минуле — щоб не чекати на годинник."""
     await db_session.execute(
         update(ListingWatch)
         .where(ListingWatch.id == watch.id)
-        .values(last_checked_at=datetime.now(UTC) - timedelta(hours=2))
+        .values(last_checked_at=datetime.now(UTC) - ago)
     )
     await db_session.commit()
-
-    assert len(await select_due_watches(db_session, limit=10)) == 1
 
 
 async def test_budget_limits_the_pass(db_session: AsyncSession, olx: FakeOfferApi) -> None:

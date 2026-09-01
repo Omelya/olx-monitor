@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -27,7 +28,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
 
 from app.models import NotificationSourceKind, NotificationType
-from app.notifications import NBSP, ListingView, PriceShift
+from app.notifications import NBSP, ListingView, PriceShift, format_grace_period
+from app.services.price_drop import PriceDrop
 from app.webpush import (
     MAX_BODY_BYTES,
     MAX_PLAINTEXT_BYTES,
@@ -289,11 +291,12 @@ def _watch_push(
 
 
 def test_push_about_a_price_drop_shows_both_prices_from_the_event() -> None:
-    """Ціни — з події, а не з оголошення."""
+    """Ціни — з події, а не з оголошення, і різниця при них — теж факт події."""
     message = _watch_push(NotificationType.PRICE_CHANGE, "29500.00→27800.00 UAH")
 
     assert "Ціна впала" in message["body"]
     assert f"29{NBSP}500{NBSP}грн → 27{NBSP}800{NBSP}грн" in message["body"]
+    assert f"(дешевше на 1{NBSP}700{NBSP}грн, 5,8%)" in message["body"]
     # Поточної ціни оголошення в тілі немає.
     assert "25 000 грн" not in message["body"]
 
@@ -303,6 +306,8 @@ def test_push_about_a_price_rise_says_so() -> None:
 
     assert "Ціна зросла" in message["body"]
     assert "Ціна впала" not in message["body"]
+    assert f"(дорожче на 1{NBSP}700{NBSP}грн, 6,1%)" in message["body"]
+    assert "дешевше" not in message["body"]
 
 
 def test_push_about_content_change_keeps_the_current_price() -> None:
@@ -314,11 +319,11 @@ def test_push_about_content_change_keeps_the_current_price() -> None:
 
 
 def test_push_about_a_removed_listing_promises_further_checks() -> None:
-    """🔴 24 години мають доїхати навіть у шторку."""
+    """🔴 Тривалість відстрочки має доїхати навіть у шторку."""
     message = _watch_push(NotificationType.LISTING_REMOVED)
 
     assert "Оголошення знято" in message["body"]
-    assert "24 години" in message["body"]
+    assert format_grace_period() in message["body"]
     assert "повернеться" in message["body"]
 
 
@@ -327,7 +332,7 @@ def test_push_about_a_restored_listing_shows_the_current_price() -> None:
 
     assert "Оголошення повернулося" in message["body"]
     assert "25 000 грн" in message["body"]
-    assert "24 години" not in message["body"]
+    assert format_grace_period() not in message["body"]
 
 
 def test_watch_push_never_repeats_the_title_in_the_body() -> None:
@@ -370,3 +375,61 @@ def test_new_listing_push_is_untouched_by_this_task() -> None:
     message = build_listing_push(_view()).as_dict()
 
     assert message["body"] == "25 000 грн · Київ, Солом'янський · «iPhone 15»"
+
+
+# ─────────────────────── падіння ціни у фільтра ───────────────────────
+#
+# Інша подія, ніж «ціна змінилася» вище: там стеження й напрямок у будь-який
+# бік, тут фільтр із порогами проти спаму (`app/services/price_drop.py`). Поля
+# в події різні (`app/channels/base.py`), а «було → стало» push має показати в
+# обох випадках — рівно як Telegram і лист.
+
+#: Те саме падіння, що в тестах Telegram і пошти, — щоб різницю було видно.
+DROP = PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH")
+
+
+def test_filter_price_drop_push_shows_both_prices_and_the_difference() -> None:
+    """Ціни — з події, а не з оголошення: воно могло подешевшати ще раз у черзі."""
+    message = build_listing_push(
+        _view(), event_type=NotificationType.PRICE_DROP, price_drop=DROP
+    ).as_dict()
+
+    pair = f"29{NBSP}500{NBSP}грн → 27{NBSP}800{NBSP}грн"
+    difference = f"(дешевше на 1{NBSP}700{NBSP}грн, 5,8%)"
+    assert message["body"] == f"{pair} {difference} · Київ, Солом'янський · «iPhone 15»"
+    # Поточної ціни оголошення в тілі немає.
+    assert "25 000 грн" not in message["body"]
+
+
+def test_filter_price_drop_push_stays_far_inside_the_budget() -> None:
+    """Різниця коштує байти, і рахувати їх треба, а не боятися на око.
+
+    Саме бюджетом виправдовували її відсутність у push, поки Telegram і лист
+    її показували, — а це вже розбіжність у фактах, якої критерій М3 не
+    дозволяє (`tests/test_channels_agree.py`).
+    """
+    message = build_listing_push(_view(), event_type=NotificationType.PRICE_DROP, price_drop=DROP)
+
+    assert len(message) < MAX_PLAINTEXT_BYTES // 4
+
+
+def test_filter_price_drop_push_needs_no_caption() -> None:
+    """Те саме рішення, що в Telegram і в листі: про подію каже сама ціна.
+
+    Підпис «Ціна впала» тут був би повтором ціни, що стоїть поруч, — і це вже
+    різниця в розмітці, а не у фактах: `event_title()` віддає для `price_drop`
+    `None` в усіх трьох каналах (`app/notifications/events.py`).
+    """
+    body = build_listing_push(
+        _view(), event_type=NotificationType.PRICE_DROP, price_drop=DROP
+    ).as_dict()["body"]
+
+    assert "Ціна впала" not in body
+    assert "Ціна змінилася" not in body
+
+
+def test_unreadable_drop_key_still_produces_a_push() -> None:
+    """Ключ не прочитався — push усе одно йде, з поточною ціною."""
+    body = build_listing_push(_view(), event_type=NotificationType.PRICE_DROP).as_dict()["body"]
+
+    assert body == "25 000 грн · Київ, Солом'янський · «iPhone 15»"

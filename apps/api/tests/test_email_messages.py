@@ -18,15 +18,20 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from app.mail import (
     PHOTO_SIZE,
+    LetterEvent,
     build_confirmation_email,
+    build_digest_email,
     build_listing_email,
     build_mime,
     build_test_email,
 )
 from app.models import Listing, NotificationSourceKind, NotificationType
-from app.notifications import NBSP, PriceShift, build_listing_view
+from app.notifications import NBSP, PriceShift, build_listing_view, format_grace_period
+from app.services.price_drop import PriceDrop
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
 UNSUBSCRIBE = "https://olx-monitor.example/email/unsubscribe?token=abc123"
@@ -344,12 +349,16 @@ def test_content_change_letter_marks_the_edit_and_keeps_the_price() -> None:
 
 
 def test_removed_letter_promises_that_checks_continue() -> None:
-    """🔴 Головне — 24 години, і в обох частинах листа."""
+    """🔴 Головне — тривалість відстрочки, і в обох частинах листа.
+
+    Звіряємося з `format_grace_period()`, а не з написаним руками числом:
+    відстрочку міняють у конфізі, і тест не має падати від кожної такої зміни.
+    """
     message = watch_event_email(NotificationType.LISTING_REMOVED)
 
     for part in (message.html, message.text):
         assert "Оголошення знято" in part
-        assert "24 години" in part
+        assert format_grace_period() in part
         assert "повернеться" in part
     assert "Нове оголошення" not in message.html
 
@@ -361,7 +370,7 @@ def test_restored_letter_shows_the_current_price() -> None:
         assert "Оголошення повернулося" in part
         assert f"24{NBSP}000{NBSP}грн" in part
         # Оголошення вже повернулося — про відстрочку писати нема чого.
-        assert "24 години" not in part
+        assert format_grace_period() not in part
 
 
 def test_watch_event_subject_leads_with_what_happened() -> None:
@@ -398,3 +407,203 @@ def test_unreadable_price_key_still_produces_a_letter() -> None:
         assert "Ціна змінилася" in part
         assert PRICE in part
         assert "дешевше" not in part
+
+
+# ─────────────────────── падіння ціни у фільтра ───────────────────────
+#
+# Інша подія, ніж «ціна змінилася» вище: там стеження й напрямок у будь-який
+# бік, тут фільтр із порогами проти спаму (`app/services/price_drop.py`). Поля
+# в події теж різні (`app/channels/base.py`) — а от «було → стало» лист має
+# показати в обох випадках, рівно як Telegram і push.
+
+#: Те саме падіння, що в тестах Telegram, — щоб різницю між каналами було видно.
+DROP = PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH")
+
+
+def drop_email(drop: PriceDrop | None, **overrides: Any) -> Any:
+    """Лист про падіння ціни — так, як його складає канал."""
+    view = build_listing_view(
+        make_listing(**overrides),
+        source_name="iPhone у Києві",
+        source_kind=NotificationSourceKind.FILTER,
+        photo_url=PHOTO_TEMPLATE,
+        description_limit=400,
+        photo_size=PHOTO_SIZE,
+    )
+    return build_listing_email(
+        ADDRESS,
+        view,
+        unsubscribe_url=UNSUBSCRIBE,
+        event_type=NotificationType.PRICE_DROP,
+        price_drop=drop,
+    )
+
+
+def test_filter_price_drop_letter_shows_both_prices_from_the_event() -> None:
+    """Ціни — з події, а не з оголошення: воно могло подешевшати ще раз у черзі."""
+    message = drop_email(DROP, price=Decimal("26000.00"))
+
+    for part in (message.html, message.text):
+        assert f"29{NBSP}500{NBSP}грн" in part
+        assert f"27{NBSP}800{NBSP}грн" in part
+        assert f"дешевше на 1{NBSP}700{NBSP}грн, 5,8%" in part
+        # Поточної ціни оголошення в листі немає взагалі.
+        assert f"26{NBSP}000" not in part
+
+
+def test_filter_price_drop_letter_needs_no_subtitle() -> None:
+    """Те саме рішення, що в Telegram: про подію каже ціна, а не другий підпис."""
+    message = drop_email(DROP)
+
+    for part in (message.html, message.text):
+        assert "Ціна впала" not in part
+        assert "Ціна змінилася" not in part
+
+
+def test_filter_price_drop_subject_carries_both_prices() -> None:
+    """Підпису в цієї події немає, тож у списку листів її розрізняє сама ціна.
+
+    Без цього лист про знижку не відрізнявся б від листа про новинку жодним
+    символом — тоді як Telegram показує 📉, а push стрілку в тілі.
+    """
+    pair = f"29{NBSP}500{NBSP}грн → 27{NBSP}800{NBSP}грн"
+
+    assert drop_email(DROP).subject == f"iPhone 15 Pro 256GB — {pair}"
+
+
+def test_filter_price_drop_letter_keeps_the_rest_of_the_table_and_both_parts() -> None:
+    """Вимоги каналу подія не скасовує, а решта таблиці не змінюється."""
+    message = drop_email(DROP)
+
+    for part in (message.html, message.text):
+        assert "Київ, Солом'янський" in part
+        assert "Приватна особа" in part
+        assert "«iPhone у Києві»" in part
+    assert message.html.strip()
+    assert message.text.strip()
+    assert UNSUBSCRIBE in message.html
+    assert UNSUBSCRIBE in message.text
+
+
+def test_unreadable_drop_key_still_produces_a_letter() -> None:
+    """Ключ не прочитався — лист усе одно йде, з поточною ціною й без різниці."""
+    message = drop_email(None)
+
+    for part in (message.html, message.text):
+        assert PRICE in part
+        assert "дешевше" not in part
+
+
+# ──────────────────────── кілька подій одним листом ────────────────────────
+#
+# Групування — властивість пошти, а не шару доставки (`app/channels/base.py`).
+# Тут перевіряється сам формат: що згрупований лист несе всі події й обидві
+# частини, і — головне — що пачка з однієї події не змінила нічого.
+
+
+def digest(count: int = 3, **overrides: Any) -> Any:
+    """Лист про `count` новинок — так, як його складає канал."""
+    events = [
+        LetterEvent(
+            build_listing_view(
+                make_listing(id=index + 1, olx_id=900 + index, title=f"Товар {index}", **overrides),
+                source_name="iPhone у Києві",
+                source_kind=NotificationSourceKind.FILTER,
+                photo_url=PHOTO_TEMPLATE,
+                description_limit=400,
+                photo_size=PHOTO_SIZE,
+            )
+        )
+        for index in range(count)
+    ]
+    return build_digest_email(ADDRESS, events, unsubscribe_url=UNSUBSCRIBE)
+
+
+def test_a_batch_of_one_is_byte_for_byte_the_old_letter() -> None:
+    """⚠️ Найважливіше твердження про групування — те, чого воно НЕ змінило.
+
+    Пачка з однієї події має скластися в рівно той лист, який складався до
+    задачі: інакше три канали з чотирьох формально «не змінили поведінки», а
+    четвертий тихо змінив вигляд кожного звичайного листа.
+    """
+    view = build_listing_view(
+        make_listing(),
+        source_name="iPhone у Києві",
+        source_kind=NotificationSourceKind.FILTER,
+        photo_url=PHOTO_TEMPLATE,
+        description_limit=400,
+        photo_size=PHOTO_SIZE,
+    )
+
+    one = build_digest_email(ADDRESS, [LetterEvent(view)], unsubscribe_url=UNSUBSCRIBE)
+    old = build_listing_email(ADDRESS, view, unsubscribe_url=UNSUBSCRIBE)
+
+    assert (one.subject, one.html, one.text, one.headers) == (
+        old.subject,
+        old.html,
+        old.text,
+        old.headers,
+    )
+
+
+def test_grouped_letter_carries_every_event_in_both_parts() -> None:
+    """Три новинки — три блоки, і в HTML, і в тексті.
+
+    Новинка, що доїхала лише в HTML, губиться в клієнтів, які показують
+    текстову частину, — тобто це не «трохи негарно», а втрачене сповіщення.
+    """
+    message = digest(3)
+
+    for index in range(3):
+        assert f"Товар {index}" in message.html
+        assert f"Товар {index}" in message.text
+    assert message.html.count("Відкрити на OLX") == 3
+
+
+def test_grouped_letter_names_the_count() -> None:
+    """Число подій — у темі, у шапці й у тексті: лист не має читатися як один із трьох."""
+    message = digest(3)
+
+    assert message.subject.startswith("3 сповіщення: ")
+    assert "3 сповіщення" in message.html
+    assert "3 сповіщення" in message.text
+
+
+def test_grouped_letter_keeps_both_parts_and_the_unsubscribe_link() -> None:
+    """Те, без чого лист не побачать, у згрупованому має бути так само."""
+    message = digest(5)
+
+    assert message.html.strip() and message.text.strip()
+    assert "<" not in message.text
+    assert UNSUBSCRIBE in message.html
+    assert UNSUBSCRIBE in message.text
+    assert message.headers["List-Unsubscribe"] == f"<{UNSUBSCRIBE}>"
+    assert message.subject.startswith("5 сповіщень: ")
+
+
+def test_grouped_letter_escapes_titles_from_olx() -> None:
+    """Заголовки OLX з `<` і `&` не мають ламати розмітку й у пачці теж."""
+    events = [
+        LetterEvent(
+            build_listing_view(
+                make_listing(id=index + 1, olx_id=800 + index, title='iPhone <b>"15"</b> & Pro'),
+                source_name="iPhone у Києві",
+                source_kind=NotificationSourceKind.FILTER,
+                photo_url=None,
+                description_limit=400,
+                photo_size=PHOTO_SIZE,
+            )
+        )
+        for index in range(2)
+    ]
+
+    message = build_digest_email(ADDRESS, events, unsubscribe_url=UNSUBSCRIBE)
+
+    assert "&lt;b&gt;" in message.html
+    assert "<b>" not in message.html
+
+
+def test_a_letter_without_events_is_a_programming_error() -> None:
+    """Порожня пачка — не «лист ні про що», а зламана доставка. Хай падає гучно."""
+    with pytest.raises(ValueError):
+        build_digest_email(ADDRESS, [], unsubscribe_url=UNSUBSCRIBE)

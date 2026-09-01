@@ -238,6 +238,95 @@ async def test_price_change_adds_snapshot_and_keeps_the_old_ones(
     assert listing.status is ListingStatus.ACTIVE
 
 
+async def test_currency_change_is_a_change_not_a_same_price(
+    db_session: AsyncSession, olx: FakeOfferApi
+) -> None:
+    """4000 UAH → 4000 USD: число те саме, подія — є.
+
+    Найлегший спосіб втратити цю зміну — порівнювати самі числа. Тоді
+    перевиставлення в іншій валюті читається як «ціна та сама», зліпок не
+    пишеться, і людина, яка стежить саме за ціною, не дізнається про подію,
+    заради якої стежила. `_content_changed()` тому дивиться і на `currency`.
+
+    Ознакою «нове оголошення» це теж бути не може: `olx_id` той самий, тож
+    upsert знаходить наявний рядок і `created` лишається `False`.
+    """
+    published_ago = timedelta(days=2)
+    listing = await seed_listing(
+        db_session, 1001, published_ago=published_ago, price=4000, currency="UAH"
+    )
+    olx.set_active(
+        1001,
+        offer_payload(1001, price=4000, currency="USD", created=datetime.now(UTC) - published_ago),
+    )
+
+    async with olx.client() as client:
+        report = await ListingTracker(db_session, client).run(budget=10)
+
+    assert report.active == 1
+    assert report.changed == 1
+    # Не «нове оголошення»: `olx_id` той самий, тож upsert оновив наявний
+    # рядок, а не додав другий.
+    assert await count(db_session, Listing) == 1
+
+    # Зліпків два, і другий — саме про валюту: число в обох однакове.
+    history = [
+        (int(item.price or 0), item.currency) for item in await snapshots(db_session, listing)
+    ]
+    assert history == [(4000, "UAH"), (4000, "USD")]
+
+
+async def test_price_and_currency_move_together(
+    db_session: AsyncSession, olx: FakeOfferApi
+) -> None:
+    """Ціну й валюту оновлює один запис — розійтися вони не можуть.
+
+    Найгірший можливий результат цієї задачі — рядок, де від старої валюти
+    лишилось число, а код уже новий: 4000, що були гривнями, стають доларами.
+    Це не помилка показу, це зіпсовані дані, і помітити їх постфактум нічим.
+
+    Тест тримає інваріант з обох боків: і коли змінилось усе разом, і коли
+    змінилась сама валюта. Розділить хтось цей запис на два — тут стане
+    червоно.
+    """
+    published_ago = timedelta(days=2)
+    listing = await seed_listing(
+        db_session, 1001, published_ago=published_ago, price=4000, currency="UAH"
+    )
+
+    # 1. Змінюються обидва поля разом.
+    olx.set_active(
+        1001,
+        offer_payload(1001, price=150, currency="USD", created=datetime.now(UTC) - published_ago),
+    )
+    async with olx.client() as client:
+        await ListingTracker(db_session, client).run(budget=10)
+
+    await db_session.refresh(listing)
+    assert (int(listing.price or 0), listing.currency) == (150, "USD")
+
+    # 2. Змінюється сама валюта — число має лишитись тим, що прийшло з OLX,
+    #    а не «доїхати» від попереднього стану. Успішна перевірка щойно
+    #    посунула `last_seen_at` на «зараз», тож для другого проходу
+    #    оголошення треба знову зробити простроченим — тим самим UPDATE, що
+    #    й у `seed_listing`.
+    listing.last_seen_at = datetime.now(UTC) - timedelta(days=2)
+    await db_session.commit()
+    olx.set_active(
+        1001,
+        offer_payload(1001, price=150, currency="EUR", created=datetime.now(UTC) - published_ago),
+    )
+    async with olx.client() as client:
+        await ListingTracker(db_session, client).run(budget=10)
+
+    await db_session.refresh(listing)
+    assert (int(listing.price or 0), listing.currency) == (150, "EUR")
+
+    # Останній зліпок повторює рядок оголошення — обидва поля, а не одне.
+    last = (await snapshots(db_session, listing))[-1]
+    assert (int(last.price or 0), last.currency) == (150, "EUR")
+
+
 async def test_unchanged_offer_writes_no_snapshot(
     db_session: AsyncSession, olx: FakeOfferApi
 ) -> None:

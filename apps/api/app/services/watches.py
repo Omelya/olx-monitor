@@ -7,7 +7,7 @@
 стеження машиною станів і складає події в `notifications`.
 
 Половини в одному модулі не випадково. У них спільна доменна мова
-(`ListingWatch`, `WatchStatus`, 24-годинна відстрочка після зняття), спільний
+(`ListingWatch`, `WatchStatus`, двотижнева відстрочка після зняття), спільний
 вхід в OLX (`OfferChecker`, `OfferCheck`) і спільний запис оголошення
 (`ListingStore`); розвести їх файлами означало б розвести й правила, на яких
 вони обидві тримаються, — а правило, яке живе у двох місцях, розходиться.
@@ -44,10 +44,10 @@
 
 **Чому окремий прохід, а не гілка в `track_known_listings`.** Дві причини, і
 обидві тверді. По-перше, трекер **ніколи не перевіряє зняте**:
-`select_tracking_candidates` має `status != REMOVED`, а вся 24-годинна
-відстрочка — це саме про перевірку знятого. По-друге, у трекера власний бюджет
-із пріоритетами й сходинками за віком оголошення; період стеження обирає
-людина, і в чужій черзі воно легко заморилося б.
+`select_tracking_candidates` має `status != REMOVED`, а вся відстрочка — це саме
+про перевірку знятого. По-друге, у трекера власний бюджет із пріоритетами й
+сходинками за віком оголошення; період стеження обирає людина, і в чужій черзі
+воно легко заморилося б.
 
 ### Машина станів
 
@@ -72,17 +72,44 @@ listing_watch.py`, `app/services/tracking.py`): 410 означає «оголо�
 Відстрочку запускає тільки 410. Той самий поділ тримає і створення стеження:
 410 дає `watch_listing_gone`, 404 — `watch_listing_not_found`.
 
+### Цільова ціна
+
+«Скажи, коли впаде нижче 20 000 ₴» — це `listing_watches.target_price` разом із
+власною валютою. Поріг **глушить події, а не породжує їх**: подія `price_change`
+складається тими самими правилами, що й завжди, а поріг лише вирішує, чи варто
+про неї писати (`within_target()`). Порожній поріг не глушить нічого, тобто
+стеження без нього поводиться біт у біт як до появи поля.
+
+Помилка тут іде в бік повідомлення: непорівнянне (ціну прибрали, валюту
+перевиставили) поріг пропускає. Це протилежно до порогів фільтра
+(`app/services/price_drop.py`), і причина та сама, з якої стеження взагалі
+окрема сутність — про одне обране руками оголошення краще сказати зайве, ніж
+промовчати.
+
 ### Графік у відстрочці
 
-Поки стеження в `gone`, обраний людиною період більше не орієнтир: добовий дав
-би рівно одну перевірку за всю відстрочку й майже напевно прогавив би
-відновлення. Тому у відстрочці крок — `min(період людини, WATCH_GRACE_CHECK_INTERVAL)`,
-тобто не рідше ніж раз на годину, але й не частіше, ніж людина просила.
+Відстрочка триває **два тижні** (`REMOVED_GRACE_PERIOD`, значення — в
+`Settings.watch_removed_grace_period_seconds`), і крок перевірки в ній **росте**.
 
-Чому саме `min`, а не фіксована година: людина, яка обрала 30 хвилин, платить
-за них свідомо, і у відстрочці — коли оголошення саме й вирішується — сповільнювати
-її було б навпаки. А стеля в годину обмежує ціну знизу: щонайбільше 24 запити
-на одне зняття.
+Поки стеження в `gone`, обраний людиною період більше не орієнтир: добовий дав
+би одну перевірку за перші дві доби й майже напевно прогавив би відновлення.
+Але й фіксована година, яка обґрунтовувала себе за добової відстрочки («це
+щонайбільше 24 запити на одне зняття»), на двох тижнях коштувала б 335 — а
+частка успішних походів в OLX і є та метрика, заради якої існував увесь М0
+(`docs/roadmap.md`, розділ 0, факт 4).
+
+Тому крок задають сходинки за віком зняття (`WATCH_GRACE_STEPS`): перша доба —
+година, до кінця тижня — 6 годин, другий тиждень — доба. Разом **54 запити** за
+повну відстрочку замість 335, і **перша доба лишається такою самою, як була**:
+23 запити, рівно стільки, скільки коштувала вся стара добова відстрочка, тож
+оголошення, зняте «на паузу» і повернене того ж дня, помічається так само
+швидко. Точне число рахує `grace_request_count()`, і на нього є тест.
+
+⚠️ Обраний людиною період лишається **нижньою межею**: крок — це
+`max(період людини, сходинка)` (`grace_check_interval()`). Той, хто поставив
+добу, не почне отримувати погодинні перевірки тільки тому, що оголошення зняли.
+Зворотний бік: обраний період, частіший за сходинку, у відстрочці до неї
+сповільнюється — там це докладно розписано.
 
 ### Ввічливість до OLX
 
@@ -116,7 +143,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import LateralFromClause
 
 from app.core.config import settings
-from app.core.errors import ConflictError, ErrorDetail, NotFoundError, ServiceUnavailableError
+from app.core.errors import (
+    ConflictError,
+    ErrorDetail,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationError,
+)
 from app.models import (
     REMOVED_GRACE_PERIOD,
     Listing,
@@ -127,6 +160,7 @@ from app.models import (
     User,
     WatchStatus,
 )
+from app.notifications import Price, prices_comparable
 from app.olx import (
     Offer,
     OfferCheck,
@@ -234,6 +268,26 @@ class WatchSilentError(ConflictError):
     message = "Лишіть увімкненим хоча б один тип сповіщень — інакше стеження нічого не повідомить"
 
 
+class WatchTargetPriceError(ValidationError):
+    """Цільова ціна для оголошення, у якого ціни немає взагалі.
+
+    Вакансії й «віддам даром» приходять з OLX без ціни й без валюти, а поріг
+    без валюти порівнювати нема з чим — його довелося б або зберігати
+    непорівнянним (тобто мовчки недіючим), або вигадати йому валюту. Обидва
+    варіанти гірші за чесну відмову: налаштування, яке нічого не робить, людина
+    виявляє не одразу, а через тиждень мовчання.
+
+    Саме 422, а не 409: людина може прибрати число з поля й зберегти стеження —
+    це помилка вводу, а не глухий кут стану.
+    """
+
+    code = "watch_target_price_no_currency"
+    message = (
+        "У цього оголошення немає ціни — порівнювати цільову ціну нема з чим. "
+        "Приберіть її або стежте за оголошенням без порога."
+    )
+
+
 class WatchOlxUnavailableError(ServiceUnavailableError):
     """OLX не відповів, а без нього створити стеження неможливо.
 
@@ -307,6 +361,11 @@ class WatchService:
         `parse_offer_id` кидає підкласи `OlxLinkError` — кожен зі своїм `code`;
         у 422 їх перекладає HTTP-шар (`app/api/routes/watches.py`), бо це
         помилки **вводу людини**, а не стану ресурсу.
+
+        Валюту цільової ціни ставить сервіс, а не клієнт: у форми її взяти
+        нізвідки, крім самого оголошення, а зайве поле у вводі — це зайвий
+        спосіб помилитися. Тому «нижче 20 000» означає «нижче 20 000 у валюті
+        цього оголошення на момент, коли поріг задали».
         """
         olx_id = parse_offer_id(data.url)
         await self._ensure_slot(user_id)
@@ -320,6 +379,8 @@ class WatchService:
             notify_price=data.notify_price,
             notify_content=data.notify_content,
             notify_removed=data.notify_removed,
+            target_price=data.target_price,
+            target_currency=await self._target_currency(listing_id, data.target_price),
         )
         self._session.add(watch)
         try:
@@ -413,6 +474,15 @@ class WatchService:
         if watch.status is WatchStatus.DELETED and set(changes) - {"is_active"}:
             raise WatchDeletedError
 
+        # Валюта порога — не поле клієнта, а наслідок його числа (див. `create`).
+        # Тому вона додається сюди, а не приходить у `changes`, і йде разом із
+        # ним однією транзакцією: інакше `CHECK` «обидві або жодної» ловив би
+        # проміжний стан.
+        if "target_price" in changes:
+            target_price = changes["target_price"]
+            assert target_price is None or isinstance(target_price, Decimal)
+            changes["target_currency"] = await self._target_currency(watch.listing_id, target_price)
+
         # ⚠️ Перевіряємо **до** присвоєння, а не після. Виняток, кинутий уже
         # після `setattr`, лишив би на об'єкті брудні атрибути: рядок живе в
         # identity map сесії, і найближчий чужий `commit()` тихо записав би
@@ -443,6 +513,24 @@ class WatchService:
         logger.info("Видалено стеження id=%s (user_id=%s)", watch_id, user_id)
 
     # ──────────────────────────── допоміжне ────────────────────────────
+
+    async def _target_currency(self, listing_id: int, target_price: Decimal | None) -> str | None:
+        """Валюта цільової ціни: та, що зараз в оголошення. `None` — порога немає.
+
+        Валюта береться **в момент запису**, а не читається щоразу з
+        оголошення. Різниця з'являється рівно тоді, коли продавець перевиставляє
+        ціну в іншій валюті: із записаною валютою «нижче 20 000 ₴» лишається
+        порівнянням у гривнях і просто перестає збігатися з новою ціною, а без
+        неї те саме число мовчки перетворилося б на «нижче 20 000 $».
+        """
+        if target_price is None:
+            return None
+        currency = await self._session.scalar(
+            select(Listing.currency).where(Listing.id == listing_id)
+        )
+        if currency is None:
+            raise WatchTargetPriceError
+        return str(currency)
 
     async def _owned_row(self, user_id: int, watch_id: int) -> ListingWatch:
         """Сам рядок (не схема) для зміни й видалення. Власник — у `WHERE`."""
@@ -502,6 +590,8 @@ def _watch_query() -> Select[Any]:
             ListingWatch.notify_price,
             ListingWatch.notify_content,
             ListingWatch.notify_removed,
+            ListingWatch.target_price,
+            ListingWatch.target_currency,
             ListingWatch.is_active,
             ListingWatch.status,
             ListingWatch.removed_at,
@@ -544,6 +634,8 @@ def _to_read(row: Row[Any]) -> WatchRead:
         notify_price=row.notify_price,
         notify_content=row.notify_content,
         notify_removed=row.notify_removed,
+        target_price=row.target_price,
+        target_currency=row.target_currency,
         is_active=row.is_active,
         status=row.status,
         removed_at=row.removed_at,
@@ -556,11 +648,37 @@ def _to_read(row: Row[Any]) -> WatchRead:
 # ───────────────────────── прохід перевірки ─────────────────────────
 
 
-#: Стеля кроку перевірки у відстрочці (`gone`). Година — це щонайбільше 24
-#: запити на одне зняття, і водночас достатньо часто, щоб побачити оголошення,
-#: яке продавець зняв «на паузу» і повернув того ж дня. Обраний людиною період
-#: при цьому лишається нижньою межею — див. `grace_check_interval()`.
-WATCH_GRACE_CHECK_INTERVAL: Final = timedelta(hours=1)
+#: Сходинки кроку перевірки у відстрочці (`gone`): `(з якого віку зняття, крок)`,
+#: від найстаршої сходинки до наймолодшої. Читає їх `grace_check_interval()`.
+#:
+#: ⚠️ **Крок росте саме тому, що відстрочка довга.** Поки вона тривала добу,
+#: фіксована година коштувала 23 запити на одне зняття — і цим
+#: обґрунтовувалася. Двотижнева відстрочка з тією ж годиною коштувала б 335, а
+#: частка успішних походів в OLX — це та сама метрика, заради якої існував увесь
+#: М0 (`docs/roadmap.md`, розділ 0, факт 4: WAF — «наш рів і наша ж міна»).
+#:
+#: Сходинки підібрані під те, як насправді повертаються зняті оголошення:
+#:
+#: * **перша доба — година**, рівно як було. «Зняв на паузу й повернув того ж
+#:   дня» — найчастіший випадок, і він має помічатися так само швидко, як
+#:   раніше; жодної регресії для нього ця задача не вносить;
+#: * **до кінця тижня — 6 годин.** Повернення на третій день не терміновіше за
+#:   те, щоб дізнатися про нього до вечора;
+#: * **другий тиждень — доба.** Тут ми вже не стежимо, а перевіряємо гіпотезу,
+#:   що оголошення взагалі повернеться.
+#:
+#: Разом — **54 запити** за повні два тижні замість 335 (точне число рахує
+#: `grace_request_count()`, і на нього є тест). Перша доба при цьому коштує
+#: рівно стільки ж, скільки коштувала до подовження, — 23 запити.
+WATCH_GRACE_STEPS: Final[tuple[tuple[timedelta, timedelta], ...]] = (
+    (timedelta(days=7), timedelta(days=1)),
+    (timedelta(days=1), timedelta(hours=6)),
+    (timedelta(0), timedelta(hours=1)),
+)
+
+#: Найдрібніший крок відстрочки — тобто крок першої доби. Окремим іменем, бо
+#: він же є стелею для періоду, обраного людиною: див. `grace_check_interval()`.
+WATCH_GRACE_CHECK_INTERVAL: Final = WATCH_GRACE_STEPS[-1][1]
 
 #: Скільки знаків хеша йде в `event_key` події `content_change`. 12 шістнадцяткових
 #: знаків — 48 біт: випадковий збіг на масштабі сервісу неможливий, а ключ
@@ -591,21 +709,42 @@ class WatchTarget:
     notify_price: bool
     notify_content: bool
     notify_removed: bool
+    target_price: Decimal | None = None
+    target_currency: str | None = None
 
     @property
-    def check_interval(self) -> timedelta:
+    def price_target(self) -> Price:
+        """Цільова ціна як звичайна сторона порівняння.
+
+        `Price` — той самий тип, яким користуються всі три канали
+        (`app/notifications/events.py`). Порога немає → `amount is None`, тобто
+        порівнювати нема з чим, і `within_target()` нічого не глушить.
+        """
+        return Price(amount=self.target_price, currency=self.target_currency)
+
+    def grace_elapsed(self, now: datetime) -> timedelta:
+        """Скільки минуло від зняття. Не у відстрочці — нуль.
+
+        Це і є єдиний вхід сходинок: `grace_check_interval()` не знає ні про
+        стеження, ні про базу — лише про «скільки минуло».
+        """
+        if self.status is not WatchStatus.GONE or self.removed_at is None:
+            return timedelta(0)
+        return now - _aware(self.removed_at)
+
+    def check_interval_at(self, now: datetime) -> timedelta:
         """Через скільки це стеження варто перевіряти наступного разу.
 
-        У відстрочці — власний крок (`grace_check_interval()`), в `active` —
-        рівно той, що обрала людина.
+        У відстрочці — власний крок, і він росте з віком зняття
+        (`grace_check_interval()`); в `active` — рівно той, що обрала людина.
         """
         chosen = timedelta(seconds=self.check_interval_seconds)
         if self.status is WatchStatus.GONE:
-            return grace_check_interval(chosen)
+            return grace_check_interval(chosen, self.grace_elapsed(now))
         return chosen
 
     def grace_expired(self, now: datetime) -> bool:
-        """Чи минула 24-годинна відстрочка після зняття.
+        """Чи минула відстрочка після зняття (`REMOVED_GRACE_PERIOD`, два тижні).
 
         `removed_at IS NULL` у стані `gone` — стан, якого не буває (мітку
         ставить той самий UPDATE, що й статус), але вигадувати за нього дату
@@ -654,14 +793,78 @@ class WatchReport:
         return asdict(self)
 
 
-def grace_check_interval(chosen: timedelta) -> timedelta:
-    """Крок перевірки у відстрочці: `min(період людини, година)`.
+def grace_step(elapsed: timedelta) -> timedelta:
+    """Крок відстрочки на її `elapsed`-ому годиннику — без огляду на людину.
 
-    Обгрунтування — у докстрінгу модуля: добовий період дав би рівно одну
-    перевірку за всю відстрочку, а частіший за годину людина обирає свідомо, і
-    саме у відстрочці сповільнювати її не варто.
+    Чиста функція від одного числа: скільки минуло від зняття → як часто
+    ходити. Сходинки — `WATCH_GRACE_STEPS`, там же й обгрунтування кожної.
+
+    Від'ємний `elapsed` (годинник людини й БД розійшлися) читається як нуль:
+    зняття, якого «ще не було», перевіряється найчастішим кроком, а не
+    найрідшим — помилка тут іде в бік зайвого запиту, а не пропущеного
+    відновлення.
     """
-    return min(chosen, WATCH_GRACE_CHECK_INTERVAL)
+    for threshold, step in WATCH_GRACE_STEPS:
+        if elapsed >= threshold:
+            return step
+    return WATCH_GRACE_STEPS[-1][1]  # pragma: no cover — остання сходинка це 0
+
+
+def grace_check_interval(chosen: timedelta, elapsed: timedelta = timedelta(0)) -> timedelta:
+    """Крок перевірки у відстрочці: `max(період людини, сходинка для elapsed)`.
+
+    Дві частини, і обидві потрібні.
+
+    **Сходинка** (`grace_step()`) задає темп: у відстрочці обраний людиною
+    період більше не орієнтир — добовий дав би одну перевірку за перші дві доби
+    й майже напевно прогавив би відновлення «на паузі».
+
+    ⚠️ **Період людини лишається нижньою межею — і це `max`, а не `min`.** Той,
+    хто поставив добу, не має почати отримувати погодинні перевірки тільки тому,
+    що оголошення зняли: рідший період він обрав свідомо, і зняття — не привід
+    ходити в OLX за нього частіше, ніж він просив.
+
+    🔴 **Це свідома зміна поведінки, а не збереження старої.** До подовження
+    відстрочки тут стояв `min(chosen, година)`, тобто добовий період у
+    відстрочці **прискорювався** до погодинного. За добової відстрочки це
+    коштувало щонайбільше 23 зайві запити на одне зняття й того вартувало; за
+    двотижневої той самий `min` означав би, що людина з добовим періодом платить
+    за відстрочку більше, ніж людина з погодинним, — і без жодного її вибору.
+
+    Зворотний бік чесний і його треба знати: той, хто обрав період **частіший за
+    сходинку** (15 або 30 хвилин), у відстрочці сповільнюється до сходинки —
+    у першу добу до години. Раніше він отримував свої 30 хвилин. Ціна цього —
+    затримка щонайбільше на одну сходинку в помітці відновлення; виграш — те, що
+    двотижнева відстрочка взагалі можлива.
+
+    `elapsed` за замовчуванням нульовий — тобто «щойно зняли», найчастіший крок.
+    """
+    return max(chosen, grace_step(elapsed))
+
+
+def grace_request_count(period: timedelta, chosen: timedelta = timedelta(0)) -> int:
+    """Скільки перевірок коштує повна відстрочка `period` — числом, а не на око.
+
+    Модель проста й збігається з тим, що робить прохід: годинник іде від
+    `removed_at`, на кожній позначці ми ходимо в OLX і зсуваємося на крок,
+    порахований для **поточного** віку зняття (`grace_check_interval()`).
+    Позначка рівно на межі відстрочки вже не рахується — на ній стеження
+    закривається без запиту (`WatchChecker._close()`).
+
+    Момент самого зняття (`elapsed == 0`) сюди не входить: той запит витрачено
+    на те, щоб дізнатися про 410, а не на очікування повернення.
+
+    Дефолтні сходинки з погодинним періодом дають на двох тижнях **54**: 23 за
+    першу добу (стільки ж, скільки коштувала вся стара добова відстрочка), 24 за
+    решту тижня і 7 за другий тиждень. Погодинний крок на всю відстрочку дав би
+    335.
+    """
+    count = 0
+    elapsed = grace_check_interval(chosen)
+    while elapsed < period:
+        count += 1
+        elapsed += grace_check_interval(chosen, elapsed)
+    return count
 
 
 def content_event_key(title: str, description: str | None) -> str:
@@ -716,6 +919,40 @@ def price_event_key(
     return f"{_side(was, was_currency)}{ARROW}{_side(now, currency)}"
 
 
+def within_target(price: Price, target: Price) -> bool:
+    """Чи вкладається ціна в цільову — і чи поріг узагалі має що сказати.
+
+    `True` у двох випадках, і другий важливіший за перший.
+
+    **Ціна не вища за цільову** — те, заради чого поріг задають. Саме `<=`, а не
+    `<`: людина, яка написала «нижче 20 000», рівно за 20 000 купує, і мовчання
+    на цій ціні вона сприйняла б як поламану фічу, а не як точність.
+
+    **Порівнювати нема чого** — і тоді поріг **не глушить нічого**. Правило
+    порівнянності одне на весь сервіс (`prices_comparable()` у
+    `app/notifications/events.py`): обидві ціни на місці й валюта та сама. Під
+    «нема чого» потрапляють три різні стани, і в жодному з них мовчати не можна:
+
+    * порога немає взагалі — тоді стеження поводиться рівно як до появи цього
+      поля, і це вимога сумісності, а не поблажка;
+    * ціну прибрали («договірна») — сама по собі подія, за якою людина й
+      стежить;
+    * продавець перевиставив ціну в іншій валюті — теж подія, і в нас вона
+      свідомо оброблена окремо (`price_event_key()`).
+
+    Помилка тут іде в бік повідомлення, а не мовчання, і це протилежно до
+    порогів фільтра (`app/services/price_drop.py`). Причина та сама, з якої
+    стеження взагалі окрема сутність: фільтр показує видачу, і зайве
+    повідомлення там — спам; стеження людина завела руками на **одне**
+    оголошення, і зайве повідомлення там — щонайбільше зайвий рядок, тоді як
+    пропущене означає, що фіча не працює.
+    """
+    if not prices_comparable(price, target):
+        return True
+    assert price.amount is not None and target.amount is not None
+    return price.amount <= target.amount
+
+
 async def select_due_watches(
     session: AsyncSession, *, limit: int, now: datetime | None = None
 ) -> list[WatchTarget]:
@@ -729,7 +966,8 @@ async def select_due_watches(
       деактивований сповіщень не отримує, а видалений (`deleted_at`) — тим
       більше, інакше м'яке видалення було б обіцянкою, а не фактом;
     * період минув. У відстрочці період власний (`grace_check_interval()`), і
-      SQL знає про це так само, як Python: `LEAST(період, година)` для `gone`.
+      SQL знає про це так само, як Python: `GREATEST(період, сходинка за віком
+      зняття)` для `gone`.
 
     Порядок — від найдавніше перевірених (`NULL` першими): якщо стежень більше,
     ніж бюджет проходу, першими підуть ті, хто чекає найдовше. `ListingWatch.id`
@@ -737,10 +975,23 @@ async def select_due_watches(
 
     Умови збігаються з частковим індексом `ix_listing_watches_due`.
     """
-    step = func.least(
-        ListingWatch.check_interval_seconds,
-        _seconds(WATCH_GRACE_CHECK_INTERVAL),
+    # Сходинки відстрочки — той самий `WATCH_GRACE_STEPS`, тільки мовою SQL:
+    # чим старіше зняття, тим рідший крок. Перелік читається звідти, а не
+    # переписується числами, — інакше Python і Postgres розійшлися б у графіку
+    # мовчки, і побачити це можна було б лише за витратами запитів.
+    elapsed = func.now() - ListingWatch.removed_at
+    grace_step_seconds = case(
+        *(
+            (elapsed >= func.make_interval(0, 0, 0, 0, 0, 0, _seconds(threshold)), _seconds(step))
+            for threshold, step in WATCH_GRACE_STEPS
+        ),
+        else_=_seconds(WATCH_GRACE_CHECK_INTERVAL),
     )
+    # ⚠️ `GREATEST`, а не `LEAST`: обраний людиною період лишається нижньою
+    # межею й у відстрочці — див. `grace_check_interval()`. `removed_at IS NULL`
+    # у `gone` не буває, але якби трапилось, `elapsed` став би NULL і жодна
+    # сходинка не спрацювала б — тому `else_` дає найчастіший крок.
+    step = func.greatest(ListingWatch.check_interval_seconds, grace_step_seconds)
     # У відстрочці крок свій, в решті станів — рівно той, що обрала людина.
     interval_seconds = case(
         (ListingWatch.status == WatchStatus.GONE, step),
@@ -759,6 +1010,8 @@ async def select_due_watches(
             ListingWatch.notify_price,
             ListingWatch.notify_content,
             ListingWatch.notify_removed,
+            ListingWatch.target_price,
+            ListingWatch.target_currency,
         )
         .join(Listing, Listing.id == ListingWatch.listing_id)
         .join(User, User.id == ListingWatch.user_id)
@@ -784,6 +1037,8 @@ async def select_due_watches(
             notify_price=row.notify_price,
             notify_content=row.notify_content,
             notify_removed=row.notify_removed,
+            target_price=row.target_price,
+            target_currency=row.target_currency,
         )
         for row in await session.execute(statement)
     ]
@@ -900,7 +1155,7 @@ class WatchChecker:
         # `last_checked_at` зсувається і після невдачі — інакше зламане
         # стеження крутилося б у нескінченному циклі.
         await self._touch(target)
-        await self._pause(target)
+        await self._pause(target, now)
         return True
 
     async def _apply(self, target: WatchTarget, check: OfferCheck, report: WatchReport) -> None:
@@ -962,13 +1217,22 @@ class WatchChecker:
 
         Оголошення, якого до цього проходу в базі не було, подій не дає взагалі:
         порівнювати нема з чим (`before is None`).
+
+        **Цільова ціна тут глушить, а не породжує.** Подія `price_change`
+        складається тими самими правилами, що й до неї; поріг лише вирішує, чи
+        варто про неї писати (`within_target()`). Тому порожній поріг дає рівно
+        колишню поведінку, а «поріг + вимкнений `notify_price`» — мовчання: два
+        поля про ціну не мають сперечатися, і головніше з них те, яким людина
+        сказала «про ціну не пиши».
         """
         if before is None:
             return
 
-        if target.notify_price and (before.price, before.currency) != (
-            stored.price,
-            stored.currency,
+        price_changed = (before.price, before.currency) != (stored.price, stored.currency)
+        if (
+            target.notify_price
+            and price_changed
+            and within_target(Price(stored.price, stored.currency), target.price_target)
         ):
             await self._event(
                 target,
@@ -1187,16 +1451,20 @@ class WatchChecker:
             logger.exception("Стеження %s: не вдалося зсунути last_checked_at", target.watch_id)
             await self._session.rollback()
 
-    async def _pause(self, target: WatchTarget) -> None:
+    async def _pause(self, target: WatchTarget, now: datetime) -> None:
         """Відкласти наступну перевірку **оголошення** на крок цього стеження.
 
         ⚠️ Пауза спільна з трекінгом (`ListingCheckCooldown`): обидва проходи
         дивляться на ті самі `listings`, і без неї за одне оголошення ми
         платили б двічі — раз стеженням, раз трекером.
+
+        `now` іде сюди тому, що у відстрочці крок залежить від віку зняття
+        (`check_interval_at()`): пауза має збігатися з тим, коли стеження
+        справді повернеться у вибірку, а не з кроком першої доби назавжди.
         """
         if self._cooldown is not None:
             await self._cooldown.mark(
-                target.listing_id, seconds=target.check_interval.total_seconds()
+                target.listing_id, seconds=target.check_interval_at(now).total_seconds()
             )
 
 

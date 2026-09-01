@@ -46,6 +46,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Any, Final
 
@@ -314,6 +315,132 @@ def _validate_name(value: str) -> str:
     return name
 
 
+#: Скільки виключних слів дозволено на один фільтр. Число з голови лише
+#: наполовину: п'ятдесят мінус-слів — це вже не «прибрати сміття», а другий
+#: пошук навиворіт, і такий фільтр дешевше переписати, ніж доповнювати. Межа
+#: потрібна не заради OLX (туди ці слова не їдуть узагалі), а заради самого
+#: відсіву: він лінійний за кількістю слів і крутиться на кожному оголошенні.
+MAX_EXCLUDE_WORDS: Final = 50
+#: Довжина одного виключного слова чи фрази. Півсотні символів вистачає навіть
+#: на «в зв'язку з переїздом продам» — усе довше майже напевно одруківка.
+MAX_EXCLUDE_WORD_LENGTH: Final = 50
+
+#: Хоч одна буква або цифра. Слово з самих розділових знаків нормалізація
+#: (`app/services/exclusions.py`) з'їдає до порожнечі, тобто воно не збігається
+#: ні з чим і ніколи не збіжиться — мовчки зберігати таке означає показувати
+#: людині фільтр, який не працює.
+_EXCLUDE_WORD_RE: Final = re.compile(r"\w", re.UNICODE)
+
+
+def _validate_exclude_words(value: list[str]) -> list[str]:
+    """Обрізати, звести регістр, прибрати порожні й повтори, перевірити межі.
+
+    Нижній регістр — не косметика: збіг однаково регістронезалежний
+    (`app/services/exclusions.py`), тож «Ігри» і «ігри» — це одне слово, і
+    зберігати їх обома рядками означало б показати людині у формі два записи,
+    які роблять одне й те саме.
+
+    Порожні рядки просто зникають, а не дають 422: форма надсилає список
+    рядками, і зайвий перенос у кінці — не помилка користувача.
+    """
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        # Пробіли не лише по краях: «на  запчастини» і «на запчастини» —
+        # одна й та сама фраза, і після нормалізації вони збігаються.
+        word = " ".join(raw.split()).lower()
+        if not word:
+            continue
+        if len(word) > MAX_EXCLUDE_WORD_LENGTH:
+            raise ValueError(
+                f"виключне слово {word[:20]!r}… задовге — "
+                f"максимум {MAX_EXCLUDE_WORD_LENGTH} символів"
+            )
+        if not _EXCLUDE_WORD_RE.search(word):
+            raise ValueError(
+                f"виключне слово {raw!r} не містить жодної літери чи цифри — "
+                "воно ніколи ні з чим не збіжиться"
+            )
+        if word in seen:
+            continue
+        seen.add(word)
+        cleaned.append(word)
+    return cleaned
+
+
+#: Стеля власного порога в гривнях — рівно те, що вміщає `numeric(14,2)`.
+#: Межа структурна, а не продуктова: усе, що більше, база все одно не візьме.
+MAX_PRICE_DROP_MIN_AMOUNT: Final = Decimal("999999999999.99")
+
+#: Спільний хвіст опису обох порогів. Правило «спрацьовує будь-який» — не
+#: деталь реалізації, а те, без чого налаштування читається навпаки: людина,
+#: яка поставила «від 10 %», інакше очікувала б, що 500 ₴ з 33 500 їй більше не
+#: прийдуть, — а вони прийдуть, бо другий поріг ніхто не піднімав.
+_THRESHOLD_NOTE: Final = (
+    "\n\nПорогів два, і спрацьовує **будь-який**: щоб отримувати тільки великі "
+    "знижки, підняти треба **обидва**.\n\n"
+    "`null` — «як у всіх»: діє дефолт сервісу, і фільтр поводиться рівно так, як "
+    "поводився до появи цього поля. Це не те саме, що нуль: нуль тут заборонений "
+    "(**422**), бо поріг 0 пропускав би будь-яку зміну разом із похибкою округлення."
+)
+
+PriceDropMinPercent = Annotated[
+    Decimal,
+    Field(
+        gt=0,
+        le=100,
+        max_digits=5,
+        decimal_places=2,
+        description=(
+            "Власний поріг зниження ціни у **відсотках**: «мене цікавлять падіння від "
+            "10 %». Рахується від ціни, про яку цей фільтр уже сповіщав, а не від "
+            "попереднього зліпка (`app/services/price_drop.py`)." + _THRESHOLD_NOTE
+        ),
+        examples=["10.00"],
+    ),
+]
+
+PriceDropMinAmount = Annotated[
+    Decimal,
+    Field(
+        gt=0,
+        le=MAX_PRICE_DROP_MIN_AMOUNT,
+        max_digits=14,
+        decimal_places=2,
+        description=(
+            "Власний поріг зниження ціни в **грошах** — у валюті оголошення. Курсів "
+            "у сервісі немає, тож для $ і € той самий поріг виходить суворішим, тобто "
+            "помилка в бік мовчання." + _THRESHOLD_NOTE
+        ),
+        examples=["1000.00"],
+    ),
+]
+
+ExcludeWords = Annotated[
+    list[str],
+    Field(
+        default_factory=list,
+        # Межа тут, а не у валідаторі: так вона їде в OpenAPI (`maxItems`), а
+        # звідти — у згенерований клієнт і в підказку форми.
+        max_length=MAX_EXCLUDE_WORDS,
+        description=(
+            "Мінус-слова: оголошення, у **назві або описі** якого зустрілося будь-яке з "
+            "них, цей фільтр не побачить.\n\n"
+            "⚠️ Це **наш** фільтр, а не параметр OLX — у їхньому API мінус-слів немає, "
+            "тому відсів іде вже по отриманій видачі. Саме тому поле лежить поруч із "
+            "`params`, а не всередині них.\n\n"
+            "Збіг — **за цілим словом** і без урахування регістру: «ігри» не зачепить "
+            "«тигри», але «Настільні ІГРИ» відсіє. Словоформи не розкриваються: щоб "
+            "прибрати й «ігор», впишіть її окремо. Пробіл усередині — це фраза: "
+            "«на запчастини» спрацює лише там, де ці два слова стоять поруч.\n\n"
+            f"Зберігається в нижньому регістрі, без повторів; максимум "
+            f"{MAX_EXCLUDE_WORDS} слів по {MAX_EXCLUDE_WORD_LENGTH} символів."
+        ),
+        examples=[["на запчастини", "не робочий", "розбитий"]],
+    ),
+]
+
+
 FilterName = Annotated[
     str,
     Field(
@@ -354,6 +481,8 @@ class FilterCreate(BaseModel):
                         "price_to": 20000,
                         "currency": "UAH",
                     },
+                    "exclude_words": ["на запчастини", "не робочий"],
+                    "price_drop_min_percent": "10.00",
                     "check_interval_seconds": 300,
                     "is_active": True,
                 }
@@ -363,10 +492,16 @@ class FilterCreate(BaseModel):
 
     name: FilterName
     params: FilterParams
+    exclude_words: ExcludeWords
+    price_drop_min_percent: PriceDropMinPercent | None = None
+    price_drop_min_amount: PriceDropMinAmount | None = None
     check_interval_seconds: CheckInterval = 300
     is_active: bool = Field(default=True, description="Створити одразу увімкненим", examples=[True])
 
     _normalize_name = field_validator("name", mode="after")(_validate_name)
+    _normalize_exclude_words = field_validator("exclude_words", mode="after")(
+        _validate_exclude_words
+    )
 
 
 class FilterUpdate(BaseModel):
@@ -376,6 +511,14 @@ class FilterUpdate(BaseModel):
     `check_interval_seconds`/`is_active` **повертаються до значень за
     замовчуванням** (300 с і `true`). Щоб просто увімкнути або вимкнути фільтр,
     існує `PATCH /filters/{filter_id}/active` — він не потребує знання решти полів.
+
+    ⚠️ `exclude_words` живе за тим самим правилом: не передане поле означає
+    **порожній список**, тобто «виключних слів більше немає». Це не окремішня
+    примха, а та сама семантика PUT, і форма на вебі завжди шле повний список.
+
+    Так само й пороги зниження ціни: не передане поле означає `null`, тобто
+    «дефолт сервісу». Тут семантика PUT нічого не псує — навпаки, збігається з
+    формою, де порожнє поле й означає «як у всіх».
     """
 
     model_config = ConfigDict(
@@ -385,6 +528,8 @@ class FilterUpdate(BaseModel):
                 {
                     "name": "iPhone 15 Pro у Києві",
                     "params": {"query": "iphone 15 pro", "category_id": 85, "city_id": 268},
+                    "exclude_words": ["на запчастини"],
+                    "price_drop_min_percent": "10.00",
                     "check_interval_seconds": 600,
                     "is_active": True,
                 }
@@ -394,10 +539,16 @@ class FilterUpdate(BaseModel):
 
     name: FilterName
     params: FilterParams
+    exclude_words: ExcludeWords
+    price_drop_min_percent: PriceDropMinPercent | None = None
+    price_drop_min_amount: PriceDropMinAmount | None = None
     check_interval_seconds: CheckInterval = 300
     is_active: bool = Field(default=True, description="Стан після оновлення", examples=[True])
 
     _normalize_name = field_validator("name", mode="after")(_validate_name)
+    _normalize_exclude_words = field_validator("exclude_words", mode="after")(
+        _validate_exclude_words
+    )
 
 
 class FilterActiveUpdate(BaseModel):
@@ -474,6 +625,33 @@ class FilterRead(BaseModel):
     name: str = Field(description="Назва", examples=["iPhone 15 у Києві до 20 000"])
     is_active: bool = Field(description="Чи перевіряє його воркер", examples=[True])
     params: FilterParams = Field(description="Параметри пошуку OLX")
+    #: Не `ExcludeWords`: у відповіді поле є **завжди**, і `default_factory` зробив
+    #: би його необов'язковим в OpenAPI, а отже — `string[] | undefined` у клієнті.
+    exclude_words: list[str] = Field(
+        description=(
+            "Мінус-слова фільтра — у нижньому регістрі й без повторів, як їх зберегла "
+            "валідація. Відсів за ними робить воркер уже по отриманій видачі OLX, тому "
+            "в `params` (тобто в запиті до OLX) їх немає й бути не може."
+        ),
+        examples=[["на запчастини", "не робочий"]],
+    )
+    #: Не `PriceDropMinPercent | None`: у відповіді поля є **завжди**, а дефолт
+    #: зробив би їх необов'язковими в OpenAPI — тобто зайвим `| undefined`
+    #: у клієнті. Той самий випадок, що з `exclude_words` вище.
+    price_drop_min_percent: Decimal | None = Field(
+        description=(
+            "Власний поріг зниження у відсотках. `null` — діє дефолт сервісу (той "
+            "самий, що й до появи цього поля)."
+        ),
+        examples=["10.00"],
+    )
+    price_drop_min_amount: Decimal | None = Field(
+        description=(
+            "Власний поріг зниження в грошах, у валюті оголошення. `null` — діє "
+            "дефолт сервісу. Спрацьовує **будь-який** із двох порогів."
+        ),
+        examples=["1000.00"],
+    )
     check_interval_seconds: int = Field(
         description="Періодичність перевірки, секунди", examples=[300]
     )

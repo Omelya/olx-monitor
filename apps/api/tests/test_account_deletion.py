@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.channels import ChannelRegistry, TelegramChannelSender
 from app.core.config import settings
 from app.models import DeliveryStatus, Filter, FilterMatch, Listing, User
-from app.olx import DEFAULT_MAX_PAGES, MAX_LIMIT, SearchPage
+from app.olx import DEFAULT_MAX_PAGES, MAX_LIMIT, OlxRequestStats, SearchPage
 from app.olx.client import ShouldContinue
 from app.schemas.filter import FilterParams
 from app.services.accounts import purge_expired_accounts, restore_deadline
@@ -63,6 +63,11 @@ class NeverCalledOlx:
     лічильником викликів; цей ловить помилку в тому самому рядку, де вона
     сталася б.
     """
+
+    @property
+    def stats(self) -> OlxRequestStats:
+        """Похід не відбувся — і лічильники в `poll_runs` це показують нулями."""
+        return OlxRequestStats()
 
     def iter_search(
         self,

@@ -77,6 +77,14 @@ class FilterService:
             user_id=user_id,
             name=data.name,
             params=dump_params(data.params),
+            # Копія, а не той самий список: у колонці `text[]` SQLAlchemy не
+            # відстежує зміни всередині об'єкта, тож ділити його з Pydantic-
+            # моделлю немає жодної користі, лише ризик.
+            exclude_words=list(data.exclude_words),
+            # `None` їде в колонку як `NULL`, і це «дефолт сервісу», а не «нуль»
+            # (див. `app/models/filter.py`).
+            price_drop_min_percent=data.price_drop_min_percent,
+            price_drop_min_amount=data.price_drop_min_amount,
             check_interval_seconds=data.check_interval_seconds,
             is_active=data.is_active,
         )
@@ -96,6 +104,12 @@ class FilterService:
 
         instance.name = data.name
         instance.params = dump_params(data.params)
+        # Новий список, а не мутація наявного: `ARRAY` не має mutable-трекінгу,
+        # і зміна на місці не долетіла б до UPDATE.
+        instance.exclude_words = list(data.exclude_words)
+        # PUT: не передане поле означає `None`, тобто «поверни дефолт сервісу».
+        instance.price_drop_min_percent = data.price_drop_min_percent
+        instance.price_drop_min_amount = data.price_drop_min_amount
         instance.check_interval_seconds = data.check_interval_seconds
         instance.is_active = data.is_active
         await self._session.commit()

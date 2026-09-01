@@ -3,9 +3,11 @@ import {
   ArrowUpIcon,
   BellIcon,
   CheckIcon,
+  ChevronRightIcon,
   CircleSlashIcon,
   ClockIcon,
   ImageOffIcon,
+  LayersIcon,
   MailIcon,
   PencilLineIcon,
   RotateCcwIcon,
@@ -21,13 +23,26 @@ import { Badge } from "@/components/ui/badge";
 import type {
   ChannelType,
   DeliveryStatus as DeliveryStatusValue,
+  NotificationListingRead,
   NotificationPriceDrop,
   NotificationRead,
   NotificationSourceRef,
 } from "@/lib/api/types";
-import { formatMoney, priceDirection } from "@/lib/format";
-import { CHANNELS_ROUTE, watchAnchor } from "@/lib/routes";
+import { formatMoney, plural, priceDirection } from "@/lib/format";
+import { listingStatusLabel } from "@/lib/listings/status";
+import { CHANNELS_ROUTE, historyListingRoute, watchAnchor } from "@/lib/routes";
 import { formatGracePeriod } from "@/lib/watches/grace";
+
+/**
+ * Рядок історії буває у двох виглядах, і різниця між ними рівно одна.
+ *
+ * У списку це **оголошення**: остання його зміна плюс `events_total` — скільки
+ * всього подій за ним стоїть. На сторінці самого оголошення це вже **подія**:
+ * там кожен рядок сам по собі, і згортати нема чого. Решта — фото, значки,
+ * ціни, доставка — та сама, тож і компонент той самий; відрізняється лише
+ * підвал, який у списку веде далі, а на сторінці нікуди не веде.
+ */
+type HistoryItem = NotificationRead | NotificationListingRead;
 
 /**
  * Один рядок історії: що надіслали, чим це закінчилося і що з тим оголошенням
@@ -46,7 +61,71 @@ import { formatGracePeriod } from "@/lib/watches/grace";
  * замість надісланого «було» щось інше означало б суперечити власному ж
  * повідомленню в Telegram.
  */
-export function NotificationCard({ item }: { item: NotificationRead }) {
+export function NotificationCard({ item }: { item: NotificationListingRead }) {
+  return (
+    <li className="bg-card rounded-xl border p-3 sm:p-4">
+      <EventBody item={item} />
+      <Delivery item={item} />
+      <MoreEvents item={item} />
+    </li>
+  );
+}
+
+/**
+ * Той самий рядок на сторінці одного оголошення — але вже про **подію**.
+ *
+ * Ні лічильника подій, ні посилання «показати всі»: людина вже тут, і вести її
+ * на сторінку, яку вона читає, означало б закільцювати інтерфейс.
+ */
+export function NotificationEventCard({ item }: { item: NotificationRead }) {
+  return (
+    <li className="bg-card rounded-xl border p-3 sm:p-4">
+      <EventBody item={item} />
+      <Delivery item={item} />
+    </li>
+  );
+}
+
+/**
+ * Скільки ще подій за цим оголошенням — і як їх побачити.
+ *
+ * ⚠️ **Без цього рядка згортання виглядало б утратою.** Оголошення, у якому
+ * тричі впала ціна, показується одним рядком з останнім падінням; людина, яка
+ * не знає, що решта дві події нікуди не поділися, вирішить, що історія
+ * неповна, і клікати не піде. Тому лічильник тут не прикраса, а те, що взагалі
+ * робить згортання чесним.
+ *
+ * `events_total: 1` — клікати нема за чим, і рядка немає: посилання «показати
+ * всю 1 подію» лише збивало б з пантелику. Сам заголовок оголошення при цьому
+ * лишається посиланням на OLX, як і був.
+ */
+function MoreEvents({ item }: { item: NotificationListingRead }) {
+  if (item.events_total <= 1) {
+    return null;
+  }
+  const rest = item.events_total - 1;
+
+  return (
+    <Link
+      href={historyListingRoute(item.listing.id)}
+      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring mt-3 flex items-center gap-1.5 rounded-lg border border-dashed px-3 py-2 text-xs focus-visible:ring-3 focus-visible:outline-none"
+    >
+      <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+      <span>
+        {/*
+          Рахуємо **решту**, а не всі події: остання вже показана вище, і
+          «ще 3 зміни» під нею читається як обіцянка ще трьох рядків — саме
+          стільки їх на сторінці й буде понад цей.
+        */}
+        ще {rest} {plural(rest, "зміна", "зміни", "змін")} — показати всю історію
+      </span>
+      <ChevronRightIcon aria-hidden className="ml-auto size-3.5 shrink-0" />
+    </Link>
+  );
+}
+
+/** Спільне тіло обох карток: фото, заголовок, значки, ціни. */
+function EventBody({ item }: { item: HistoryItem }) {
   const { listing } = item;
   const drop = item.price_drop ?? null;
   const priceNow = formatMoney(listing.price, listing.currency);
@@ -59,86 +138,82 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
   );
 
   return (
-    <li className="bg-card rounded-xl border p-3 sm:p-4">
-      <div className="flex gap-3">
-        <Thumbnail url={listing.photo_url} title={listing.title} />
+    <div className="flex gap-3">
+      <Thumbnail url={listing.photo_url} title={listing.title} />
 
-        <div className="min-w-0 flex-1 space-y-2">
-          <h3 className="leading-snug font-medium">
-            <a
-              href={listing.url}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
-            >
-              {listing.title}
-            </a>
-          </h3>
+      <div className="min-w-0 flex-1 space-y-2">
+        <h3 className="leading-snug font-medium">
+          <a
+            href={listing.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
+          >
+            {listing.title}
+          </a>
+        </h3>
 
-          <ul className="flex flex-wrap gap-1.5">
+        <ul className="flex flex-wrap gap-1.5">
+          <li>
+            <EventBadge item={item} />
+          </li>
+          <li>
+            <StatusBadge item={item} />
+          </li>
+          {item.price_changed ? (
             <li>
-              <EventBadge item={item} />
+              <Badge variant="outline" className="gap-1">
+                {direction === "down" ? (
+                  <ArrowDownIcon aria-hidden data-icon="inline-start" />
+                ) : direction === "up" ? (
+                  <ArrowUpIcon aria-hidden data-icon="inline-start" />
+                ) : null}
+                Ціна змінилася
+              </Badge>
             </li>
+          ) : null}
+          {item.description_changed ? (
             <li>
-              <StatusBadge item={item} />
+              <Badge variant="outline" className="gap-1">
+                <PencilLineIcon aria-hidden data-icon="inline-start" />
+                Опис змінено
+              </Badge>
             </li>
-            {item.price_changed ? (
-              <li>
-                <Badge variant="outline" className="gap-1">
-                  {direction === "down" ? (
-                    <ArrowDownIcon aria-hidden data-icon="inline-start" />
-                  ) : direction === "up" ? (
-                    <ArrowUpIcon aria-hidden data-icon="inline-start" />
-                  ) : null}
-                  Ціна змінилася
-                </Badge>
-              </li>
-            ) : null}
-            {item.description_changed ? (
-              <li>
-                <Badge variant="outline" className="gap-1">
-                  <PencilLineIcon aria-hidden data-icon="inline-start" />
-                  Опис змінено
-                </Badge>
-              </li>
-            ) : null}
-          </ul>
+          ) : null}
+        </ul>
 
-          {drop ? <DropPrice drop={drop} /> : null}
+        {drop ? <DropPrice drop={drop} /> : null}
 
-          {/*
+        {/*
             Те саме, що поїхало в усі три канали: без цього рядка «знято»
             читається як «сервіс за ним більше не стежить». Тривалість —
             з відповіді (`removed_grace_period_seconds`), а не з копії
             константи бекенда: рядок історії й врізка на `/watches` мають
             називати одне число (`lib/watches/grace.ts`).
           */}
-          {item.removed_grace_period_seconds != null ? (
-            <p className="text-muted-foreground text-xs">
-              Перевірятимемо ще {formatGracePeriod(item.removed_grace_period_seconds)} — раптом
-              оголошення повернеться.
-            </p>
-          ) : null}
+        {item.removed_grace_period_seconds != null ? (
+          <p className="text-muted-foreground text-xs">
+            Перевірятимемо ще {formatGracePeriod(item.removed_grace_period_seconds)} — раптом
+            оголошення повернеться.
+          </p>
+        ) : null}
 
-          {drop ? (
-            // Ціна після сповіщення — тільки якщо вона таки зрушила ще раз.
-            // Інакше це те саме число вдруге, тобто чистий шум.
-            movedSince(drop, listing) ? (
-              <p className="text-muted-foreground text-xs">зараз {priceNow ?? "ціну не вказано"}</p>
-            ) : null
-          ) : (
-            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-              {item.price_changed && priceThen ? (
-                <span className="text-muted-foreground line-through">{priceThen}</span>
-              ) : null}
-              <span className="font-medium">{priceNow ?? "Ціну не вказано"}</span>
-            </p>
-          )}
-        </div>
+        {drop ? (
+          // Ціна після сповіщення — тільки якщо вона таки зрушила ще раз.
+          // Інакше це те саме число вдруге, тобто чистий шум.
+          movedSince(drop, listing) ? (
+            <p className="text-muted-foreground text-xs">зараз {priceNow ?? "ціну не вказано"}</p>
+          ) : null
+        ) : (
+          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+            {item.price_changed && priceThen ? (
+              <span className="text-muted-foreground line-through">{priceThen}</span>
+            ) : null}
+            <span className="font-medium">{priceNow ?? "Ціну не вказано"}</span>
+          </p>
+        )}
       </div>
-
-      <Delivery item={item} />
-    </li>
+    </div>
   );
 }
 
@@ -156,7 +231,7 @@ export function NotificationCard({ item }: { item: NotificationRead }) {
  * історії, і підписувати кожен рядок яскраво означало б утопити в шумі ті
  * кілька, які справді інші.
  */
-function EventBadge({ item }: { item: NotificationRead }) {
+function EventBadge({ item }: { item: HistoryItem }) {
   switch (item.type) {
     case "price_drop":
       return (
@@ -203,7 +278,7 @@ function EventBadge({ item }: { item: NotificationRead }) {
  * значок має відповідати тому, що поїхало в Telegram. Ключ не прочитався —
  * лишається нейтральне «Ціна змінилася», а не вигаданий напрямок.
  */
-function PriceChangeBadge({ item }: { item: NotificationRead }) {
+function PriceChangeBadge({ item }: { item: HistoryItem }) {
   const shift = item.price_drop ?? null;
   const rose = shift !== null && Number(shift.now) > Number(shift.was);
 
@@ -271,7 +346,7 @@ function formatPercent(value: string | number): string {
 }
 
 /** Чи ціна зрушила після того, як ми написали про зміну. */
-function movedSince(drop: NotificationPriceDrop, listing: NotificationRead["listing"]): boolean {
+function movedSince(drop: NotificationPriceDrop, listing: HistoryItem["listing"]): boolean {
   if (drop.now === null) {
     // Ціну прибрали — «зараз …» тут не додає нічого, крім плутанини.
     return false;
@@ -308,16 +383,17 @@ function Thumbnail({ url, title }: { url: string | null | undefined; title: stri
   );
 }
 
-/** Що з оголошенням зараз: ще продається, знято чи перевірити не вдалося. */
-function StatusBadge({ item }: { item: NotificationRead }) {
-  switch (item.listing.status) {
-    case "removed":
-      return <Badge variant="destructive">Видалено</Badge>;
-    case "unknown":
-      return <Badge variant="outline">Стан невідомий</Badge>;
-    default:
-      return <Badge variant="secondary">Активне</Badge>;
-  }
+/**
+ * Що з оголошенням зараз.
+ *
+ * Підпис і колір беруться зі спільного словника (`lib/listings/status.ts`), а
+ * не з місцевого `switch`: у стрічці фільтра значок той самий, і два `switch`
+ * розійшлися б мовчки — рівно так `archived` і опинився тут підписаним як
+ * «Активне».
+ */
+function StatusBadge({ item }: { item: HistoryItem }) {
+  const { label, variant } = listingStatusLabel(item.listing.status);
+  return <Badge variant={variant}>{label}</Badge>;
 }
 
 /**
@@ -342,7 +418,7 @@ function StatusBadge({ item }: { item: NotificationRead }) {
  * перевірити канал кнопкою на `/channels`. Сирі тексти лишилися в логах
  * бекенда, де ними користуються при розборі інцидентів.
  */
-function Delivery({ item }: { item: NotificationRead }) {
+function Delivery({ item }: { item: HistoryItem }) {
   const deliveries = item.deliveries ?? [];
   const detailed = deliveries.filter((delivery) => delivery.channel_type !== null);
   const showDetails = detailed.length > 1 || detailed.some((row) => row.status !== "sent");
@@ -454,7 +530,7 @@ function ChannelIcon({ type }: { type: ChannelType | null | undefined }) {
   return <SendIcon aria-hidden className={className} />;
 }
 
-function DeliveryStatus({ item }: { item: NotificationRead }) {
+function DeliveryStatus({ item }: { item: HistoryItem }) {
   if (item.delivery_status === "sent") {
     return (
       <span className="ml-auto inline-flex items-center gap-1">

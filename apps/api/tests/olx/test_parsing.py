@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from app.olx import Offer, OlxParseError, SearchPage, strip_html
+from app.olx import RAW_KEPT_KEYS, Offer, OlxParseError, SearchPage, strip_html
 
 # ──────────────────────────────── ціна ────────────────────────────────
 
@@ -167,12 +167,18 @@ def test_partner_code_is_kept(single_offer: dict[str, Any]) -> None:
     assert Offer.from_api(imported).partner_code == "otomoto_pl_form"
 
 
-def test_raw_payload_is_preserved(single_offer: dict[str, Any]) -> None:
-    """Повна відповідь лишається при собі — у схемі БД під це є `listings.raw`."""
+def test_raw_payload_is_cut_down_to_the_allowlist(single_offer: dict[str, Any]) -> None:
+    """`raw` більше не «повна відповідь»: зайве відсівається просто тут.
+
+    Раніше цей тест перевіряв протилежне — що вціліли `safedeal` і `user`. Разом
+    з ними в `listings.raw` осідали ім'я та `uuid` продавця, яких ніхто не читає
+    (§12.1, місія М1). Повний сторож — у `tests/test_listing_raw.py`; тут лише
+    видно, на якому кроці це відбувається.
+    """
     offer = Offer.from_api(single_offer)
 
-    assert offer.raw["safedeal"]["status"] == "active"
-    assert offer.raw["user"]["id"] == 1529422445
+    assert set(offer.raw) == RAW_KEPT_KEYS
+    assert "user" not in offer.raw and "safedeal" not in offer.raw
 
 
 def test_payload_without_id_is_a_parse_error() -> None:

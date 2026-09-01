@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Final
 from app.core.config import settings
 from app.models import Listing, NotificationSourceKind, NotificationType
 from app.notifications import (
+    ARROW,
     ListingView,
     Price,
     PriceShift,
@@ -248,6 +249,10 @@ def _price_lines(
     напрямок один і гарантований), `shift` — «ціна змінилася» у стеження, де
     напрямок буває будь-який. Блок один навмисно: людина читає ті самі два
     рядки, а різницю по суті несе стрілка й слово.
+
+    Сама стрілка — спільна `ARROW`, а не літерал: той самий символ розділяє
+    ціни в ключі події й у двох інших каналах, і три копії одного символу
+    розійшлися б тихо (`app/notifications/events.py`).
     """
     if shift is not None:
         return _shift_lines(view, shift)
@@ -257,7 +262,7 @@ def _price_lines(
     now = _escape(format_amount(drop.now, drop.currency))
     amount = _escape(format_amount(drop.amount, drop.currency))
     return [
-        f"💰 <s>{was}</s> → <b>{now}</b>",
+        f"💰 <s>{was}</s> {ARROW} <b>{now}</b>",
         f"🔻 Дешевше на {amount} ({format_percent(drop.percent)}%)",
     ]
 
@@ -271,7 +276,7 @@ def _shift_lines(view: ListingView, shift: PriceShift) -> list[str]:
     """
     was = _escape(_side(shift.was, view))
     now = _escape(_side(shift.now, view))
-    lines = [f"💰 <s>{was}</s> → <b>{now}</b>"]
+    lines = [f"💰 <s>{was}</s> {ARROW} <b>{now}</b>"]
 
     amount = shift.amount
     percent = shift.percent

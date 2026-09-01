@@ -15,6 +15,7 @@ from app.models.enums import (
     ListingStatus,
     NotificationSourceKind,
     NotificationType,
+    PollRunStatus,
     WatchStatus,
 )
 from app.models.filter import Filter
@@ -33,6 +34,7 @@ from app.models.listing_watch import (
 from app.models.notification import Notification
 from app.models.notification_channel import NotificationChannel
 from app.models.notification_delivery import NotificationDelivery
+from app.models.poll_run import PollRun
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
 
@@ -58,6 +60,8 @@ __all__ = [
     "NotificationDelivery",
     "NotificationSourceKind",
     "NotificationType",
+    "PollRun",
+    "PollRunStatus",
     "TelegramAccount",
     "User",
     "WatchStatus",

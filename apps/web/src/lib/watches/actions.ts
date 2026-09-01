@@ -79,6 +79,9 @@ export async function createWatchAction(input: unknown): Promise<WatchActionResu
         notify_price: values.notify_price,
         notify_content: values.notify_content,
         notify_removed: values.notify_removed,
+        // Рядком, а не числом: на бекенді це `Decimal`, і поріг порівнюється з
+        // ціною — `numeric(14,2)`. `null` означає «порога немає».
+        target_price: values.target_price,
       },
     }),
   );
@@ -93,8 +96,12 @@ export async function createWatchAction(input: unknown): Promise<WatchActionResu
 /**
  * Часткове оновлення стеження.
  *
- * `PATCH`, а не `PUT`: полів п'ять, усі незалежні, і найчастіша дія —
+ * `PATCH`, а не `PUT`: полів шість, усі незалежні, і найчастіша дія —
  * перемкнути один прапорець. Не передане поле лишається як було.
+ *
+ * ⚠️ Виняток один: `target_price: null` означає **прибрати поріг**, а не «не
+ * чіпати» (`WatchUpdate.changes()` на бекенді). Тому форма редагування шле це
+ * поле завжди — вона показує його стан цілком.
  *
  * ⚠️ Стеження зі статусом `deleted` приймає **тільки `is_active`**; будь-яке
  * інше поле дає 409 `watch_deleted`. Тому кнопки «Редагувати» в такої картки
@@ -107,6 +114,8 @@ export async function updateWatchAction(
     notify_price?: boolean;
     notify_content?: boolean;
     notify_removed?: boolean;
+    /** `null` тут — **прибрати поріг**; поле відсутнє — лишити як було. */
+    target_price?: string | null;
   },
 ): Promise<WatchActionResult> {
   const result = await apiMutate((client) =>

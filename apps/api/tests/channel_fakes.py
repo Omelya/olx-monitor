@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -43,13 +44,18 @@ class FakeChannelSender:
         *errors: Exception | None,
         always: Exception | None = None,
         max_messages_per_run: int = 100,
+        max_events_per_message: int = 1,
     ) -> None:
         self._type: Final = channel_type
         self.errors: list[Exception | None] = list(errors)
         self.always = always
         self.sent: list[SentPayload] = []
+        #: Те саме, але не розгорнуте: скільки подій приїхало одним викликом.
+        #: Саме за цим списком видно групування — `sent` його не показує.
+        self.batches: list[list[SentPayload]] = []
         self.attempts = 0
         self._max_messages_per_run = max_messages_per_run
+        self._max_events_per_message = max_events_per_message
 
     @property
     def type(self) -> ChannelType:
@@ -58,6 +64,11 @@ class FakeChannelSender:
     @property
     def max_messages_per_run(self) -> int:
         return self._max_messages_per_run
+
+    @property
+    def max_events_per_message(self) -> int:
+        """За умовчанням 1 — як у трьох каналів із чотирьох."""
+        return self._max_events_per_message
 
     def destination(self, channel: NotificationChannel) -> str | None:
         """Адреса з `config` — тим самим ключем, що й справжня пошта.
@@ -75,18 +86,27 @@ class FakeChannelSender:
         value = channel.config.get("email") if channel.config else None
         return str(value) if value else None
 
-    async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:
+    async def send(
+        self, channel: NotificationChannel, batch: Sequence[NotificationPayload]
+    ) -> None:
         self.attempts += 1
         error = self.errors.pop(0) if self.errors else self.always
         if error is not None:
             raise error
         destination = self.destination(channel)
         assert destination is not None
-        self.sent.append(
+        assert batch, "доставка не має надсилати порожню пачку"
+        assert len(batch) <= self._max_events_per_message, (
+            "доставка передала більше подій, ніж канал оголосив"
+        )
+        group = [
             SentPayload(
                 destination=destination,
                 title=payload.listing.title,
                 event_type=payload.type,
                 price_shift=payload.price_shift,
             )
-        )
+            for payload in batch
+        ]
+        self.batches.append(group)
+        self.sent.extend(group)

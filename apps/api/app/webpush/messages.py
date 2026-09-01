@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Final
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Final
 
 from app.models import NotificationSourceKind, NotificationType
 from app.notifications import (
@@ -37,10 +38,20 @@ from app.notifications import (
     PriceShift,
     event_title,
     format_amount,
+    format_percent,
     removal_notice,
     shorten,
 )
 from app.webpush.crypto import MAX_PLAINTEXT_BYTES
+
+# ⚠️ Тільки для типів. Справжній імпорт `app.services.*` звідси замикає коло:
+# `app.services.__init__` тягне `app.services.channels`, а той імпортує з
+# `app.webpush` — тобто з пакета, який на той момент ініціалізований лише
+# наполовину. Та й напрямок залежності тут зворотний: складання push не має
+# знати сервісів. Той самий капкан і те саме рішення, що в
+# `app/telegram/messages.py` і `app/mail/messages.py`.
+if TYPE_CHECKING:
+    from app.services.price_drop import PriceDrop
 
 #: Розмір фото з CDN OLX. Менший за поштовий (600): у шторці картинка
 #: показується смугою, а кожен зайвий байт URL — це байт із бюджету.
@@ -83,6 +94,7 @@ def build_listing_push(
     view: ListingView,
     *,
     event_type: NotificationType = NotificationType.NEW_LISTING,
+    price_drop: PriceDrop | None = None,
     price_shift: PriceShift | None = None,
 ) -> PushMessage:
     """Сповіщення про одне оголошення — знайдене або те, з яким щось сталося.
@@ -96,11 +108,17 @@ def build_listing_push(
     бюджет у 4 КБ на те саме двічі не витрачається (це вже враховано в
     `_source_fact()`).
 
-    Ціни беруться з події, а не з оголошення: воно могло змінитися ще раз,
-    поки подія стояла в черзі.
+    `price_drop` — падіння у фільтра, `price_shift` — зміна у стеження (там
+    напрямок буває будь-який). Це **різні події**, тому й поля різні
+    (`app/channels/base.py`), а ціни обидва несуть з події, а не з оголошення:
+    воно могло змінитися ще раз, поки подія стояла в черзі.
     """
     title = event_title(event_type, price_shift)
-    facts = [value for value in (title, _price_fact(view, price_shift), view.location) if value]
+    facts = [
+        value
+        for value in (title, _price_fact(view, price_drop, price_shift), view.location)
+        if value
+    ]
     body = " · ".join([*facts, _source_fact(view)])
     notice = removal_notice() if event_type is NotificationType.LISTING_REMOVED else None
     if notice is not None:
@@ -120,16 +138,59 @@ def build_listing_push(
     )
 
 
-def _price_fact(view: ListingView, shift: PriceShift | None) -> str:
-    """Ціна в тілі: поточна для новинки, «було → стало» для зміни.
+def _price_fact(view: ListingView, drop: PriceDrop | None, shift: PriceShift | None) -> str:
+    """Ціна в тілі: поточна для новинки, «було → стало» з різницею для зміни.
 
-    Різниці в грошах і відсотках тут немає навмисно: у шторці видно два-три
-    рядки, і «29 500 грн → 27 800 грн» людина читає з одного погляду, а
-    «(дешевше на 1 700 грн, 5,8%)» витіснило б місто й джерело.
+    Джерел зміни два, бо подій дві: `drop` — «ціна впала» у фільтра (напрямок
+    там один і гарантований), `shift` — «ціна змінилася» у стеження, де
+    напрямок буває будь-який. Факт при цьому один навмисно — рівно як у
+    `_price_lines()` (`app/telegram/messages.py`) і `_price_row()`
+    (`app/mail/messages.py`): три канали розходяться лише в розмітці.
+
+    ⚠️ **Різниця в грошах і відсотках — факт події, а не прикраса.** Раніше
+    push її не показував, посилаючись на бюджет, і саме через це був єдиним
+    каналом, який мовчав про те, наскільки подешевшало. Числа цього не
+    підтверджують: «(дешевше на 1 700 грн, 5,8%)» разом із пробілом коштує
+    43 байти, тоді як ціле сповіщення про падіння важить 405 при стелі в
+    3993 (`MAX_PLAINTEXT_BYTES`) — десяту частину бюджету. Місця коштує не
+    бюджет, а сама шторка, і це вже вибір розмітки, якого критерій М3 не
+    дозволяє: відсутній факт розміткою не є (`tests/test_channels_agree.py`).
     """
-    if shift is None:
+    if shift is not None:
+        return _shift_fact(shift)
+    if drop is None:
         return view.price
-    return f"{_amount(shift.was)} {ARROW} {_amount(shift.now)}"
+    was = format_amount(drop.was, drop.currency)
+    now = format_amount(drop.now, drop.currency)
+    difference = _difference(drop.amount, drop.percent, drop.currency, rise=False)
+    return f"{was} {ARROW} {now} {difference}"
+
+
+def _shift_fact(shift: PriceShift) -> str:
+    """«Було → стало» зі стеження — з різницею, коли її є з чого рахувати.
+
+    Дужки з різницею з'являються лише для порівнянних цін: при зміні валюти
+    або коли ціни з одного боку не було, будь-яке число там було б вигаданим
+    (те саме правило, що в `_shift_line()` — `app/mail/messages.py`).
+    """
+    fact = f"{_amount(shift.was)} {ARROW} {_amount(shift.now)}"
+    amount = shift.amount
+    percent = shift.percent
+    if amount is None or percent is None or amount == 0:
+        return fact
+    return f"{fact} {_difference(amount, percent, shift.now.currency, rise=shift.is_rise)}"
+
+
+def _difference(amount: Decimal, percent: Decimal, currency: str | None, *, rise: bool) -> str:
+    """«(дешевше на 1 700 грн, 5,8%)» — наскільки саме змінилася ціна.
+
+    Напрямок несе слово, а не знак: «−1 700 грн» у шторці читається як
+    від'ємна ціна, а «дорожче»/«дешевше» — з одного погляду. Дужки, а не ще
+    один факт через «·»: це уточнення до самих цін, а не окремий рядок.
+    """
+    word = "дорожче" if rise else "дешевше"
+    money = format_amount(amount, currency)
+    return f"({word} на {money}, {format_percent(percent)}%)"
 
 
 def _amount(price: Price) -> str:

@@ -37,6 +37,7 @@ erDiagram
 
     filters ||--o{ filter_matches : "знайшов"
     filters ||--o{ notifications : "спричинив"
+    filters ||--o{ poll_runs : "сліди проходів"
 
     listing_watches ||--o{ notifications : "спричинило"
 
@@ -182,7 +183,7 @@ Telegram-чат, прив'язаний до облікового запису.
 | --- | --- | --- |
 | `id` | bigint PK | |
 | `user_id` | bigint → `users.id` **CASCADE** | |
-| `type` | enum `notification_channel_type` | `telegram` \| `email` \| `webpush` |
+| `type` | enum `notification_channel_type` | `telegram` \| `email` \| `webpush` \| `webhook` |
 | `config` | jsonb = `{}` | форма залежить від `type` (нижче) |
 | `is_active` | bool = `true` | |
 | `created_at`, `updated_at` | timestamptz = `now()` | |
@@ -196,14 +197,23 @@ Telegram-чат, прив'язаний до облікового запису.
 {"email_address_id": 7, "email": "user@example.com", "unsubscribe_token": "…"}
 // webpush
 {"endpoint": "...", "keys": {"p256dh": "...", "auth": "..."}}
+// webhook
+{"url": "https://example.com/hooks/olx", "secret": "…"}
 ```
 
 Адреса й код відписки дублюються в `config` навмисно — тим самим прийомом, що й
 `chat_id` для Telegram: доставці не потрібен ще один запит у `email_addresses`,
 щоб дізнатися, куди слати й яке посилання «відписатися» покласти в лист.
 
-Працюють `telegram` і `email`; `webpush` уже є в enum, тож його увімкнення не
-потребуватиме DDL.
+⚠️ **`webhook.secret` — єдиний справжній секрет серед усього вмісту `config`.**
+Ним підписується тіло кожного запиту (`X-Webhook-Signature`), тому назовні він
+виходить рівно один раз — у відповіді на `POST /channels/webhook`. У жодну
+іншу відповідь API він не потрапляє: `NotificationChannelRead` збирається полем
+за полем у маршруті, тож нове поле в `config` само собою не протікає.
+
+Працюють усі чотири канали. `telegram`, `email` і `webpush` були в enum від
+початкової схеми; `webhook` довелося додати міграцією `c3b8f4e10a95` — запас
+«наперед» скінчився саме на ньому.
 
 ### `filters`
 
@@ -249,8 +259,9 @@ Telegram-чат, прив'язаний до облікового запису.
 | Вміст | `title`, `description`, `price` (numeric 14,2), `currency` (varchar 3), `published_at`, `refreshed_at`, `category_id`, `category_type` |
 | Локація | `region_id`, `region_name`, `city_id`, `city_name`, `district_id`, `district_name`, `latitude`, `longitude` (double) |
 | Продавець | `seller_id` (bigint), `seller_name`, `seller_is_business` |
-| Сире тіло | `raw` (jsonb) — повна відповідь OLX як є |
+| Сире тіло | `raw` (jsonb) — **не** вся відповідь OLX, а список дозволених ключів |
 | Трекінг | `first_seen_at`, `last_seen_at`, `status` (enum), `removed_at` |
+| Життєвий цикл | `archived_at` — коли рядок пішов в архів; від неї рахується строк видалення |
 | Дедуплікація | `description_normalized`, `address_normalized`, `duplicate_of_id` (self-FK, **SET NULL**) |
 
 Деталі, які легко проґавити:
@@ -261,8 +272,15 @@ Telegram-чат, прив'язаний до облікового запису.
   (`docs/olx-api/README.md`, розділ 6). Обидві мітки зберігаємо окремо.
 * `price`/`currency` OLX віддає не окремим полем, а всередині `params[key=price]`
   — розкладає fetcher.
-* `raw` — страховка: коли з'ясується, що ми забули розкласти якесь поле, його
-  можна дістати з історії без повторного збору.
+* `raw` — **не** «повна відповідь як є». Туди доживають лише ключі зі списку
+  `RAW_KEPT_KEYS` (`app/olx/models.py`), сьогодні це `id` і `params`; відсів
+  робить `Offer.from_api` на вході, тож зайве в базу не потрапляє взагалі.
+  Причина — §12.1 `docs/competitors.md`: разом із цілим item осідали `user`
+  (ім'я, `uuid`, `last_seen`) і `contact` (ім'я, ознака телефону), тобто
+  персональні дані продавця-фізособи, яких у коді не читає ніхто. `params`
+  лишили тому, що позначка «договірна» не має власної колонки й сповіщення
+  дістають її саме звідти. Наявні рядки почищено міграцією `f5a3c8e0d217`.
+  Додавати ключ до списку можна разом із кодом, який його читає.
 * `status = unknown` — це «перевірити не вдалося» (мережа, 5xx, бан), а **не**
   «знято». Затирати ним `removed` не можна. Сюди ж потрапляє 404 від
   `GET /offers/{id}/`: id не резолвиться, і з цього не випливає, що оголошення
@@ -270,6 +288,21 @@ Telegram-чат, прив'язаний до облікового запису.
 * `status = removed` + `removed_at` ставить **лише 410** — єдина відповідь, яка
   означає «оголошення точно було і зникло». Пише їх трекінг стану
   (`app/services/tracking.py`), і позначене `removed` він більше не перевіряє.
+* `status = archived` + `archived_at` ставить **прибиральник**
+  (`app/services/lifecycle.py`) через `LISTING_ARCHIVE_AFTER_DAYS` днів після
+  `removed_at`. Разом зі статусом він стирає `seller_name` і `raw`: це **межа
+  зберігання персональних даних**, а не «глибше removed». Решта полів
+  лишається читною — назва, ціна, зліпки, збіги з фільтрами. Через
+  `LISTING_DELETE_AFTER_DAYS` днів **після `archived_at`** (не після
+  `removed_at`) рядок видаляється зовсім, і каскади забирають з ним фото,
+  зліпки, збіги, сповіщення й стеження. ⚠️ В архів дозріває лише `removed`:
+  `unknown` — це «перевірити не вдалося», і двотижневий бан інакше стер би
+  дані живих оголошень.
+* **`archived_at` — окрема дата від `removed_at`**, і обидві потрібні. Перша
+  про те, коли ми його сховали, друга — коли воно зникло з OLX. Від другої
+  йде строк до архіву, від першої — до видалення. Обидві занулюються разом зі
+  статусом, коли оголошення повертається в OLX, — інакше прибиральник
+  заархівував би живий рядок.
 * `duplicate_of_id` — `ON DELETE SET NULL`: якщо оригінал зникне, клон має
   лишитися, просто перестане бути клоном. Вказує завжди на **найстаріше**
   оголошення групи (за `published_at`), а не на попереднє в ланцюжку — тож
@@ -349,7 +382,7 @@ NOTHING`, і кількість вставлених рядків = кількі
 | `notify_removed` | bool = `true` | зняття (і, як наслідок, відновлення) |
 | `is_active` | bool = `true` | людина може призупинити стеження |
 | `status` | enum `watch_status` = `active` | `active` \| `gone` \| `deleted` |
-| `removed_at` | timestamptz, nullable | коли отримали 410 — початок 24-годинної відстрочки |
+| `removed_at` | timestamptz, nullable | коли отримали 410 — початок двотижневої відстрочки |
 | `last_checked_at` | timestamptz, nullable | `NULL` — жодного разу; такі перевіряються першими |
 | `created_at`, `updated_at` | timestamptz = `now()` | |
 | | | **UNIQUE** `(user_id, listing_id)` |
@@ -378,9 +411,11 @@ listing_id)` при цьому не дає одній людині завест�
 **Стани** (`watch_status`):
 
 * `active` — перевіряємо за періодом, який обрала людина;
-* `gone` — OLX відповів 410; `removed_at` проставлено, і наступні 24 години
-  оголошення перевіряється далі, бо його можуть відновити;
-* `deleted` — 24 години минули, оголошення не повернулося. Більше не
+* `gone` — OLX відповів 410; `removed_at` проставлено, і наступні **два
+  тижні** оголошення перевіряється далі, бо його можуть відновити. Крок
+  перевірки росте з віком зняття (година → 6 годин → доба), тож уся
+  відстрочка коштує 54 запити в OLX, а не 335;
+* `deleted` — два тижні минули, оголошення не повернулося. Більше не
   перевіряється **ніколи**, але рядок лишається: людина має бачити в списку,
   що сталося.
 
@@ -408,7 +443,7 @@ CRUD (`/watches/*`, `app/services/watches.py`) уже є: створення з�
 походом в OLX, список зі зрізом оголошення, зміна, видалення. Прохід воркера
 (`WatchChecker` у тому ж модулі, задача `check_listing_watches`) теж уже є: він
 ходить за розкладом, веде стеження машиною станів `active → gone → deleted` із
-24-годинною відстрочкою й міняє `status`, `removed_at` і `last_checked_at`.
+двотижневою відстрочкою й міняє `status`, `removed_at` і `last_checked_at`.
 
 ### `notifications`
 
@@ -510,6 +545,51 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
   не збій сервісу, а «ще нічого не підключено», і UI має розрізняти ці випадки
   без порівняння рядків.
 
+### `poll_runs`
+
+**Слід одного походу по одному фільтру**: коли пішли, скільки тривало, чим
+закінчилося й скільки це коштувало запитів до OLX. Перший вимір у проєкті —
+до цієї таблиці підсумок опитування жив рівно один рядок логу й зникав разом
+із ним.
+
+| Колонка | Тип | Примітки |
+| --- | --- | --- |
+| `id` | bigint PK | |
+| `filter_id` | bigint → `filters.id` **SET NULL**, nullable | `NULL` — фільтр видалили вже після проходу |
+| `status` | enum `poll_run_status` | `ok` \| `skipped` \| `locked` \| `failed` \| `busy` |
+| `started_at` | timestamptz | він же момент створення рядка: `created_at` тут немає |
+| `finished_at` | timestamptz | |
+| `duration_ms` | int = 0 | різниця двох міток вище, збережена окремо — під перцентилі |
+| `seeding` | bool = false | тихий перший прохід |
+| `backoff` | bool = true/false | прохід не відбувся, бо фільтр був на бекофі після невдач |
+| `pages`, `offers`, `listings_created`, `listings_changed`, `matches`, `notifications`, `duplicates`, `suppressed`, `price_drops` | int = 0 | підсумок проходу — те саме, що бачить `PollResult` |
+| `interval_seconds` | int = 0 | періодичність фільтра **на момент проходу** |
+| `requests` | int = 0 | HTTP-запитів до OLX, разом із тими, після яких був ретрай |
+| `blocked` | int = 0 | скільки з них зарізав WAF (403) |
+| `retries` | int = 0 | скільки разів запит повторювався після 5xx/429/мережі |
+| `error` | text, nullable | текст помилки для `failed` |
+
+⚠️ **Рядок лишає й похід, якого не було.** Лок зайнятий (`locked`), вільного
+слота запиту немає (`busy`), фільтр на бекофі (`skipped` + `backoff`) — без цих
+рядків частка невдач брехала б у кращий бік: у знаменнику лишилися б тільки ті
+проходи, які дійшли до OLX. Пише їх Celery-задача (`app/tasks/polling.py`), бо
+сервіс про них не знає — він у цей момент не запускався. Значення `busy` через
+це є в типі БД і **не** існує в `PollStatus` сервісу.
+
+⚠️ **`filter_id` — `SET NULL`, а не `CASCADE`.** Видалення фільтра не має
+стирати історію вимірів: інакше частка невдач заднім числом покращувалася б
+щоразу, коли хтось видаляє зламаний фільтр — тобто рівно той, який найбільше
+псував статистику.
+
+⚠️ **Рядок незмінний і недовговічний.** Він створюється один раз, після того як
+усе вже сталося, і ніколи не оновлюється — тому тут немає ні `created_at`, ні
+`updated_at`. Росте таблиця швидко (прохід на фільтр кожні 5 хвилин — це ~288
+рядків на фільтр на добу), тож щоденна задача beat зносить усе, старше за
+`POLL_RUN_RETENTION_DAYS` (30 днів за замовчуванням).
+
+Збій запису сюди **не валить опитування**: `app/services/poll_runs.py` пише
+попередження в лог і йде далі. Дірка у вимірах дешевша за непроведений похід.
+
 ---
 
 ## Каскади видалення
@@ -517,7 +597,7 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 | Видаляємо | Зникає | Виживає |
 | --- | --- | --- |
 | `users` | `filters`, `listing_watches`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
-| `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | усе інше |
+| `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | **`poll_runs`** — сліди проходів лишаються з `filter_id = NULL`; і все інше |
 | `listing_watches` | його `notifications` (а з ними — доставки) | **оголошення** — воно спільне, і стеження на нього лише посилається |
 | `notifications` | свої `notification_deliveries` | канали й оголошення |
 | `notification_channels` | нічого | `notification_deliveries` лишаються з `channel_id = NULL` і збереженим `channel_type` |
@@ -554,6 +634,8 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 | `uq_listing_watches_user_listing` | listing_watches | одна людина не стежить за одним оголошенням двічі |
 | `ix_listing_watches_user_id` | listing_watches | список стежень користувача |
 | `ix_listing_watches_listing_id` | listing_watches | зворотний бік: хто стежить за цим оголошенням |
+| `ix_poll_runs_started_at` | poll_runs | «за останні N днів» — головна вибірка звіту, нею ж ходить щоденне прибирання старого |
+| `ix_poll_runs_filter_id_started_at` | poll_runs | другий вимір того самого звіту — «по фільтру за вікно часу» |
 | `ix_notifications_user_id_created_at` | notifications | історія сповіщень користувача за датою — головний запит UI |
 | `ix_notifications_undelivered` *(частковий)* | notifications | черга розведення по каналах; `WHERE delivery_status <> 'sent'`, бо `sent` — це 99% таблиці |
 | `uq_notification_deliveries_channel` *(частковий)* | notification_deliveries | одна доставка на пару «подія × канал»; `WHERE channel_id IS NOT NULL` |
@@ -580,23 +662,33 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 
 Обрано **нативні PostgreSQL enum** (`listing_status`, `watch_status`,
 `notification_channel_type`, `notification_delivery_status`,
-`notification_type`, `notification_delivery_failure`).
+`notification_type`, `notification_delivery_failure`, `poll_run_status`).
 
 * Значення валідує сама БД — жоден скрипт чи ручний `INSERT` не покладе в
   колонку `"Sent"` або `"telegramm"`. З `varchar + CHECK` це теж досяжно, але
   CHECK легко «тимчасово» зняти й забути.
 * Enum — 4 байти й порівняння як int, а не рядок.
-* Головний мінус нативних enum — розширення набору. Тут він знятий наперед:
-  `notification_channel_type` уже містить `webpush`, хоч каналу до нього поки
-  немає, а `notification_type` мав `price_drop` ще до того, як його навчилися
-  створювати. Коли набору все ж забракло, розширення вийшло дешевим: чотири
-  типи подій стеження додала міграція `d4a91f7c3e26` одним `ALTER TYPE ... ADD
-  VALUE IF NOT EXISTS` на кожен — з PostgreSQL 12 це миттєво й у транзакції.
+* Головний мінус нативних enum — розширення набору. Частково він знятий
+  наперед: `notification_type` мав `price_drop` ще до того, як його навчилися
+  створювати. Але прийом працює лише для значень, які видно на момент
+  проєктування схеми: чотири типи подій стеження додала міграція
+  `d4a91f7c3e26`, канал `webhook` — `c3b8f4e10a95`, а статус `archived`
+  у `listing_status` — `d9f4a2b81c60`. Усі три рази розширення
+  вийшло дешевим — `ALTER TYPE ... ADD VALUE IF NOT EXISTS` на кожне значення,
+  з PostgreSQL 12 це миттєво й у транзакції.
+* ⚠️ Пастка, через яку обидві ці міграції нічого більше не роблять: додати
+  значення в транзакції можна, а **використати** його в тій самій транзакції —
+  ні (`unsafe use of new value`). Alembic катає міграцію саме в транзакції, тож
+  жодного `INSERT`/`UPDATE`/літерала в CHECK з новим значенням поруч бути не
+  може.
 * Що справді незручно — `DROP VALUE` не існує: прибрати значення можна лише
   перестворенням типу. Для наших наборів прийнятно: значення додаються, а не
   зникають. Коли це все ж потрібно у відкаті — тип перестворюється чесно, з
-  переїздом колонки (`ALTER COLUMN ... TYPE`); зразок — `downgrade` міграції
-  `d4a91f7c3e26`.
+  переїздом колонки (`ALTER COLUMN ... TYPE`); зразки — `downgrade` міграцій
+  `d4a91f7c3e26` і `c3b8f4e10a95`. Ціна чесності видно на другій: щоб
+  перестворити тип, вона видаляє канали-вебхуки разом із секретами (у старій
+  схемі їм немає де жити), а `notification_deliveries.channel_type` занулює —
+  рядок історії доставки переживає відкат, позначка каналу в ньому ні.
 
 ⚠️ **`ADD VALUE` і транзакція.** Додати значення всередині транзакції можна, а
 **використати** його в тій самій транзакції — ні (`unsafe use of new value ...

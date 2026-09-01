@@ -68,6 +68,7 @@ export function WatchForm() {
       notify_price: true,
       notify_content: true,
       notify_removed: true,
+      target_price: "",
     },
   });
 

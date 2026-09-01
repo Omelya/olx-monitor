@@ -45,6 +45,7 @@ import asyncio
 import logging
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Final, Self
 
@@ -105,6 +106,35 @@ _OFFERS_PATH: Final = "/api/v1/offers/"
 ShouldContinue = Callable[[SearchPage], bool | Awaitable[bool]]
 
 
+@dataclass(frozen=True, slots=True)
+class OlxRequestStats:
+    """Скільки разів клієнт сходив у OLX і чим це закінчилося.
+
+    Лічильники живуть на екземплярі й лише **накопичуються** — клієнт нічого
+    не агрегує й нікуди не звітує. Підсумок знімає з нього викликач
+    (`app/services/polling.py`), і саме тому це зріз, а не потік: два зрізи
+    навколо проходу дають рівно те, що витратив цей прохід, навіть якщо той
+    самий клієнт послужить іще комусь.
+
+    ⚠️ На поведінку клієнта — запити, ретраї, паузи — вони не впливають ніяк.
+    """
+
+    #: HTTP-запитів надіслано, включно з тими, після яких пішов ретрай.
+    requests: int = 0
+    #: Скільки з них WAF зарізав 403-ю (`OlxBlockedError`).
+    blocked: int = 0
+    #: Скільки разів запит повторювався після 5xx/429/мережевого збою.
+    retries: int = 0
+
+    def since(self, earlier: OlxRequestStats) -> OlxRequestStats:
+        """Різниця з попереднім зрізом — «скільки набігло відтоді»."""
+        return OlxRequestStats(
+            requests=self.requests - earlier.requests,
+            blocked=self.blocked - earlier.blocked,
+            retries=self.retries - earlier.retries,
+        )
+
+
 class OlxClient:
     """Асинхронний клієнт до OLX.
 
@@ -138,6 +168,11 @@ class OlxClient:
         self._backoff_max = settings.olx_retry_backoff_max_seconds
         self._lock = asyncio.Lock()
         self._last_request_at: float | None = None
+        # Лічильники походів. На поведінку не впливають — їх читає викликач,
+        # щоб записати підсумок проходу (`app/models/poll_run.py`).
+        self._requests = 0
+        self._blocked = 0
+        self._retries = 0
 
         self._client = httpx.AsyncClient(
             base_url=base_url or settings.olx_base_url,
@@ -181,6 +216,13 @@ class OlxClient:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    @property
+    def stats(self) -> OlxRequestStats:
+        """Зріз лічильників за весь вік цього екземпляра."""
+        return OlxRequestStats(
+            requests=self._requests, blocked=self._blocked, retries=self._retries
+        )
 
     # ──────────────────────────────── пошук ────────────────────────────────
 
@@ -419,6 +461,7 @@ class OlxClient:
 
         for attempt in range(self._max_retries + 1):
             await self._throttle()
+            self._requests += 1
             try:
                 response = await self._client.request(method, path, params=query, headers=headers)
             except httpx.HTTPError as exc:
@@ -430,6 +473,7 @@ class OlxClient:
                         f"{method} {path}: мережа не відповіла після "
                         f"{attempt + 1} спроб ({type(exc).__name__}: {exc})"
                     ) from exc
+                self._retries += 1
                 await self._backoff(attempt, reason=type(exc).__name__)
                 continue
 
@@ -438,6 +482,7 @@ class OlxClient:
 
             status = response.status_code
             if status == httpx.codes.FORBIDDEN:
+                self._blocked += 1
                 # Гучно й окремо: це не «помилка запиту», а те, що нас ріже WAF.
                 logger.error(
                     "OLX заблокував запит: 403 на %s %s. Перевір HTTP/1.1, частоту "
@@ -458,6 +503,7 @@ class OlxClient:
                 attempt + 1,
                 self._max_retries + 1,
             )
+            self._retries += 1
             await self._backoff(attempt, reason=str(status), retry_after=_retry_after(response))
 
         # Недосяжно: цикл або повертає відповідь, або кидає на останній спробі.

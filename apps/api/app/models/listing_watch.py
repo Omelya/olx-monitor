@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Index, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.config import settings
 from app.models.base import Base
 from app.models.enums import WATCH_STATUS_ENUM, WatchStatus, pg_enum
 from app.models.mixins import IdMixin, TimestampMixin
@@ -31,9 +42,20 @@ DEFAULT_CHECK_INTERVAL_SECONDS: Final = 3600
 
 #: Скільки триває відстрочка після 410, перш ніж стеження стає `deleted`.
 #: OLX віддає 410 і на оголошення, зняте самим продавцем «на паузу», — такі
-#: повертаються протягом доби, і ховати їх одразу означало б рвати стеження на
-#: рівному місці.
-REMOVED_GRACE_PERIOD: Final = timedelta(hours=24)
+#: повертаються далеко не завжди того ж дня (виїхав, домовляється з покупцем,
+#: чекає на завдаток), і ховати їх одразу означало б рвати стеження на рівному
+#: місці. Тому відстрочка — **два тижні**.
+#:
+#: ⚠️ **Значення живе в `Settings`** (`watch_removed_grace_period_seconds`), а
+#: не тут: довжину відстрочки може знадобитися підрізати на проді, не чекаючи
+#: релізу. Читати її решта коду має саме звідси — це єдина точка, у якій
+#: секунди з конфіга стають `timedelta`.
+#:
+#: ⚠️ Довжина відстрочки **не множить трафік у стільки ж разів**: крок
+#: перевірки в ній росте сходинками (`grace_check_interval()` у
+#: `app/services/watches.py`), тож два тижні коштують 54 запити на одне
+#: зняття, а не 335. Змінюючи відстрочку, дивись на сходинки разом із нею.
+REMOVED_GRACE_PERIOD: Final = timedelta(seconds=settings.watch_removed_grace_period_seconds)
 
 #: Та сама відстрочка в секундах — рівно для відповіді API.
 #:
@@ -72,7 +94,7 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
     (`docs/schema.md`, `app/services/tracking.py`, §7 розвідки в
     `docs/olx-api/`): 410 означає «оголошення точно було і зникло», а 404 — «id
     не резолвиться», і з другого не випливає нічого: оголошення могло не
-    існувати ніколи, а могло бути давно вичищене. Тому відстрочку в 24 години
+    існувати ніколи, а могло бути давно вичищене. Тому двотижневу відстрочку
     (`REMOVED_GRACE_PERIOD`) запускає **тільки 410**; 404 лишає `status`
     і `removed_at` як були, як і будь-яка інша невдала перевірка (мережа, 5xx,
     бан).
@@ -88,12 +110,21 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
             "notify_price OR notify_content OR notify_removed",
             name="at_least_one_notify",
         ),
+        # Поріг і його валюта живуть тільки разом: «нижче 20 000» без валюти
+        # неможливо порівняти з ціною, а валюта без числа нічого не означає.
+        # Одна умова замість двох nullable-полів, за якими довелося б стежити
+        # кожному читачеві.
+        CheckConstraint(
+            "(target_price IS NULL) = (target_currency IS NULL)",
+            name="target_price_currency_together",
+        ),
+        CheckConstraint("target_price IS NULL OR target_price > 0", name="target_price_positive"),
         Index("ix_listing_watches_user_id", "user_id"),
         # Головний запит воркера: «за якими стеженнями пора сходити в OLX».
         # Точний аналог `ix_filters_active_last_checked_at`, і частковий з тієї
         # ж причини: призупинені стеження воркера не цікавлять ніколи, а
-        # `deleted` — це фінальний стан, оголошення не повернулося за добу й
-        # перевіряти його більше немає сенсу.
+        # `deleted` — це фінальний стан, оголошення не повернулося за всю
+        # відстрочку й перевіряти його більше немає сенсу.
         Index(
             "ix_listing_watches_due",
             "last_checked_at",
@@ -127,6 +158,28 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
     #: воно повернулося.
     notify_removed: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
 
+    #: Цільова ціна: «скажи, коли впаде нижче 20 000 ₴». `NULL` — порога немає,
+    #: і стеження поводиться рівно як до появи цієї колонки.
+    #:
+    #: 🔴 **Поріг глушить, а не породжує події.** Він не додає нового типу
+    #: сповіщення й не вмикається замість `notify_price`: подія `price_change`
+    #: складається тими самими правилами, що й раніше, а поріг лише вирішує,
+    #: чи варто про неї писати. Тому «поріг + вимкнений `notify_price`» — це
+    #: мовчання, а не «сповіщати тільки про поріг»: людина, яка не хоче чути
+    #: про ціну, не має чути про неї й через друге поле.
+    #:
+    #: **Валюта зберігається поруч, і це не надмірність.** «Нижче 20 000 ₴» не
+    #: має сенсу для оголошення в доларах, а валюту оголошення продавець
+    #: цілком може перевиставити. Без власної валюти порога число мовчки
+    #: змінило б зміст — з 20 000 ₴ на 20 000 $. Правило порівняння при цьому
+    #: одне на весь сервіс: порівнюємо лише порівнянне (`prices_comparable()`
+    #: в `app/notifications/events.py`), а непорівнянне поріг не глушить —
+    #: див. `app/services/watches.py`.
+    target_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    #: Валюта порога — та, що була в оголошення в момент, коли поріг задали.
+    #: Довжина як у `listings.currency`: це та сама величина.
+    target_currency: Mapped[str | None] = mapped_column(String(3))
+
     #: Людина може призупинити стеження, не видаляючи його.
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", nullable=False)
     status: Mapped[WatchStatus] = mapped_column(
@@ -134,7 +187,7 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
         server_default=WatchStatus.ACTIVE.value,
         nullable=False,
     )
-    #: Коли отримали 410 — початок 24-годинної відстрочки. `NULL` у станах
+    #: Коли отримали 410 — початок двотижневої відстрочки. `NULL` у станах
     #: `active`; у `deleted` лишається як мітка «зникло ось тоді».
     removed_at: Mapped[datetime | None]
     #: Коли воркер востаннє ходив в OLX за цим стеженням (успішно чи ні).
