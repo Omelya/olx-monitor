@@ -90,6 +90,14 @@ x-api-environment: &api-environment
   ACCOUNT_PURGE_INTERVAL_SECONDS: ${ACCOUNT_PURGE_INTERVAL_SECONDS:-86400}
   MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
   MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
+  # Життєвий цикл оголошень: через скільки днів після зникнення з OLX рядок
+  # їде в архів (з вичищенням персональних даних — §12.1) і через скільки днів
+  # після архівування видаляється разом з історією. Бюджет проходу тут — про
+  # перший запуск на живій базі, якому дістанеться все накопичене.
+  LISTING_ARCHIVE_AFTER_DAYS: ${LISTING_ARCHIVE_AFTER_DAYS:-14}
+  LISTING_DELETE_AFTER_DAYS: ${LISTING_DELETE_AFTER_DAYS:-90}
+  LISTING_LIFECYCLE_INTERVAL_SECONDS: ${LISTING_LIFECYCLE_INTERVAL_SECONDS:-86400}
+  LISTING_LIFECYCLE_BATCH_SIZE: ${LISTING_LIFECYCLE_BATCH_SIZE:-500}
   # Телеметрія опитування: скільки днів живуть сліди проходів (`poll_runs`) і
   # як часто beat прибирає прострочені.
   POLL_RUN_RETENTION_DAYS: ${POLL_RUN_RETENTION_DAYS:-30}

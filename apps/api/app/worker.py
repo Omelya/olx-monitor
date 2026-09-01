@@ -33,6 +33,7 @@ celery_app = Celery(
         "app.tasks.dedup",
         "app.tasks.accounts",
         "app.tasks.telemetry",
+        "app.tasks.lifecycle",
     ],
 )
 
@@ -117,8 +118,18 @@ celery_app.conf.update(
             "schedule": float(settings.poll_health_check_interval_seconds),
             "options": {"expires": settings.poll_health_check_interval_seconds},
         },
+        # Життєвий цикл оголошень: зняте два тижні тому їде в архів (з
+        # вичищенням персональних даних — це і є відповідь на §12.1), архівне
+        # старше за три місяці видаляється назавжди разом з історією.
+        # ⚠️ Прохід обмежений бюджетом (`LISTING_LIFECYCLE_BATCH_SIZE`): перший
+        # запуск на живій базі бачить усе накопичене за весь час, і без бюджету
+        # взяв би це однією транзакцією (`app/services/lifecycle.py`).
+        "run-listing-lifecycle": {
+            "task": "app.tasks.lifecycle.run_listing_lifecycle",
+            "schedule": float(settings.listing_lifecycle_interval_seconds),
+            "options": {"expires": settings.listing_lifecycle_interval_seconds},
+        },
         # Прибирання акаунтів, у яких вийшов строк відновлення (14 днів).
-        # Найрідша задача розкладу — і єдина, яка щось видаляє назавжди.
         # Раз на добу тут не «щоб не навантажувати», а тому, що частіше просто
         # немає що робити: строк міряється днями.
         "purge-deleted-accounts": {
