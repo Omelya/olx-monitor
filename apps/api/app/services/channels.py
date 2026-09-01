@@ -53,6 +53,16 @@ from app.telegram import (
     TelegramTransport,
     build_test_message,
 )
+from app.webhook import (
+    WebhookError,
+    WebhookGoneError,
+    WebhookRejectedError,
+    WebhookTransport,
+    WebhookUrlError,
+    build_test_webhook,
+    generate_secret,
+    validate_url,
+)
 from app.webpush import (
     WebPushAuthError,
     WebPushConfigError,
@@ -209,6 +219,38 @@ class WebPushSubscriptionInvalidError(APIError):
     message = "Підписка браузера некоректна"
 
 
+class WebhookUnavailableError(APIError):
+    """Вихідні вебхуки вимкнені на цьому стенді (`WEBHOOK_ENABLED=false`)."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "webhook_not_configured"
+    message = "Канал «вебхук» вимкнений на цьому сервері"
+
+
+class WebhookSendFailedError(APIError):
+    """Приймач не взяв перевірочний запит.
+
+    502, а не 500: помилка сталася на тому кінці, і наш сервіс справний.
+    Текст відповіді чужого сервера сюди **не** потрапляє — рівно з тієї ж
+    причини, що й у пошти (`email_api_error`): він осідає в логах, а не в
+    відповіді користувачу.
+    """
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    code = "webhook_send_failed"
+    message = "Приймач вебхука не прийняв перевірочний запит"
+
+
+class WebhookChannelRejectedError(ConflictError):
+    """Приймач відповів 410 — канал щойно вимкнено."""
+
+    code = "webhook_gone"
+    message = (
+        "Приймач відповів, що його більше немає (410), тому канал вимкнено. "
+        "Створіть канал заново з чинною адресою."
+    )
+
+
 class EmailConfirmationNotFoundError(NotFoundError):
     """Коду підтвердження не існує — вигаданий або вже використаний."""
 
@@ -291,6 +333,27 @@ class WebPushSubscription:
     def as_config(self) -> dict[str, Any]:
         """Форма, у якій підписка лежить у JSONB (`docs/schema.md`)."""
         return {"endpoint": self.endpoint, "keys": {"p256dh": self.p256dh, "auth": self.auth}}
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookConfig:
+    """Адреса вебхука разом із секретом підпису.
+
+    Структурно збігається з `app.webhook.WebhookTarget`, тож їде в транспорт
+    як є. Живе в `notification_channels.config` з тієї ж причини, що й
+    підписка push: окрема таблиця не мала б жодної колонки, якої немає тут.
+
+    ⚠️ Секрет — справжній секрет, і назовні він виходить рівно один раз, у
+    відповіді на створення каналу. `NotificationChannelRead` його не має й
+    мати не повинен (`app/api/routes/channels.py`).
+    """
+
+    url: str
+    secret: str
+
+    def as_config(self) -> dict[str, Any]:
+        """Форма, у якій канал лежить у JSONB."""
+        return {"url": self.url, "secret": self.secret}
 
 
 class ChannelService:
@@ -538,6 +601,55 @@ class ChannelService:
         logger.info("Створено канал web-push (user_id=%s, channel=%s)", user_id, channel.id)
         return channel
 
+    async def connect_webhook(self, user_id: int, url: str) -> tuple[NotificationChannel, str]:
+        """Завести канал-вебхук і повернути його разом із секретом.
+
+        Секрет генерується **тут**, а не приймається від клієнта: користувач,
+        якому дозволили принести свій рядок, приносить `123456`. Повертається
+        він окремим значенням, а не через модель, щоб маршрут міг віддати його
+        рівно один раз і ніде більше (`app/api/routes/channels.py`).
+
+        **Ідемпотентно за адресою** — тим самим прийомом, що й підписка push
+        за `endpoint`. Повторний запит на ту саму адресу не заводить другий
+        канал, **обертає секрет** і вмикає канал назад, якщо той вимкнувся.
+        Обертання свідоме: секрет видається один раз, і «підключити ту саму
+        адресу ще раз» — це єдиний спосіб відновити загублений. Ціна відома й
+        прийнятна: до того, як новий секрет пропишуть у приймача, його
+        перевірка підпису падатиме, тобто загубити секрет тепер коштує паузи в
+        доставці, а не вічно дійсного ключа.
+
+        Адресу перевіряє `validate_url` (`app/webhook/url.py`) ще до запису:
+        канал, що падає на кожній доставці, гірший за відмову при створенні.
+        """
+        target = WebhookConfig(
+            url=validate_url(url, allow_http=settings.webhook_allow_http),
+            secret=generate_secret(),
+        )
+        existing = await self._session.scalar(
+            select(NotificationChannel).where(
+                NotificationChannel.user_id == user_id,
+                NotificationChannel.type == ChannelType.WEBHOOK,
+                NotificationChannel.config["url"].astext == target.url,
+            )
+        )
+        if existing is not None:
+            existing.config = target.as_config()
+            existing.is_active = True
+            await self._session.commit()
+            logger.info("Секрет вебхука оновлено (user_id=%s, channel=%s)", user_id, existing.id)
+            return existing, target.secret
+
+        channel = NotificationChannel(
+            user_id=user_id,
+            type=ChannelType.WEBHOOK,
+            config=target.as_config(),
+            is_active=True,
+        )
+        self._session.add(channel)
+        await self._session.commit()
+        logger.info("Створено канал webhook (user_id=%s, channel=%s)", user_id, channel.id)
+        return channel, target.secret
+
     async def unsubscribe_webpush(self, user_id: int, endpoint: str) -> bool:
         """Забути підписку цього браузера. `False` — її вже не було.
 
@@ -585,10 +697,11 @@ class ChannelService:
         telegram: TelegramTransport | None = None,
         mail: MailTransport | None = None,
         push: WebPushTransport | None = None,
+        webhook: WebhookTransport | None = None,
     ) -> None:
         """Надіслати тестове повідомлення у свій канал.
 
-        Транспорти приходять сюди всі три, і кожен може бути `None`: який із
+        Транспорти приходять сюди всі чотири, і кожен може бути `None`: який із
         них знадобиться, видно лише після того, як канал знайдено, а падати
         503-ю через ненастроєний Telegram у відповідь на перевірку **пошти**
         було б безглуздо.
@@ -602,6 +715,8 @@ class ChannelService:
             await self._send_email_test(channel, mail)
         elif channel.type is ChannelType.WEBPUSH:
             await self._send_webpush_test(channel, push)
+        elif channel.type is ChannelType.WEBHOOK:
+            await self._send_webhook_test(channel, webhook)
         else:
             await self._send_telegram_test(channel, telegram)
 
@@ -677,6 +792,45 @@ class ChannelService:
         except WebPushError as exc:
             logger.warning("Push-сервіс не прийняв тестове повідомлення: %s", exc)
             raise WebPushSendFailedError() from exc
+
+    async def _send_webhook_test(
+        self, channel: NotificationChannel, transport: WebhookTransport | None
+    ) -> None:
+        """Перевірочний POST у свій вебхук.
+
+        Той самий конверт і той самий підпис, що в справжньої події
+        (`build_test_webhook`): перевірка, яка ходить іншим шляхом, доводила б
+        менше, ніж обіцяє.
+
+        Адресу тут **перевіряють ще раз** — не тому, що не довіряємо запису в
+        базі, а тому, що DNS міг змінитися після створення каналу. Робить це
+        сам транспорт перед запитом; нам лишається перекласти відмову в 502, а
+        не в 500: адреса чужа, і наш сервіс справний.
+        """
+        if transport is None:
+            raise WebhookUnavailableError
+        target = channel_webhook(channel)
+        if target is None:
+            raise WebhookSendFailedError("Канал не має адреси вебхука або секрету")
+
+        timestamp = int(datetime.now(UTC).timestamp())
+        try:
+            await transport.send(target, build_test_webhook(), timestamp=timestamp)
+        except WebhookGoneError as exc:
+            await self.deactivate(channel, reason=f"приймач відповів 410 ({exc})")
+            raise WebhookChannelRejectedError from exc
+        except WebhookUrlError as exc:
+            # Адреса стала недосяжною вже після створення каналу — найчастіше
+            # тому, що ім'я тепер резолвиться всередину. Канал не вимикаємо:
+            # DNS міняють назад так само легко, як зламали.
+            logger.warning("Адреса вебхука не пройшла перевірку: %s", exc)
+            raise WebhookSendFailedError(exc.message) from exc
+        except WebhookRejectedError as exc:
+            logger.warning("Приймач вебхука відмовив: %s", exc)
+            raise WebhookSendFailedError() from exc
+        except WebhookError as exc:
+            logger.warning("Вебхук не доїхав: %s", exc)
+            raise WebhookSendFailedError() from exc
 
     async def active_channels(
         self, user_id: int, *, types: Sequence[ChannelType]
@@ -789,6 +943,22 @@ def channel_subscription(channel: NotificationChannel) -> WebPushSubscription | 
     if not isinstance(p256dh, str) or not isinstance(auth, str) or not p256dh or not auth:
         return None
     return WebPushSubscription(endpoint=endpoint, p256dh=p256dh, auth=auth)
+
+
+def channel_webhook(channel: NotificationChannel) -> WebhookConfig | None:
+    """Адреса й секрет із `config`, якщо там є обидва.
+
+    Канал без секрету — це `None`, а не «надішлемо без підпису»: єдиний спосіб
+    отримувача переконатися, що запит наш, — саме підпис, і мовчки його
+    прибрати означало б зламати захист, лишивши канал на вигляд робочим.
+    Доставка питає `destination()` рівно для того, щоб відрізнити «канал не
+    налаштований» від «не поїхало» (`app/channels/base.py`).
+    """
+    url = _config_str(channel, "url")
+    secret = _config_str(channel, "secret")
+    if url is None or secret is None:
+        return None
+    return WebhookConfig(url=url, secret=secret)
 
 
 def normalize_email(value: str) -> str:

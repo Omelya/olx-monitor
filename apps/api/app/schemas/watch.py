@@ -65,6 +65,35 @@ assert DEFAULT_CHECK_INTERVAL in CHECK_INTERVAL_PRESETS
 #: і в стрічці фільтра: списки показують ту саму сутність тим самим компонентом.
 CARD_PHOTO_SIZE: Final = 400
 
+#: Стеля цільової ціни — рівно те, що вміщає `numeric(14,2)`: 12 цифр до коми.
+#: Межа тут не продуктова, а структурна, тож і формулюється типом колонки: усе,
+#: що більше, база все одно не візьме, і краще віддати 422, ніж 500.
+MAX_TARGET_PRICE: Final = Decimal("999999999999.99")
+
+TargetPrice = Annotated[
+    Decimal,
+    Field(
+        gt=0,
+        le=MAX_TARGET_PRICE,
+        max_digits=14,
+        decimal_places=2,
+        description=(
+            "Цільова ціна: сповіщати про зміну ціни, лише поки вона **не вища** за це "
+            "число. `null` — порога немає, і стеження сповіщає про будь-яку зміну ціни, "
+            "як і завжди.\n\n"
+            "Валюта не передається: поріг рахується у валюті самого оголошення "
+            "(`listing.currency`) і разом із нею зберігається — «нижче 20 000 ₴» не має "
+            "сенсу для оголошення в доларах. У відповіді валюта видно як "
+            "`target_currency`.\n\n"
+            "⚠️ Поріг **глушить**, а не вмикає: він не замінює `notify_price`. "
+            "Вимкнений `notify_price` разом із порогом означає мовчання про ціну.\n\n"
+            "Оголошення без ціни (вакансії, «віддам даром») поріг не приймає — "
+            "**422**, код `watch_target_price_no_currency`: порівнювати нема з чим."
+        ),
+        examples=["20000.00"],
+    ),
+]
+
 CheckInterval = Annotated[
     CheckIntervalPreset,
     Field(
@@ -92,6 +121,7 @@ class WatchCreate(BaseModel):
                     "notify_price": True,
                     "notify_content": True,
                     "notify_removed": True,
+                    "target_price": "20000.00",
                 }
             ]
         },
@@ -129,6 +159,7 @@ class WatchCreate(BaseModel):
         description="Сповіщати, що оголошення зняли (і що воно повернулося)",
         examples=[True],
     )
+    target_price: TargetPrice | None = None
 
     @model_validator(mode="after")
     def _at_least_one_notify(self) -> WatchCreate:
@@ -144,6 +175,13 @@ class WatchCreate(BaseModel):
         return self
 
 
+#: Поля, у яких `null` — це команда «прибрати», а не «не чіпати». Перелік, а не
+#: «усе, що nullable»: у решти полів `WatchUpdate` порожнього значення просто
+#: не буває, і мовчки приймати від них `null` означало б скидати налаштування
+#: на випадковій одруківці клієнта.
+_CLEARABLE: Final[frozenset[str]] = frozenset({"target_price"})
+
+
 class WatchUpdate(BaseModel):
     """Тіло `PATCH /watches/{watch_id}` — часткове оновлення.
 
@@ -154,6 +192,13 @@ class WatchUpdate(BaseModel):
 
     Не передане поле лишається як було; `null` не приймається — щоб «прибрати
     значення» і «не чіпати» не виглядали однаково.
+
+    ⚠️ **Виняток рівно один: `target_price`.** У нього «прибрати» — це окрема
+    дія, яку людина справді робить («більше не чекаю знижки, просто стеж»), і
+    виразити її нічим, крім `null`: числа зі значенням «порога немає» не існує,
+    а окремий прапорець `clear_target_price` був би другим способом сказати те
+    саме. Тому саме для цього поля `null` означає «прибрати», а «не чіпати» —
+    як і в решти, відсутність ключа. Розрізняє їх `changes()`.
     """
 
     model_config = ConfigDict(
@@ -173,6 +218,14 @@ class WatchUpdate(BaseModel):
         description="Призупинити (`false`) чи відновити (`true`) перевірки",
         examples=[False],
     )
+    target_price: TargetPrice | None = Field(
+        default=None,
+        description=(
+            "Цільова ціна. `null` тут — **прибрати поріг** (єдине поле, де `null` щось "
+            "означає); не передавати зовсім — лишити як було."
+        ),
+        examples=["20000.00"],
+    )
 
     def changes(self) -> dict[str, object]:
         """Тільки те, що клієнт справді надіслав.
@@ -180,8 +233,18 @@ class WatchUpdate(BaseModel):
         `exclude_unset` — не косметика: без нього «не передав `notify_price`» і
         «передав `false`» злилися б в одне, і будь-який PATCH мовчки збивав би
         прапорці, яких людина не чіпала.
+
+        `None` викидається окремо, а не через `exclude_none`, бо для
+        `_CLEARABLE` він значущий: `{"target_price": null}` — це «прибрати
+        поріг», і `exclude_none` перетворив би цю команду на порожній PATCH,
+        тобто на мовчазне «ок» без жодної зміни.
         """
-        return self.model_dump(exclude_unset=True, exclude_none=True)
+        sent = self.model_dump(exclude_unset=True)
+        return {
+            field: value
+            for field, value in sent.items()
+            if value is not None or field in _CLEARABLE
+        }
 
 
 class WatchListing(BaseModel):
@@ -252,6 +315,8 @@ class WatchRead(BaseModel):
                     "notify_price": True,
                     "notify_content": True,
                     "notify_removed": True,
+                    "target_price": "20000.00",
+                    "target_currency": "UAH",
                     "is_active": True,
                     "status": "active",
                     "removed_at": None,
@@ -274,6 +339,26 @@ class WatchRead(BaseModel):
         description="Сповіщати про зміну опису чи заголовка", examples=[True]
     )
     notify_removed: bool = Field(description="Сповіщати про зняття та відновлення", examples=[True])
+    #: Не `TargetPrice | None`: у відповіді поле є **завжди**, і дефолт зробив би
+    #: його необов'язковим в OpenAPI, а отже — зайвим `| undefined` у клієнті.
+    #: Той самий прийом, що в `FilterRead.exclude_words`.
+    target_price: Decimal | None = Field(
+        description=(
+            "Цільова ціна: поки ціна не вища за неї, зміни ціни доїжджають до людини; "
+            "вище — мовчимо. `null` — порога немає, сповіщаємо про будь-яку зміну."
+        ),
+        examples=["20000.00"],
+    )
+    target_currency: str | None = Field(
+        description=(
+            "Валюта цільової ціни — та, що була в оголошення, коли поріг задали. "
+            "`null` рівно тоді, коли `null` і `target_price`.\n\n"
+            "Зберігається окремо навмисно: якщо продавець перевиставить оголошення в "
+            "іншій валюті, поріг перестане бути порівнянним — і тоді він **не глушить "
+            "нічого**, тобто людина побачить зміну, а не тишу."
+        ),
+        examples=["UAH"],
+    )
     is_active: bool = Field(
         description="Чи перевіряє його воркер. `false` — людина призупинила.", examples=[True]
     )
@@ -299,7 +384,7 @@ class WatchRead(BaseModel):
             "Однакове для всіх стежень і не залежить від статусу: це не властивість "
             "рядка, а правило сервісу.\n\n"
             "Поле існує заради тексту: `removed_at` каже, коли відстрочка почалася, але "
-            "без її довжини клієнт не може написати «перевіряємо ще 24 години», не "
+            "без її довжини клієнт не може написати «перевіряємо ще 14 днів», не "
             "продублювавши число в себе. Дублікат — це розсинхрон, який видно лише "
             "користувачеві."
         ),

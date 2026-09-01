@@ -12,9 +12,11 @@ import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { NotifyFields } from "@/components/watches/notify-fields";
 import type { WatchRead } from "@/lib/api/types";
+import { formatDecimal } from "@/lib/validation/decimal";
 import { LOGIN_ROUTE } from "@/lib/routes";
 import { updateWatchAction } from "@/lib/watches/actions";
 import { watchErrorCopy } from "@/lib/watches/errors";
+import { targetPriceCurrency } from "@/lib/watches/target-currency";
 import {
   CHECK_INTERVAL_PRESETS,
   isCheckIntervalPreset,
@@ -33,8 +35,8 @@ const INTERVAL_OPTIONS = CHECK_INTERVAL_PRESETS.map(({ value, label }) => ({
 /**
  * Редагування стеження просто в картці: період і три прапорці.
  *
- * Окремої сторінки немає навмисно — на відміну від фільтра, тут усього чотири
- * поля, і забирати людину зі списку заради них означало б втратити контекст
+ * Окремої сторінки немає навмисно — на відміну від фільтра, тут усього п'ять
+ * полів, і забирати людину зі списку заради них означало б втратити контекст
  * (яке саме оголошення вона править).
  *
  * Посилання не редагується: інше посилання — це інше оголошення, тобто інше
@@ -67,6 +69,7 @@ export function WatchEditForm({ watch, onDone }: { watch: WatchRead; onDone: () 
       notify_price: watch.notify_price,
       notify_content: watch.notify_content,
       notify_removed: watch.notify_removed,
+      target_price: formatDecimal(watch.target_price),
     },
   });
 
@@ -79,6 +82,10 @@ export function WatchEditForm({ watch, onDone }: { watch: WatchRead; onDone: () 
       notify_price: values.notify_price,
       notify_content: values.notify_content,
       notify_removed: values.notify_removed,
+      // Завжди, і `null` теж: форма показує поточний стан порога цілком, тож
+      // порожнє поле означає саме «прибрати», а не «не чіпати». Це єдине поле
+      // `PATCH`, де `null` щось означає (`WatchUpdate.changes()` на бекенді).
+      target_price: values.target_price,
     });
 
     if (result.ok) {
@@ -116,7 +123,18 @@ export function WatchEditForm({ watch, onDone }: { watch: WatchRead; onDone: () 
           />
         </FieldGroup>
 
-        <NotifyFields />
+        {/*
+          Валюта підпису — та, в якій лежить сам поріг (`target_currency`), а не
+          поточна валюта оголошення: коли продавець перевиставив оголошення в
+          іншій валюті, ці двоє розходяться, і `listing.currency` підписала б
+          старе число новою валютою.
+        */}
+        <NotifyFields
+          currency={targetPriceCurrency({
+            targetCurrency: watch.target_currency,
+            listingCurrency: watch.listing.currency,
+          })}
+        />
 
         <div className="flex flex-wrap gap-2">
           <Button type="submit" disabled={isSubmitting}>

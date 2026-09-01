@@ -26,16 +26,22 @@
 збідненням діагностики. Так само в `email.py`, `telegram.py` і `webpush.py` —
 це один клас проблеми, а не три.
 
-**Групування — свідомо ні (поки що).** Десяток окремих листів за хвилину — це
-пряма дорога в спам, і правильна відповідь — збирати кілька подій в один лист.
-Але межа доставки (задача 441) передає рівно одну подію в `send()`, і зібрати
-пачку можна тільки змінивши модель доставки. Тому тут — жорсткіший темп
-(`EMAIL_MIN_INTERVAL_PER_ADDRESS_SECONDS`, `max_messages_per_run` = 3 проти 10
-у Telegram), а групування описане як наступний крок у README.
+**Групування — і це єдиний канал, який його робить.** Десяток окремих листів за
+хвилину — пряма дорога в спам: фільтри реагують саме на частоту, а не на
+обсяг. Тому пошта оголошує `max_events_per_message` більше за одиницю, і
+доставка віддає їй пачку подій, зібрану за прохід (`app/services/delivery.py`).
+Решта трьох каналів лишає одиницю й отримує рівно те, що отримувала завжди
+(`app/channels/base.py`).
+
+**Темп це не послабило.** `max_messages_per_run` рахує листи, а не події: три
+листи лишаються трьома листами, і пауза між ними — та сама
+(`EMAIL_MIN_INTERVAL_PER_ADDRESS_SECONDS`, 5 с проти 1.5 с у Telegram).
+Змінилося лише те, скільки новинок вміщається в ті самі три листи.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
 from app.channels.base import NotificationPayload
@@ -47,12 +53,13 @@ from app.channels.errors import (
 from app.core.config import settings
 from app.mail import (
     PHOTO_SIZE,
+    LetterEvent,
     MailConfigError,
     MailError,
     MailNotConfiguredError,
     MailRejectedError,
     MailSender,
-    build_listing_email,
+    build_digest_email,
     unsubscribe_url,
 )
 from app.models import ChannelType, NotificationChannel
@@ -70,34 +77,49 @@ class EmailChannelSender:
 
     @property
     def max_messages_per_run(self) -> int:
-        """Стеля на адресу за прохід — нижча за телеграмну; див. докстрінг модуля."""
+        """Стеля **листів** на адресу за прохід — нижча за телеграмну.
+
+        Саме листів, а не подій: інакше групування стало б способом обійти
+        темп, а темп тут і є захист репутації домену (див. докстрінг модуля).
+        """
         return settings.email_max_messages_per_address_per_run
+
+    @property
+    def max_events_per_message(self) -> int:
+        """Скільки подій складається в один лист — єдине місце, де це > 1."""
+        return settings.email_max_events_per_message
 
     def destination(self, channel: NotificationChannel) -> str | None:
         return channel_email(channel)
 
-    async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:
+    async def send(
+        self, channel: NotificationChannel, batch: Sequence[NotificationPayload]
+    ) -> None:
         address = channel_email(channel)
         token = channel_unsubscribe_token(channel)
         if address is None or token is None:
             # pragma: no cover — доставка звіряє destination() до send()
             raise ChannelSendError("Канал не має підтвердженої поштової адреси")
 
-        view = build_listing_view(
-            payload.listing,
-            source_name=payload.source_name,
-            source_kind=payload.source_kind,
-            photo_url=payload.photo_url,
-            description_limit=settings.email_description_max_chars,
-            photo_size=PHOTO_SIZE,
-        )
-        message = build_listing_email(
-            address,
-            view,
-            unsubscribe_url=unsubscribe_url(token),
-            event_type=payload.type,
-            price_shift=payload.price_shift,
-        )
+        events = [
+            LetterEvent(
+                view=build_listing_view(
+                    payload.listing,
+                    source_name=payload.source_name,
+                    source_kind=payload.source_kind,
+                    photo_url=payload.photo_url,
+                    description_limit=settings.email_description_max_chars,
+                    photo_size=PHOTO_SIZE,
+                ),
+                event_type=payload.type,
+                price_drop=payload.price_drop,
+                price_shift=payload.price_shift,
+            )
+            for payload in batch
+        ]
+        # Пачка з однієї події складається в той самий лист, що й до
+        # групування, — це гарантує сам білдер (`app/mail/messages.py`).
+        message = build_digest_email(address, events, unsubscribe_url=unsubscribe_url(token))
         try:
             await self._sender.send(message)
         except MailRejectedError as exc:

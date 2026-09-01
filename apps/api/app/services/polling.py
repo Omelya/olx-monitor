@@ -62,6 +62,19 @@ type, event_key)` на `notifications`: конфлікт на цьому інд�
 лише повідомляє `app/services/price_drop.py`, що саме змінилося в записаних
 оголошеннях, а кому й за яким порогом писати — вирішує той модуль.
 
+Окремо — **виключні слова фільтра відсіюються ще до всього цього**. Це не
+шостий рубіж новизни, а інша вісь: рубежі вирішують «нове чи вже бачили»,
+мінус-слова — «взагалі не наше». В API OLX такого параметра немає (спроба
+віддати його в запит поверне 400), тому відсів робиться на нашому боці, між
+`_fetch` і `_store` — `app/services/exclusions.py`.
+
+⚠️ **Наслідок, який варто знати:** відсіяне оголошення не потрапляє в
+`listings` цим проходом узагалі — не лише в `filter_matches`. Порядок тут
+навмисний: писати в базу те, чого цей фільтр однаково не побачить, означає
+платити за чуже сміття записом і хешуванням фото. Оголошення не зникає з бази
+назавжди — його збереже прохід будь-якого іншого фільтра, який його бачить, і
+тоді ж воно отримає і знімки, і перевірку на перепост.
+
 Окремо — **`last_checked_at` оновлюється завжди**, навіть коли запит упав.
 Інакше фільтр із помилкою одразу знову потрапляв би у вибірку «кому пора» і
 крутився б без пауз. Пом'якшення при постійних невдачах — `FilterBackoff`
@@ -72,6 +85,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -85,10 +99,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.dedup import DuplicateDetector
-from app.models import Filter, FilterMatch, Listing, Notification, NotificationType, User
-from app.olx import MAX_LIMIT, Offer, OlxBlockedError, OlxError, SearchPage, ShouldContinue
+from app.models import (
+    Filter,
+    FilterMatch,
+    Listing,
+    Notification,
+    NotificationType,
+    PollRun,
+    PollRunStatus,
+    User,
+)
+from app.olx import (
+    MAX_LIMIT,
+    Offer,
+    OlxBlockedError,
+    OlxError,
+    OlxRequestStats,
+    SearchPage,
+    ShouldContinue,
+)
 from app.schemas.filter import FilterParams, SortBy
+from app.services.exclusions import matched_exclusion
 from app.services.listings import ListingStore, StoredListing
+from app.services.poll_runs import elapsed_ms, record_poll_runs
 from app.services.price_drop import PriceDropNotifier
 
 logger = logging.getLogger(__name__)
@@ -162,6 +195,15 @@ class OlxSearcher(Protocol):
     нічого не треба.
     """
 
+    @property
+    def stats(self) -> OlxRequestStats:
+        """Лічильники походів клієнта: запити, 403, ретраї.
+
+        Прохід знімає з них два зрізи — до й після — і різницю кладе в
+        `poll_runs`. Сам клієнт нічого не агрегує (`app/olx/client.py`).
+        """
+        ...
+
     def iter_search(
         self,
         params: FilterParams,
@@ -218,6 +260,35 @@ class FilterPoller:
         self._prices = PriceDropNotifier(session)
 
     async def poll(self, filter_id: int) -> PollResult:
+        """Прохід по фільтру — і рядок у `poll_runs` про те, як він минув.
+
+        Телеметрія тут, а не в задачі, з того самого поділу, що й усе інше в
+        цьому файлі: сервіс знає про сам похід і його підсумок, задача — про
+        координацію (лок, слот, бекоф) і пише свої рядки сама.
+        """
+        started_at = datetime.now(UTC)
+        before = self._olx.stats
+        try:
+            result = await self._poll(filter_id)
+        except Exception as exc:
+            # Несподіваний збій — теж похід, і саме він найдорожчий для вимірів:
+            # без рядка систематична поламка виглядала б як «проходів не було»,
+            # тобто стовідсотковий успіх. Виняток іде далі, гучно, як і раніше;
+            # транзакція в цей момент може бути в стані abort, тому спершу
+            # відкіт — і його власний збій не має підмінити собою причину.
+            with suppress(SQLAlchemyError):
+                await self._session.rollback()
+            crashed = PollResult(
+                filter_id=filter_id,
+                status=PollStatus.FAILED,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            await self._record(crashed, started_at=started_at, stats=self._olx.stats.since(before))
+            raise
+        await self._record(result, started_at=started_at, stats=self._olx.stats.since(before))
+        return result
+
+    async def _poll(self, filter_id: int) -> PollResult:
         instance = await self._load(filter_id)
         if instance is None:
             logger.info("Фільтр %s вимкнений або не існує — не опитую", filter_id)
@@ -242,6 +313,11 @@ class FilterPoller:
             logger.warning("Фільтр %s: опитування не вдалося. %s", instance.id, exc)
             return await self._fail(instance, str(exc), seeding)
 
+        # Шов між «сходили» і «записали»: усе, що зачепило виключне слово, для
+        # цього фільтра не існує — і не доходить ні до `listings`, ні до
+        # `filter_matches`.
+        offers = self._drop_excluded(instance, offers)
+
         try:
             return await self._store(instance, offers, pages=pages, seeding=seeding)
         except SQLAlchemyError as exc:
@@ -252,6 +328,44 @@ class FilterPoller:
             logger.exception("Фільтр %s: не вдалося зберегти видачу", instance.id)
             await self._session.rollback()
             return await self._fail(instance, f"збій запису: {exc}", seeding)
+
+    async def _record(
+        self, result: PollResult, *, started_at: datetime, stats: OlxRequestStats
+    ) -> None:
+        """Слід проходу в `poll_runs`.
+
+        Збій запису сюди не долітає: `record_poll_runs` пише попередження й
+        повертає `False` — телеметрія не має права ламати похід
+        (`app/services/poll_runs.py`).
+        """
+        finished_at = datetime.now(UTC)
+        await record_poll_runs(
+            self._session,
+            PollRun(
+                filter_id=result.filter_id,
+                # Значення збігаються за текстом; ширший тип БД знає ще й
+                # `busy`, якого сервіс не повертає ніколи.
+                status=PollRunStatus(result.status.value),
+                started_at=started_at,
+                finished_at=finished_at,
+                duration_ms=elapsed_ms(started_at, finished_at),
+                seeding=result.seeding,
+                pages=result.pages,
+                offers=result.offers,
+                listings_created=result.listings_created,
+                listings_changed=result.listings_changed,
+                matches=result.matches,
+                notifications=result.notifications,
+                duplicates=result.duplicates,
+                suppressed=result.suppressed,
+                price_drops=result.price_drops,
+                interval_seconds=result.interval_seconds,
+                requests=stats.requests,
+                blocked=stats.blocked,
+                retries=stats.retries,
+                error=result.error,
+            ),
+        )
 
     # ─────────────────────────────── читання ───────────────────────────────
 
@@ -346,6 +460,40 @@ class FilterPoller:
                 .limit(1)
             )
         )
+
+    def _drop_excluded(self, instance: Filter, offers: Sequence[Offer]) -> list[Offer]:
+        """Викинути з видачі те, що зачепило виключне слово цього фільтра.
+
+        Синхронний метод серед асинхронних навмисно: у базу він не ходить —
+        мінус-слова вже лежать у самому фільтрі, а порівняння суто текстове
+        (`app/services/exclusions.py`).
+
+        Лог тут не зайвий і не гучний: без нього людина бачила б у підсумку
+        проходу менше оголошень, ніж їх було у видачі, без жодного пояснення —
+        а «фільтр мовчить» це найгірший стан, який тільки може бути тихим.
+        Пишемо лише коли справді щось відсіяли, і показуємо, яке саме слово
+        спрацювало: найчастіша помилка — мінус-слово, ширше, ніж здавалося.
+        """
+        if not instance.exclude_words:
+            return list(offers)
+
+        kept: list[Offer] = []
+        dropped: list[str] = []
+        for offer in offers:
+            word = matched_exclusion(instance.exclude_words, offer.title, offer.description)
+            if word is None:
+                kept.append(offer)
+            else:
+                dropped.append(f"{offer.id} («{word}»)")
+        if dropped:
+            logger.info(
+                "Фільтр %s: відсіяно виключними словами %s з %s — %s",
+                instance.id,
+                len(dropped),
+                len(offers),
+                ", ".join(dropped),
+            )
+        return kept
 
     # ─────────────────────────────── запис ───────────────────────────────
 

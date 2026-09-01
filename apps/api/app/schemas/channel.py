@@ -78,6 +78,15 @@ class NotificationChannelRead(BaseModel):
         ),
         examples=["https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…"],
     )
+    webhook_url: str | None = Field(
+        default=None,
+        description=(
+            "Адреса, на яку йде POST (лише для `type = webhook`).\n\n"
+            "⚠️ Секрет підпису сюди **не** входить і не входитиме: його "
+            "віддають рівно один раз, у відповіді на `POST /channels/webhook`."
+        ),
+        examples=["https://example.com/hooks/olx"],
+    )
     linked_at: datetime | None = Field(
         default=None,
         description="Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти",
@@ -333,3 +342,68 @@ class WebPushUnsubscribeResult(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [{"removed": True}]})
 
     removed: bool = Field(description="Чи існував канал із цим endpoint", examples=[True])
+
+
+class WebhookChannelCreate(BaseModel):
+    """Тіло `POST /channels/webhook` — куди слати.
+
+    Секрету тут немає навмисно: його генерує сервер (`app/webhook/signing.py`).
+    Користувач, якому дозволили принести свій рядок, приносить `123456`, і
+    підпис перестає щось доводити.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"url": "https://example.com/hooks/olx"}]}
+    )
+
+    url: AnyHttpUrl = Field(
+        description=(
+            "Адреса приймача. Тільки `https://` (виняток — локальний стенд із "
+            "`WEBHOOK_ALLOW_HTTP=true`).\n\n"
+            "⚠️ Адреса має вести назовні. `localhost`, приватні діапазони, "
+            "link-local (сюди ж метадані хмари) та імена без домену "
+            "відхиляються — і при створенні, і перед кожною відправкою."
+        ),
+        max_length=_ENDPOINT_MAX_LENGTH,
+    )
+
+
+class WebhookChannelCreated(BaseModel):
+    """Відповідь `POST /channels/webhook` — **єдине місце, де видно секрет**.
+
+    Окрема схема, а не `NotificationChannelRead` із зайвим полем: секрет
+    показується один раз і ніколи більше, тож тип відповіді має відрізнятися
+    від типу, який віддають на читання. Інакше рано чи пізно хтось віддав би
+    цю схему зі списку каналів.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "channel": {
+                        "id": 7,
+                        "type": "webhook",
+                        "is_active": True,
+                        "webhook_url": "https://example.com/hooks/olx",
+                        "created_at": "2026-08-31T18:30:00Z",
+                    },
+                    "secret": "Yx8n2Qd1s5Vb7Kc0Rt3Zp6Lm9Wf4Hj2Ag5Ne8Bu1Co",
+                }
+            ]
+        }
+    )
+
+    channel: NotificationChannelRead = Field(description="Створений канал")
+    secret: str = Field(
+        description=(
+            "Секрет підпису. **Показується один раз** — збережіть його зараз.\n\n"
+            "Ним підписується тіло кожного запиту: заголовок "
+            "`X-Webhook-Signature: sha256=<hex>` — це HMAC-SHA256 від рядка "
+            "`<X-Webhook-Timestamp>.<тіло>`. Порівнюйте його порівнянням за "
+            "сталий час і відкидайте запити зі старою міткою часу.\n\n"
+            "Загубили — повторіть цей же запит із тією самою адресою: секрет "
+            "обернеться, канал лишиться той самий."
+        ),
+        examples=["Yx8n2Qd1s5Vb7Kc0Rt3Zp6Lm9Wf4Hj2Ag5Ne8Bu1Co"],
+    )

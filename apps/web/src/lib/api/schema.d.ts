@@ -678,6 +678,34 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/channels/webhook": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підключити вебхук
+     * @description Одна подія — один `POST` на вказану адресу, з тілом JSON і підписом `X-Webhook-Signature`.
+     *
+     *     **Секрет у відповіді видно один раз.** Далі його не віддає жоден маршрут: `GET /channels` показує лише `webhook_url`. Загубили — повторіть цей запит із тією самою адресою: канал лишиться той самий, а секрет обернеться.
+     *
+     *     **Ідемпотентно за адресою**, як і підписка push за `endpoint`: той самий URL не заводить другий канал і вмикає наявний назад, якщо його було вимкнено.
+     *
+     *     ⚠️ Адреса має вести **назовні**: `localhost`, приватні діапазони, link-local (зокрема метадані хмари) та імена без домену дають `422` з кодом `webhook_url_private_host`. Перевірка повторюється перед кожною відправкою, бо запис у DNS міняють коли завгодно.
+     *
+     *     ⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом `email_not_verified`. Лист замовляється в `POST /me/email/verification`. Вимога стосується лише створення каналу — перевірити, вимкнути чи від'єднати наявний можна й без підтвердження.
+     */
+    post: operations["connect_webhook"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/channels/{channel_id}/test": {
     parameters: {
       query?: never;
@@ -689,7 +717,7 @@ export interface paths {
     put?: never;
     /**
      * Надіслати тестове повідомлення
-     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для всіх трьох каналів: у Telegram піде повідомлення, на пошту — лист, у браузер — push.
+     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для всіх чотирьох каналів: у Telegram піде повідомлення, на пошту — лист, у браузер — push, на вебхук — підписаний POST із `event.type = "test"`.
      *
      *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота, відмову поштового сервера або протухлу підписку.
      *
@@ -732,14 +760,20 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Історія своїх сповіщень
-     * @description Що ми надсилали цьому користувачеві — найновіші згори, зі сторінками.
+     * Оголошення, за якими нам було що сказати
+     * @description Рядок на **оголошення**, а не на сповіщення: остання зміна згори, найсвіжіші оголошення першими. Оголошення, у якому тричі впала ціна, — це одна картка з останнім падінням і `events_total: 3`, а не три картки поспіль. Усі три події видно за посиланням `GET /notifications/listings/{listing_id}`.
      *
-     *     У кожному рядку два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне чи знято, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
+     *     **Порядок — за останньою зміною**, спаданням. Оголошення, знайдене місяць тому, але подешевшале сьогодні, стоїть вище за вчорашню знахідку, у якій відтоді нічого не сталося.
      *
-     *     Типів події шість, і `type` їх розрізняє. Від **фільтра**: `new_listing` — знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Від **стеження** за окремим оголошенням: `price_change` (ціна змінилася в будь-який бік), `content_change` (заголовок або опис), `listing_removed` (зняли з OLX — перевірка триває ще 24 години) і `listing_restored` (повернулося за цей час).
+     *     ⚠️ **`limit`, `offset` і `total` рахують оголошення.** `limit=20` — це двадцять карток, скільки б подій за кожною не стояло.
+     *
+     *     Сам рядок — це остання подія оголошення з усіма її подробицями. У ньому два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне, знято чи заархівовано, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
+     *
+     *     Типів події шість, і `type` їх розрізняє. Від **фільтра**: `new_listing` — знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Від **стеження** за окремим оголошенням: `price_change` (ціна змінилася в будь-який бік), `content_change` (заголовок або опис), `listing_removed` (зняли з OLX — перевіряємо ще якийсь час, скільки саме каже `removed_grace_period_seconds` у самому рядку) і `listing_restored` (повернулося за цей час).
      *
      *     У подій про ціну (`price_drop` і `price_change`) у рядку є блок `price_drop` з обома цінами — тими самими, що поїхали в канал. ⚠️ Тип події — це те, **про що ми сповістили**, а `price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не надсилалося.
+     *
+     *     🔴 **Фільтри за подією (`type`, `changed`, `delivery_status`, `filter_id`) відбирають оголошення, у якого є хоч одна підхожа подія** — і показують у ньому останню **з підхожих**, а не останню взагалі. `events_total` рахує теж лише підхожі, тобто збігається з `total` повної історії цього оголошення. Так `type=price_drop` віддає все, що колись дешевшало, навіть якщо потім оголошення зняли.
      *
      *     Ціна «на момент сповіщення» береться з найсвіжішого зліпка (`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.
      *
@@ -748,6 +782,34 @@ export interface paths {
      *     Чужі сповіщення не видно ніяк: власник входить у `WHERE` запиту.
      */
     get: operations["list_notifications"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/notifications/listings/{listing_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Повна історія одного оголошення
+     * @description Усі події за одним оголошенням — рядок на подію, найновіші згори, зі сторінками. Це розгортання рядка зі списку: те, що там згорнуто в «остання зміна + `events_total`», тут лежить повністю.
+     *
+     *     Фільтрів тут немає навмисно — людина прийшла подивитися **все**, що з оголошенням відбувалося. `limit` і `offset` рахують події.
+     *
+     *     `listing_id` — ідентифікатор у **нашій** базі (`listing.id` з рядка списку), а не `olx_id`.
+     *
+     *     Рядок влаштований так само, як у списку: два зрізи оголошення, блок `price_drop` у подій про ціну, `deliveries` по каналах.
+     *
+     *     ⚠️ **Оголошення, про яке цьому користувачеві не писали, — 404, а не порожня сторінка.** Порожня сторінка читалася б як «подій поки немає», хоч насправді цього оголошення в історії немає й не буде. Відповідь однакова і для чужого оголошення, і для неіснуючого: інакше перебором id можна було б скласти каталог чужої історії.
+     */
+    get: operations["listing_notifications"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1213,7 +1275,7 @@ export interface components {
      * @description Транспорт доставки сповіщень.
      * @enum {string}
      */
-    ChannelType: "telegram" | "email" | "webpush";
+    ChannelType: "telegram" | "email" | "webpush" | "webhook";
     /**
      * CityList
      * @description Відповідь `GET /dictionaries/regions/{region_id}/cities`.
@@ -1600,6 +1662,10 @@ export interface components {
      * @description Тіло `POST /filters`.
      * @example {
      *       "check_interval_seconds": 300,
+     *       "exclude_words": [
+     *         "на запчастини",
+     *         "не робочий"
+     *       ],
      *       "is_active": true,
      *       "name": "iPhone 15 у Києві до 20 000",
      *       "params": {
@@ -1608,7 +1674,8 @@ export interface components {
      *         "currency": "UAH",
      *         "price_to": 20000,
      *         "query": "iphone 15"
-     *       }
+     *       },
+     *       "price_drop_min_percent": "10.00"
      *     }
      */
     FilterCreate: {
@@ -1619,6 +1686,26 @@ export interface components {
        */
       name: string;
       params: components["schemas"]["FilterParams"];
+      /**
+       * Exclude Words
+       * @description Мінус-слова: оголошення, у **назві або описі** якого зустрілося будь-яке з них, цей фільтр не побачить.
+       *
+       *     ⚠️ Це **наш** фільтр, а не параметр OLX — у їхньому API мінус-слів немає, тому відсів іде вже по отриманій видачі. Саме тому поле лежить поруч із `params`, а не всередині них.
+       *
+       *     Збіг — **за цілим словом** і без урахування регістру: «ігри» не зачепить «тигри», але «Настільні ІГРИ» відсіє. Словоформи не розкриваються: щоб прибрати й «ігор», впишіть її окремо. Пробіл усередині — це фраза: «на запчастини» спрацює лише там, де ці два слова стоять поруч.
+       *
+       *     Зберігається в нижньому регістрі, без повторів; максимум 50 слів по 50 символів.
+       * @example [
+       *       "на запчастини",
+       *       "не робочий",
+       *       "розбитий"
+       *     ]
+       */
+      exclude_words?: string[];
+      /** Price Drop Min Percent */
+      price_drop_min_percent?: (number | string) | null;
+      /** Price Drop Min Amount */
+      price_drop_min_amount?: (number | string) | null;
       /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди. Мінімум 180 — в OLX ходимо консервативно.
@@ -1866,6 +1953,27 @@ export interface components {
       /** @description Параметри пошуку OLX */
       params: components["schemas"]["FilterParams"];
       /**
+       * Exclude Words
+       * @description Мінус-слова фільтра — у нижньому регістрі й без повторів, як їх зберегла валідація. Відсів за ними робить воркер уже по отриманій видачі OLX, тому в `params` (тобто в запиті до OLX) їх немає й бути не може.
+       * @example [
+       *       "на запчастини",
+       *       "не робочий"
+       *     ]
+       */
+      exclude_words: string[];
+      /**
+       * Price Drop Min Percent
+       * @description Власний поріг зниження у відсотках. `null` — діє дефолт сервісу (той самий, що й до появи цього поля).
+       * @example 10.00
+       */
+      price_drop_min_percent: string | null;
+      /**
+       * Price Drop Min Amount
+       * @description Власний поріг зниження в грошах, у валюті оголошення. `null` — діє дефолт сервісу. Спрацьовує **будь-який** із двох порогів.
+       * @example 1000.00
+       */
+      price_drop_min_amount: string | null;
+      /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди
        * @example 300
@@ -1911,15 +2019,27 @@ export interface components {
      *     `check_interval_seconds`/`is_active` **повертаються до значень за
      *     замовчуванням** (300 с і `true`). Щоб просто увімкнути або вимкнути фільтр,
      *     існує `PATCH /filters/{filter_id}/active` — він не потребує знання решти полів.
+     *
+     *     ⚠️ `exclude_words` живе за тим самим правилом: не передане поле означає
+     *     **порожній список**, тобто «виключних слів більше немає». Це не окремішня
+     *     примха, а та сама семантика PUT, і форма на вебі завжди шле повний список.
+     *
+     *     Так само й пороги зниження ціни: не передане поле означає `null`, тобто
+     *     «дефолт сервісу». Тут семантика PUT нічого не псує — навпаки, збігається з
+     *     формою, де порожнє поле й означає «як у всіх».
      * @example {
      *       "check_interval_seconds": 600,
+     *       "exclude_words": [
+     *         "на запчастини"
+     *       ],
      *       "is_active": true,
      *       "name": "iPhone 15 Pro у Києві",
      *       "params": {
      *         "category_id": 85,
      *         "city_id": 268,
      *         "query": "iphone 15 pro"
-     *       }
+     *       },
+     *       "price_drop_min_percent": "10.00"
      *     }
      */
     FilterUpdate: {
@@ -1930,6 +2050,26 @@ export interface components {
        */
       name: string;
       params: components["schemas"]["FilterParams"];
+      /**
+       * Exclude Words
+       * @description Мінус-слова: оголошення, у **назві або описі** якого зустрілося будь-яке з них, цей фільтр не побачить.
+       *
+       *     ⚠️ Це **наш** фільтр, а не параметр OLX — у їхньому API мінус-слів немає, тому відсів іде вже по отриманій видачі. Саме тому поле лежить поруч із `params`, а не всередині них.
+       *
+       *     Збіг — **за цілим словом** і без урахування регістру: «ігри» не зачепить «тигри», але «Настільні ІГРИ» відсіє. Словоформи не розкриваються: щоб прибрати й «ігор», впишіть її окремо. Пробіл усередині — це фраза: «на запчастини» спрацює лише там, де ці два слова стоять поруч.
+       *
+       *     Зберігається в нижньому регістрі, без повторів; максимум 50 слів по 50 символів.
+       * @example [
+       *       "на запчастини",
+       *       "не робочий",
+       *       "розбитий"
+       *     ]
+       */
+      exclude_words?: string[];
+      /** Price Drop Min Percent */
+      price_drop_min_percent?: (number | string) | null;
+      /** Price Drop Min Amount */
+      price_drop_min_amount?: (number | string) | null;
       /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди. Мінімум 180 — в OLX ходимо консервативно.
@@ -2018,6 +2158,7 @@ export interface components {
       components: {
         [key: string]: components["schemas"]["ComponentHealth"];
       };
+      polling?: components["schemas"]["PollingHealth"] | null;
     };
     /**
      * ItemState
@@ -2033,13 +2174,29 @@ export interface components {
     ListingChange: "any" | "price" | "description";
     /**
      * ListingStatus
-     * @description Стан оголошення на боці OLX.
+     * @description Стан оголошення на боці OLX — і в нашому життєвому циклі.
      *
      *     `unknown` — коли перевірку зробити не вдалося (мережа, 5xx, бан):
      *     це не те саме, що «знято», і затирати ним `removed` не можна.
+     *
+     *     Повний цикл рядка (`app/services/lifecycle.py`)::
+     *
+     *         active ──(410 від OLX)─→ removed ──(+2 тижні)─→ archived ──(+3 міс.)─→ DELETE
+     *            ↑                                               │
+     *            └───────────(оголошення повернулось в OLX)──────┘
+     *
+     *     ⚠️ **`archived` — не «глибше removed», а межа персональних даних.** Перехід
+     *     у нього стирає `seller_name` і залишки `raw` (§12.1): рівно через це
+     *     видалення рядка через три місяці стає питанням місця на диску, а не права.
+     *     Решта — назва, ціна, історія змін, збіги з фільтрами — лишається читною.
+     *
+     *     ⚠️ **`unknown` в архів не веде і вести не може.** Він означає «перевірку
+     *     зробити не вдалося», а не «зникло»: бан або 5xx, що протривали два тижні,
+     *     інакше стерли б дані живих оголошень. В архів дозріває лише `removed`,
+     *     у якого є чесний `removed_at` від 410.
      * @enum {string}
      */
-    ListingStatus: "active" | "removed" | "unknown";
+    ListingStatus: "active" | "removed" | "unknown" | "archived";
     /**
      * LoginRequest
      * @description Тіло `POST /auth/login`.
@@ -2136,6 +2293,14 @@ export interface components {
        * @example https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…
        */
       webpush_endpoint?: string | null;
+      /**
+       * Webhook Url
+       * @description Адреса, на яку йде POST (лише для `type = webhook`).
+       *
+       *     ⚠️ Секрет підпису сюди **не** входить і не входитиме: його віддають рівно один раз, у відповіді на `POST /channels/webhook`.
+       * @example https://example.com/hooks/olx
+       */
+      webhook_url?: string | null;
       /**
        * Linked At
        * @description Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти
@@ -2241,6 +2406,8 @@ export interface components {
       photo_url?: string | null;
       /**
        * @description Стан на боці OLX: `active` — ще продається, `removed` — знято, `unknown` — перевірити не вдалося.
+       *
+       *     `archived` — знято достатньо давно, щоб ми прибрали з рядка персональні дані продавця. Це **не** «глибше знято»: оголошення так само не продається, просто його вже не перевіряють, а ім'я продавця й сирі дані OLX з нього вичищені. Назва, ціна й історія змін лишаються читними.
        * @example active
        */
       status: components["schemas"]["ListingStatus"];
@@ -2263,8 +2430,187 @@ export interface components {
       currency?: string | null;
     };
     /**
+     * NotificationListingPage
+     * @description Сторінка згрупованого списку — рядок на **оголошення**.
+     *
+     *     ⚠️ `limit`/`offset`/`total` тут рахують **оголошення**, а не сповіщення.
+     *     Оголошення з трьома змінами ціни займає в цій сторінці один рядок і одну
+     *     одиницю в `total`; три його події видно лише в повній історії оголошення.
+     *     Інакше `limit=20` означало б «двадцять рядків, з яких скільки завгодно про
+     *     одне й те саме», і гортання давало б різну кількість карток на сторінці.
+     * @example {
+     *       "has_more": false,
+     *       "items": [],
+     *       "limit": 20,
+     *       "offset": 0,
+     *       "total": 0
+     *     }
+     */
+    NotificationListingPage: {
+      /**
+       * Items
+       * @description Оголошення, найновіша зміна згори — рядок на оголошення
+       */
+      items: components["schemas"]["NotificationListingRead"][];
+      /**
+       * Total
+       * @description Скільки всього **оголошень** підходить під фільтри
+       * @example 42
+       */
+      total: number;
+      /**
+       * Limit
+       * @description Скільки оголошень просили
+       * @example 20
+       */
+      limit: number;
+      /**
+       * Offset
+       * @description Скільки оголошень пропустили
+       * @example 0
+       */
+      offset: number;
+      /**
+       * Has More
+       * @description Чи є ще оголошення далі
+       * @example true
+       */
+      has_more: boolean;
+    };
+    /**
+     * NotificationListingRead
+     * @description Рядок **згрупованого** списку: оголошення та його остання зміна.
+     *
+     *     Це звичайний рядок історії — остання подія оголошення з усіма її
+     *     подробицями — плюс `events_total`. Окремої «згорнутої» схеми немає
+     *     навмисно: користувач у списку бачить рівно те, що побачить і в історії
+     *     оголошення, і клієнту не доводиться мати два розбори одного й того самого.
+     *
+     *     ⚠️ **«Остання» тут означає «остання з тих, що пройшли фільтри».** Фільтри
+     *     за подією (`type`, `changed`, `delivery_status`) відбирають оголошення, у
+     *     яких є **хоч одна** підхожа подія, і показують останню саме з них — див.
+     *     докстрінг `NotificationService.history`. Без фільтрів це просто остання
+     *     подія оголошення.
+     * @example {
+     *       "created_at": "2026-08-13T18:30:00Z",
+     *       "currency_at_notification": "UAH",
+     *       "deliveries": [
+     *         {
+     *           "channel_id": 3,
+     *           "channel_type": "telegram",
+     *           "sent_at": "2026-08-13T18:30:04Z",
+     *           "status": "sent"
+     *         }
+     *       ],
+     *       "delivery_status": "sent",
+     *       "description_changed": false,
+     *       "id": 512,
+     *       "listing": {
+     *         "currency": "UAH",
+     *         "id": 142,
+     *         "olx_id": 930202706,
+     *         "price": "24000.00",
+     *         "status": "active",
+     *         "title": "iPhone 15 Pro 256GB",
+     *         "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
+     *       },
+     *       "price_at_notification": "25000.00",
+     *       "price_changed": true,
+     *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "source": {
+     *         "id": 7,
+     *         "kind": "filter",
+     *         "name": "iPhone 15 у Києві до 20 000"
+     *       },
+     *       "type": "new_listing"
+     *     }
+     */
+    NotificationListingRead: {
+      /**
+       * Id
+       * @description Ідентифікатор сповіщення
+       * @example 512
+       */
+      id: number;
+      /**
+       * Created At
+       * Format: date-time
+       * @description Коли сповіщення поставлено в чергу, тобто коли знайшли оголошення (UTC)
+       */
+      created_at: string;
+      /**
+       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)
+       * @example new_listing
+       */
+      type: components["schemas"]["NotificationType"];
+      /**
+       * @description **Підсумок** по всіх каналах: `pending` — хоч одна доставка ще в черзі, `sent` — хоч одна доїхала, `failed` — не доїхала жодна.
+       * @example sent
+       */
+      delivery_status: components["schemas"]["DeliveryStatus"];
+      /**
+       * Sent At
+       * @description Коли доставили вперше (UTC). `null` — ще нікуди не доставлено.
+       */
+      sent_at?: string | null;
+      /**
+       * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть канал», а не як помилку.
+       * @example no_channel
+       */
+      failure?: components["schemas"]["DeliveryFailure"] | null;
+      /**
+       * Deliveries
+       * @description Подробиці по кожному каналу — рядок на пару «подія × канал». Порожній список — подію ще не встигли розвести по каналах.
+       */
+      deliveries?: components["schemas"]["NotificationDeliveryRead"][];
+      /** @description Що породило подію: фільтр, який знайшов оголошення, або стеження за окремим оголошенням. Який саме — каже `source.kind`. */
+      source: components["schemas"]["NotificationSourceRef"];
+      /** @description Оголошення в поточному стані */
+      listing: components["schemas"]["NotificationListing"];
+      /**
+       * Price At Notification
+       * @description Ціна на момент сповіщення — з найсвіжішого зліпка не пізніше `created_at`. `null` — зліпків до цього моменту немає.
+       * @example 25000.00
+       */
+      price_at_notification?: string | null;
+      /**
+       * Currency At Notification
+       * @description Валюта на момент сповіщення
+       * @example UAH
+       */
+      currency_at_notification?: string | null;
+      /**
+       * Price Changed
+       * @description Ціна (або валюта) зараз відрізняється від ціни на момент сповіщення
+       * @example true
+       */
+      price_changed: boolean;
+      /**
+       * Description Changed
+       * @description Опис оголошення змінювався після сповіщення
+       * @example false
+       */
+      description_changed: boolean;
+      /** @description Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` (падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
+      price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
+      /**
+       * Removed Grace Period Seconds
+       * @description Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра.
+       *
+       *     `null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, яку дає саме ця подія («перевірятимемо ще 14 днів»), і в решти рядків історії їй немає чого означати. Поле існує, щоб клієнт писав це число з відповіді, а не зі своєї копії константи: дублікат розсинхронізується мовчки, і побачить це тільки користувач.
+       * @example 1209600
+       */
+      removed_grace_period_seconds?: number | null;
+      /**
+       * Events Total
+       * @description Скільки всього подій за цим оголошенням підходить під запит — тобто скільки рядків віддасть повна історія оголошення з тими самими фільтрами. `1` — клікати нема за чим, ця подія єдина.
+       * @example 3
+       */
+      events_total: number;
+    };
+    /**
      * NotificationPage
-     * @description Сторінка історії.
+     * @description Сторінка історії **одного оголошення** — рядок на подію.
      *
      *     Конверт, а не голий масив: без `total` неможливо ні показати «1–20 з 137»,
      *     ні зрозуміти, чи є куди гортати далі, — а другим запитом за лічильником
@@ -2487,8 +2833,8 @@ export interface components {
        * Removed Grace Period Seconds
        * @description Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра.
        *
-       *     `null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, яку дає саме ця подія («перевірятимемо ще 24 години»), і в решти рядків історії їй немає чого означати. Поле існує, щоб клієнт писав це число з відповіді, а не зі своєї копії константи: дублікат розсинхронізується мовчки, і побачить це тільки користувач.
-       * @example 86400
+       *     `null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, яку дає саме ця подія («перевірятимемо ще 14 днів»), і в решти рядків історії їй немає чого означати. Поле існує, щоб клієнт писав це число з відповіді, а не зі своєї копії константи: дублікат розсинхронізується мовчки, і побачить це тільки користувач.
+       * @example 1209600
        */
       removed_grace_period_seconds?: number | null;
     };
@@ -2606,6 +2952,47 @@ export interface components {
        * @example correct-horse-battery
        */
       new_password: string;
+    };
+    /**
+     * PollHealthState
+     * @description Що сторож думає про походи в OLX просто зараз.
+     * @enum {string}
+     */
+    PollHealthState: "unknown" | "ok" | "degraded";
+    /**
+     * PollingHealth
+     * @description Вердикт сторожа частки успішних походів в OLX — довідково, не діагноз.
+     */
+    PollingHealth: {
+      state: components["schemas"]["PollHealthState"];
+      /**
+       * Success Rate
+       * @description Частка успішних, 0…1
+       */
+      success_rate?: number | null;
+      /**
+       * Total
+       * @description Скільки слідів проходів було у вікні
+       */
+      total: number;
+      /** Window Minutes */
+      window_minutes: number;
+      /**
+       * Checked At
+       * Format: date-time
+       */
+      checked_at: string;
+      /**
+       * Changed At
+       * Format: date-time
+       * @description Відколи стан саме такий
+       */
+      changed_at: string;
+      /**
+       * Stale
+       * @description Сторож давно не оновлював вердикт — йому не можна вірити
+       */
+      stale: boolean;
     };
     /**
      * RefreshRequest
@@ -2820,6 +3207,7 @@ export interface components {
      *       "notify_content": true,
      *       "notify_price": true,
      *       "notify_removed": true,
+     *       "target_price": "20000.00",
      *       "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-pro-ID10X2ds.html"
      *     }
      */
@@ -2861,6 +3249,8 @@ export interface components {
        * @example true
        */
       notify_removed: boolean;
+      /** Target Price */
+      target_price?: (number | string) | null;
     };
     /**
      * WatchListing
@@ -2945,8 +3335,10 @@ export interface components {
      *       "notify_content": true,
      *       "notify_price": true,
      *       "notify_removed": true,
-     *       "removed_grace_period_seconds": 86400,
+     *       "removed_grace_period_seconds": 1209600,
      *       "status": "active",
+     *       "target_currency": "UAH",
+     *       "target_price": "20000.00",
      *       "updated_at": "2026-08-20T18:30:00Z"
      *     }
      */
@@ -2984,6 +3376,20 @@ export interface components {
        */
       notify_removed: boolean;
       /**
+       * Target Price
+       * @description Цільова ціна: поки ціна не вища за неї, зміни ціни доїжджають до людини; вище — мовчимо. `null` — порога немає, сповіщаємо про будь-яку зміну.
+       * @example 20000.00
+       */
+      target_price: string | null;
+      /**
+       * Target Currency
+       * @description Валюта цільової ціни — та, що була в оголошення, коли поріг задали. `null` рівно тоді, коли `null` і `target_price`.
+       *
+       *     Зберігається окремо навмисно: якщо продавець перевиставить оголошення в іншій валюті, поріг перестане бути порівнянним — і тоді він **не глушить нічого**, тобто людина побачить зміну, а не тишу.
+       * @example UAH
+       */
+      target_currency: string | null;
+      /**
        * Is Active
        * @description Чи перевіряє його воркер. `false` — людина призупинила.
        * @example true
@@ -3003,9 +3409,9 @@ export interface components {
        * Removed Grace Period Seconds
        * @description Скільки триває відстрочка після 410, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра. Однакове для всіх стежень і не залежить від статусу: це не властивість рядка, а правило сервісу.
        *
-       *     Поле існує заради тексту: `removed_at` каже, коли відстрочка почалася, але без її довжини клієнт не може написати «перевіряємо ще 24 години», не продублювавши число в себе. Дублікат — це розсинхрон, який видно лише користувачеві.
-       * @default 86400
-       * @example 86400
+       *     Поле існує заради тексту: `removed_at` каже, коли відстрочка почалася, але без її довжини клієнт не може написати «перевіряємо ще 14 днів», не продублювавши число в себе. Дублікат — це розсинхрон, який видно лише користувачеві.
+       * @default 1209600
+       * @example 1209600
        */
       removed_grace_period_seconds: number;
       /**
@@ -3047,6 +3453,13 @@ export interface components {
      *
      *     Не передане поле лишається як було; `null` не приймається — щоб «прибрати
      *     значення» і «не чіпати» не виглядали однаково.
+     *
+     *     ⚠️ **Виняток рівно один: `target_price`.** У нього «прибрати» — це окрема
+     *     дія, яку людина справді робить («більше не чекаю знижки, просто стеж»), і
+     *     виразити її нічим, крім `null`: числа зі значенням «порога немає» не існує,
+     *     а окремий прапорець `clear_target_price` був би другим способом сказати те
+     *     саме. Тому саме для цього поля `null` означає «прибрати», а «не чіпати» —
+     *     як і в решти, відсутність ключа. Розрізняє їх `changes()`.
      * @example {
      *       "check_interval_seconds": 21600
      *     }
@@ -3078,6 +3491,12 @@ export interface components {
        * @example false
        */
       is_active?: boolean | null;
+      /**
+       * Target Price
+       * @description Цільова ціна. `null` тут — **прибрати поріг** (єдине поле, де `null` щось означає); не передавати зовсім — лишити як було.
+       * @example 20000.00
+       */
+      target_price?: (number | string) | null;
     };
     /**
      * WebPushKeyRead
@@ -3169,6 +3588,60 @@ export interface components {
        * @example true
        */
       removed: boolean;
+    };
+    /**
+     * WebhookChannelCreate
+     * @description Тіло `POST /channels/webhook` — куди слати.
+     *
+     *     Секрету тут немає навмисно: його генерує сервер (`app/webhook/signing.py`).
+     *     Користувач, якому дозволили принести свій рядок, приносить `123456`, і
+     *     підпис перестає щось доводити.
+     * @example {
+     *       "url": "https://example.com/hooks/olx"
+     *     }
+     */
+    WebhookChannelCreate: {
+      /**
+       * Url
+       * Format: uri
+       * @description Адреса приймача. Тільки `https://` (виняток — локальний стенд із `WEBHOOK_ALLOW_HTTP=true`).
+       *
+       *     ⚠️ Адреса має вести назовні. `localhost`, приватні діапазони, link-local (сюди ж метадані хмари) та імена без домену відхиляються — і при створенні, і перед кожною відправкою.
+       */
+      url: string;
+    };
+    /**
+     * WebhookChannelCreated
+     * @description Відповідь `POST /channels/webhook` — **єдине місце, де видно секрет**.
+     *
+     *     Окрема схема, а не `NotificationChannelRead` із зайвим полем: секрет
+     *     показується один раз і ніколи більше, тож тип відповіді має відрізнятися
+     *     від типу, який віддають на читання. Інакше рано чи пізно хтось віддав би
+     *     цю схему зі списку каналів.
+     * @example {
+     *       "channel": {
+     *         "created_at": "2026-08-31T18:30:00Z",
+     *         "id": 7,
+     *         "is_active": true,
+     *         "type": "webhook",
+     *         "webhook_url": "https://example.com/hooks/olx"
+     *       },
+     *       "secret": "Yx8n2Qd1s5Vb7Kc0Rt3Zp6Lm9Wf4Hj2Ag5Ne8Bu1Co"
+     *     }
+     */
+    WebhookChannelCreated: {
+      /** @description Створений канал */
+      channel: components["schemas"]["NotificationChannelRead"];
+      /**
+       * Secret
+       * @description Секрет підпису. **Показується один раз** — збережіть його зараз.
+       *
+       *     Ним підписується тіло кожного запиту: заголовок `X-Webhook-Signature: sha256=<hex>` — це HMAC-SHA256 від рядка `<X-Webhook-Timestamp>.<тіло>`. Порівнюйте його порівнянням за сталий час і відкидайте запити зі старою міткою часу.
+       *
+       *     Загубили — повторіть цей же запит із тією самою адресою: секрет обернеться, канал лишиться той самий.
+       * @example Yx8n2Qd1s5Vb7Kc0Rt3Zp6Lm9Wf4Hj2Ag5Ne8Bu1Co
+       */
+      secret: string;
     };
   };
   responses: never;
@@ -5571,6 +6044,104 @@ export interface operations {
       };
     };
   };
+  connect_webhook: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebhookChannelCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebhookChannelCreated"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   send_channel_test: {
     parameters: {
       query?: never;
@@ -5783,27 +6354,114 @@ export interface operations {
   list_notifications: {
     parameters: {
       query?: {
-        /** @description Показати лише сповіщення цього фільтра. Чужий або неіснуючий id — **404**. */
+        /** @description Показати лише оголошення, знайдені цим фільтром. Чужий або неіснуючий id — **404**. */
         filter_id?: number | null;
         /**
-         * @description Тип події. Два належать **фільтрам**: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Чотири — **стеженням** за окремим оголошенням: `price_change` — ціна змінилася в будь-який бік (зокрема зросла), `content_change` — змінився заголовок або опис, `listing_removed` — оголошення зняли з OLX, `listing_restored` — воно повернулося протягом 24-годинної відстрочки.
+         * @description Тип події. Два належать **фільтрам**: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Чотири — **стеженням** за окремим оголошенням: `price_change` — ціна змінилася в будь-який бік (зокрема зросла), `content_change` — змінився заголовок або опис, `listing_removed` — оголошення зняли з OLX, `listing_restored` — воно повернулося протягом двотижневої відстрочки.
          *
-         *     ⚠️ Не плутати з `changed=price`: той відбирає рядки, де ціна змінилася **після** сповіщення й нікуди не надсилалася, а цей — ті, де сповіщення й було про зміну.
+         *     ⚠️ У згрупованому списку це фільтр **по оголошеннях**: віддаються ті, у яких є хоч одна така подія, і показана в них — остання **саме така**. `type=price_drop` не сховає оголошення тільки тому, що після падіння ціни його встигли зняти.
+         *
+         *     ⚠️ Не плутати з `changed=price`: той відбирає оголошення, де ціна змінилася **після** сповіщення й нікуди не надсилалася, а цей — ті, де сповіщення й було про зміну.
          */
         type?: components["schemas"]["NotificationType"] | null;
-        /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `unknown` — перевірити не вдалося. */
+        /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `archived` — знято давно, і персональні дані продавця з рядка вже вичищені (саме оголошення, його ціна й історія змін лишаються), `unknown` — перевірити не вдалося. */
         listing_status?: components["schemas"]["ListingStatus"] | null;
-        /** @description Лише ті оголошення, що змінилися після сповіщення: `price` — ціна або валюта, `description` — опис, `any` — будь-що з цього. */
+        /** @description Лише ті оголошення, що змінилися після сповіщення: `price` — ціна або валюта, `description` — опис, `any` — будь-що з цього. Як і `type`, у згрупованому списку відбирає оголошення, у якого є хоч одна така подія. */
         changed?: components["schemas"]["ListingChange"] | null;
-        /** @description Чим закінчилася доставка: `pending`, `sent` або `failed`. */
+        /** @description Чим закінчилася доставка: `pending`, `sent` або `failed`. Відбирає оголошення, у якого є хоч одна подія з таким статусом. */
         delivery_status?: components["schemas"]["DeliveryStatus"] | null;
-        /** @description Скільки рядків повернути */
+        /** @description Скільки оголошень повернути */
         limit?: number;
-        /** @description Скільки рядків пропустити */
+        /** @description Скільки оголошень пропустити */
         offset?: number;
       };
       header?: never;
       path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationListingPage"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  listing_notifications: {
+    parameters: {
+      query?: {
+        /** @description Скільки подій повернути */
+        limit?: number;
+        /** @description Скільки подій пропустити */
+        offset?: number;
+      };
+      header?: never;
+      path: {
+        /** @description Оголошення в **нашій** базі (`listing.id` з рядка списку), не `olx_id` */
+        listing_id: number;
+      };
       cookie?: never;
     };
     requestBody?: never;

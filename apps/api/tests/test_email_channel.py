@@ -13,6 +13,7 @@ Resend вона означає недійсний API-ключ, тобто на�
 from __future__ import annotations
 
 import smtplib
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -48,7 +49,9 @@ from app.models import (
     NotificationType,
     User,
 )
+from app.notifications import NBSP
 from app.services.delivery import NotificationDispatcher
+from app.services.price_drop import PriceDrop
 from app.telegram import TelegramSender
 from tests.conftest import auth_headers, create_user_with_tokens, error_code
 from tests.delivery_helpers import (
@@ -115,12 +118,14 @@ def test_temporarily_refused_recipient_is_retried() -> None:
 async def _send(channel: NotificationChannel, sender: EmailChannelSender, listing: Any) -> None:
     await sender.send(
         channel,
-        NotificationPayload(
-            type=NotificationType.NEW_LISTING,
-            listing=listing,
-            source_name="Фільтр",
-            source_kind=NotificationSourceKind.FILTER,
-        ),
+        [
+            NotificationPayload(
+                type=NotificationType.NEW_LISTING,
+                listing=listing,
+                source_name="Фільтр",
+                source_kind=NotificationSourceKind.FILTER,
+            )
+        ],
     )
 
 
@@ -241,12 +246,19 @@ async def test_user_with_telegram_and_email_gets_both(db_session: AsyncSession) 
 async def test_letters_are_capped_per_address_per_run(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Стеля на адресу нижча за телеграмну — решта поїде наступним циклом."""
+    """Стеля на адресу рахує **листи**, а не події, — і групування її не підняло.
+
+    Шість новинок, по дві в лист, стеля два листи: поїдуть чотири новинки
+    двома листами, решта дочекається наступного циклу. До групування той самий
+    тест давав два листи на дві новинки — стеля не змінилася, змінилося лише
+    те, скільки в неї вміщається.
+    """
     monkeypatch.setattr(settings, "email_max_messages_per_address_per_run", 2)
+    monkeypatch.setattr(settings, "email_max_events_per_message", 2)
     user = await make_user(db_session, "many@example.com")
     instance = await make_filter(db_session, user)
     await make_email_channel(db_session, user)
-    for index in range(4):
+    for index in range(6):
         listing = await make_listing(db_session, 5200 + index)
         await make_notification(db_session, user, instance, listing)
     transport = FakeMailTransport()
@@ -255,9 +267,9 @@ async def test_letters_are_capped_per_address_per_run(
         db_session, ChannelRegistry([email_sender(transport)])
     ).run()
 
-    assert report.sent == 2
-    assert report.postponed == 2
     assert len(transport.sent) == 2
+    assert report.sent == 4
+    assert report.postponed == 2
 
 
 # ──────────────────────────── тестовий лист (API) ────────────────────────────
@@ -380,3 +392,43 @@ async def test_successful_test_switches_the_channel_back_on(
 
     assert response.status_code == 200, response.text
     assert (await client.get("/channels", headers=headers)).json()[0]["is_active"] is True
+
+
+# ──────────────────────── падіння ціни доїжджає в лист ────────────────────────
+#
+# Подія «ціна впала» несе обидві ціни в собі (`app/services/price_drop.py`), і
+# канал зобов'язаний віддати їх білдеру. Довго не віддавав: `send()` передавав
+# лише `price_shift`, тобто подію стеження, а падіння у фільтра мовчки губилося
+# — лист про знижку показував одну поточну ціну замість двох.
+
+
+async def test_a_price_drop_reaches_the_letter_with_both_prices(
+    db_session: AsyncSession,
+) -> None:
+    """Канал не має губити `price_drop` дорогою до білдера."""
+    user = await make_user(db_session, "drop-mail@example.com")
+    channel = await make_email_channel(db_session, user)
+    listing = await make_listing(db_session, 5900)
+    transport = FakeMailTransport()
+
+    await email_sender(transport).send(
+        channel,
+        [
+            NotificationPayload(
+                type=NotificationType.PRICE_DROP,
+                listing=listing,
+                source_name="Смартфони",
+                source_kind=NotificationSourceKind.FILTER,
+                price_drop=PriceDrop(
+                    was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH"
+                ),
+            )
+        ],
+    )
+
+    letter = transport.last
+    for part in (letter.html, letter.text):
+        assert f"29{NBSP}500{NBSP}грн" in part
+        assert f"27{NBSP}800{NBSP}грн" in part
+        # Поточної ціни оголошення (25 000 грн) у листі немає: ціни — з події.
+        assert f"25{NBSP}000" not in part

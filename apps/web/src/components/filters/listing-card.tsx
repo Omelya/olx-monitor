@@ -4,6 +4,7 @@ import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import type { FilterListingRead } from "@/lib/api/types";
 import { formatMoney } from "@/lib/format";
+import { listingStatusLabel } from "@/lib/listings/status";
 
 /**
  * Одне оголошення у стрічці фільтра: фото, заголовок, ціна, стан і коли його
@@ -69,12 +70,17 @@ export function ListingCard({ item }: { item: FilterListingRead }) {
   );
 }
 
-/** Що з оголошенням зараз. Те саме, що в картці історії, — і словами тими самими. */
+/**
+ * Що з оголошенням зараз. Те саме, що в картці історії, — і словами тими
+ * самими, бо словник у них тепер спільний (`lib/listings/status.ts`).
+ *
+ * Доки тут стояв власний `if`, «те саме» трималося на домовленості — і
+ * зламалося на `archived`: новий стан падав у `else` й читався як «стан
+ * невідомий», хоч про архівне оголошення відомо все, крім імені продавця.
+ */
 function StatusBadge({ status }: { status: FilterListingRead["status"] }) {
-  if (status === "removed") {
-    return <Badge variant="destructive">Видалено</Badge>;
-  }
-  return <Badge variant="outline">Стан невідомий</Badge>;
+  const { label, variant } = listingStatusLabel(status);
+  return <Badge variant={variant}>{label}</Badge>;
 }
 
 /**

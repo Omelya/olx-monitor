@@ -2,7 +2,7 @@
 
 Три канали розповідають про ті самі чотири події, і без спільного місця вони
 розійшлися б: Telegram казав би «подорожчало», лист — «ціна змінилася», а push
-мовчав би про 24-годинну відстрочку. Тому тут — факти, а розмітка лишається
+мовчав би про двотижневу відстрочку. Тому тут — факти, а розмітка лишається
 поканальною, рівно як у `content.py`.
 
 **Чому не `PriceDrop`.** Той модуль про **фільтри**: у нього пороги проти
@@ -83,6 +83,23 @@ class Price:
     currency: str | None
 
 
+def prices_comparable(left: Price, right: Price) -> bool:
+    """Чи є що порівнювати: обидві ціни на місці й валюта та сама.
+
+    Єдине формулювання цього правила на весь сервіс. Його вже ділять три канали
+    через `PriceShift.comparable` (пошта, Telegram, push показують різницю рівно
+    тоді, коли вона є), а `PriceDrop.between()` відмовляється рахувати падіння
+    за тією ж умовою. Цільова ціна стеження — четвертий читач: «нижче 20 000 ₴»
+    не має сенсу для оголошення в доларах, і вирішувати це власним `if`-ом
+    означало б завести другий діалект того самого правила.
+
+    Функція, а не метод, саме тому: сторони порівняння не завжди «було» і
+    «стало». У порога це «ціна зараз» і «те, чого людина чекає», — не зміна в
+    часі, але та сама умова порівнянності.
+    """
+    return left.amount is not None and right.amount is not None and left.currency == right.currency
+
+
 @dataclass(frozen=True, slots=True)
 class PriceShift:
     """Зміна ціни в будь-який бік — те, чого `PriceDrop` навмисно не вміє.
@@ -108,11 +125,7 @@ class PriceShift:
     @property
     def comparable(self) -> bool:
         """Чи є що віднімати: обидві ціни на місці й валюта та сама."""
-        return (
-            self.was.amount is not None
-            and self.now.amount is not None
-            and not self.currency_changed
-        )
+        return prices_comparable(self.was, self.now)
 
     @property
     def amount(self) -> Decimal | None:
@@ -208,19 +221,33 @@ _WATCH_EVENTS: Final = frozenset(
 
 
 def format_grace_period() -> str:
-    """«24 години» — рівно стільки, скільки триватиме перевірка знятого.
+    """«14 днів» — рівно стільки, скільки триватиме перевірка знятого.
 
     ⚠️ Число береться з `REMOVED_GRACE_PERIOD`, а не пишеться в текст руками.
     Це обіцянка, яку сервіс дає людині в трьох каналах одночасно, і
     розсинхронізуватися з кодом, що її виконує, вона не має права: змінити
     відстрочку й забути про три рядки тексту — надто легко.
+
+    ⚠️ **Днями, коли їх ціле число.** Поки відстрочка тривала добу, «24 години»
+    читалися нормально; двотижневі «336 годин» людина мусила б ділити в голові.
+    Годинами лишається все, що на цілі дні не лягає, — щоб підрізана до 36 годин
+    відстрочка не перетворилася на брехливі «1 день».
     """
-    hours = int(REMOVED_GRACE_PERIOD.total_seconds() // 3600)
-    if hours % 10 == 1 and hours % 100 != 11:
-        return f"{hours} годину"
-    if hours % 10 in (2, 3, 4) and hours % 100 not in (12, 13, 14):
-        return f"{hours} години"
-    return f"{hours} годин"
+    total = REMOVED_GRACE_PERIOD.total_seconds()
+    days, remainder = divmod(int(total // 3600), 24)
+    if days and not remainder:
+        return f"{days} {_declension(days, 'день', 'дні', 'днів')}"
+    hours = int(total // 3600)
+    return f"{hours} {_declension(hours, 'годину', 'години', 'годин')}"
+
+
+def _declension(count: int, one: str, few: str, many: str) -> str:
+    """Українське відмінювання за числом — те саме правило, що в `apps/web`."""
+    if count % 10 == 1 and count % 100 != 11:
+        return one
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return few
+    return many
 
 
 #: Що сказати про кожну подію стеження — одним рядком, без розмітки.

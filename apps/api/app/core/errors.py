@@ -34,6 +34,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 # Імпорт саме модуля помилок, а не пакета `app.olx`: пакет тягне за собою
 # клієнт з httpx і розбір довідників, а тут потрібен лише клас винятку.
 from app.olx.errors import OlxLinkError
+from app.webhook.errors import WebhookUrlError
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +237,22 @@ def register_exception_handlers(app: FastAPI) -> None:
         `olx_link_not_an_offer` («скопійована сторінка пошуку») і
         `olx_link_foreign_country` («це польський OLX») лікуються по-різному, і
         одне повідомлення на обидва випадки не сказало б людині, що робити.
+        """
+        return _json_error(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.code, exc.message)
+
+    @app.exception_handler(WebhookUrlError)
+    async def _handle_webhook_url_error(_request: Request, exc: WebhookUrlError) -> JSONResponse:
+        """Непридатна адреса вебхука → 422 **зі своїм кодом на причину**.
+
+        Обробник, а не `APIError`-підклас, — тим самим прийомом і з тієї ж
+        причини, що `OlxLinkError` вище: `app/webhook/url.py` про HTTP не знає
+        нічого (`validate_url` — чиста функція), а перевірка хоста перед
+        відправкою взагалі виконується у воркері, де жодного запиту немає.
+
+        ⚠️ Коди не злипаються в спільне «недійсна адреса»: `webhook_url_scheme`
+        («допишіть https://») і `webhook_url_private_host` («ця адреса веде в
+        нашу внутрішню мережу») лікуються зовсім по-різному, і одне
+        повідомлення на обидва випадки не сказало б людині, що робити.
         """
         return _json_error(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.code, exc.message)
 

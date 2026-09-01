@@ -21,6 +21,15 @@ import { HISTORY_ROUTE } from "@/lib/routes";
 
 export const PAGE_SIZE = 20;
 
+/**
+ * Скільки подій на сторінці повної історії одного оголошення.
+ *
+ * Більше, ніж оголошень у списку, і навмисно: подія — це один рядок, а не
+ * картка з фото, і оголошення з двома десятками змін ціни має вміститися на
+ * одну сторінку. Гортати історію, яку щойно розгорнув, — це крок назад.
+ */
+export const EVENTS_PAGE_SIZE = 50;
+
 export interface HistoryQuery {
   filterId: number | null;
   /** Тип **події**, а не стан оголошення: «про що ми написали». */
@@ -41,7 +50,16 @@ const TYPES = [
   "listing_removed",
   "listing_restored",
 ] as const satisfies NotificationType[];
-const LISTING_STATUSES = ["active", "removed", "unknown"] as const satisfies ListingStatus[];
+// ⚠️ Перелік мусить лишатися **повним**, а `satisfies` цього не стереже: він
+// перевіряє лише те, що кожен член належить об'єднанню, а не те, що всі члени
+// на місці. Саме так звідси й випав `archived` — `?listing_status=archived`
+// мовчки відкидався й показував повну історію замість архівної.
+const LISTING_STATUSES = [
+  "active",
+  "removed",
+  "archived",
+  "unknown",
+] as const satisfies ListingStatus[];
 const CHANGES = ["any", "price", "description"] as const satisfies ListingChange[];
 const DELIVERY_STATUSES = ["pending", "sent", "failed"] as const satisfies DeliveryStatus[];
 
@@ -203,6 +221,14 @@ export const HISTORY_VIEWS: readonly HistoryView[] = [
     label: "Видалені",
     type: null,
     listingStatus: "removed",
+    changed: null,
+    deliveryStatus: null,
+  },
+  {
+    id: "archived",
+    label: "В архіві",
+    type: null,
+    listingStatus: "archived",
     changed: null,
     deliveryStatus: null,
   },

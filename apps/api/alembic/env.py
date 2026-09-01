@@ -20,7 +20,13 @@ from app.models import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # ⚠️ `disable_existing_loggers=False` — не косметика. За замовчуванням
+    # `fileConfig` вимикає всі логери, які вже існують і не згадані в
+    # alembic.ini, тобто **всі логери застосунку**. У проді це майже непомітно
+    # (міграція — окремий процес), а от у тестах міграцію накатує та сама
+    # сесія pytest: після неї `app.*` мовчали б до кінця прогону, і жоден тест
+    # уже не міг би перевірити попередження в лозі.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # ConfigParser інтерполює "%", тому екрануємо його (паролі бувають різні).
 config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))

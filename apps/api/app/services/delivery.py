@@ -30,6 +30,24 @@ SKIP LOCKED` з умовою `status = 'pending'`, і статус фіксує�
 фільтр за раз знаходить тридцять новинок, користувач отримує їх порціями, а не
 обстрілом; решта лишається `pending` до наступного циклу.
 
+**Пачка — для каналу, який уміє її скласти.** Канал оголошує
+`max_events_per_message`, і в трьох із чотирьох там одиниця: вебхук тримає
+ідемпотентність на `event_id` у тілі, Telegram і push показують подію карткою
+(`app/channels/base.py`). Пошта — виняток, і саме через неї цикл трохи
+складніший, ніж «взяв рядок — надіслав»: скільки подій назбиралося одній
+адресі, видно лише коли черга проходу скінчилася, тож доставки такого каналу
+чекають кінця проходу й їдуть пачками (`_flush`). Три речі при цьому
+лишаються недоторканими:
+
+* **рядок доставки — на пару «подія × канал», як і був.** Лист на три новинки
+  не склеює три рядки в один: кожна подія має свій статус, і впалий лист
+  робить `failed` кожну з них окремо. Міграції для групування не знадобилося
+  жодної;
+* **стеля рахує повідомлення, а не події** — тож згрупований лист не обходить
+  темп: три листи лишаються трьома листами;
+* **решта каналів не змінилася жодним рядком**: пачка з однієї події — це
+  дослівно те, що робилося раніше.
+
 **Відмова адресата — не тимчасова помилка.** `ChannelRejectedError` (для
 Telegram це 403) означає, що доставляти нікуди й далі: канал деактивується, і
 до кінця проходу в нього не стукаємо. Ретраїти таке вічно — найпростіший спосіб
@@ -52,6 +70,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Final
@@ -72,6 +91,7 @@ from app.channels import (
 )
 from app.core.config import settings
 from app.models import (
+    ChannelType,
     DeliveryFailure,
     DeliveryStatus,
     Listing,
@@ -134,6 +154,11 @@ class NotificationDispatcher:
         #: (`тип`, `destination`), а не рядок каналу: ліміти зовнішніх API
         #: рахуються на чат чи адресу.
         self._per_destination: Counter[tuple[str, str]] = Counter()
+        #: Доставки, відкладені до кінця проходу, — по каналах, які вміють
+        #: скласти кілька подій в одне повідомлення. Ключ саме канал, а не
+        #: адресат: пачка їде одним повідомленням, а повідомлення надсилається
+        #: в конкретний канал.
+        self._collected: dict[tuple[ChannelType, int], list[int]] = {}
 
     async def run(self, *, limit: int | None = None) -> DeliveryReport:
         batch = limit if limit is not None else settings.notification_delivery_batch_size
@@ -144,6 +169,7 @@ class NotificationDispatcher:
         report = DeliveryReport()
         for notification_id in notification_ids:
             await self._dispatch_one(notification_id, report)
+        await self._flush(report)
 
         logger.info(
             "Доставка: надіслано=%s, невдало=%s, відкладено=%s, каналів вимкнено=%s",
@@ -345,68 +371,110 @@ class NotificationDispatcher:
             report.skipped += 1
             return
 
-        if delivery.channel_id in self._paused:
+        target = await self._target([delivery], report)
+        if target is None:
+            return
+        sender, channel, destination = target
+
+        if sender.max_events_per_message > 1:
+            # Канал уміє скласти кілька подій в одне повідомлення. Скільки їх
+            # назбирається саме цій адресі, видно лише коли черга проходу
+            # скінчиться, — тож доставка чекає там (`_flush`), а не їде
+            # поодинці зараз. Лок відпускаємо: тримати рядок зайнятим до кінця
+            # проходу означало б блокувати паралельний воркер надовго.
+            self._collected.setdefault((sender.type, channel.id), []).append(delivery.id)
             await self._session.rollback()
-            report.postponed += 1
             return
 
-        channel = delivery.channel
+        await self._send([delivery], sender, channel, destination, report)
+
+    async def _target(
+        self, deliveries: list[NotificationDelivery], report: DeliveryReport
+    ) -> tuple[ChannelSender, NotificationChannel, str] | None:
+        """Чим і куди шлемо — або `None`, і тоді рішення вже зафіксоване.
+
+        Усе, що доводиться звірити до відправки: чи не притримали канал цього
+        проходу, чи він ще живий, чи є в цьому процесі його модуль і чи відома
+        адреса. Наслідок «не шлемо» фіксується тут же — рядком у базі або
+        рахунком у звіті, — тому виклик або отримує ціль, або більше нічого не
+        винен.
+
+        Пачка однорідна за побудовою (один канал, отже й одна адреса), тож
+        перевірки в неї спільні, а наслідок один на всі її рядки.
+        """
+        if deliveries[0].channel_id in self._paused:
+            await self._session.rollback()
+            report.postponed += len(deliveries)
+            return None
+
+        channel = deliveries[0].channel
         sender = self._registry.get(channel.type) if channel is not None else None
         if channel is None or not channel.is_active or sender is None:
             # Канал від'єднали або вимкнули між розведенням і відправкою (чи
             # модуля до нього в цьому процесі немає). Це не збій каналу —
             # доставляти просто нікуди, і лишати рядок `pending` не можна:
             # подія висіла б у черзі вічно.
-            await self._fail(delivery, NO_CHANNEL_ERROR, failure=DeliveryFailure.NO_CHANNEL)
-            report.failed += 1
-            return
+            await self._fail(deliveries, NO_CHANNEL_ERROR, failure=DeliveryFailure.NO_CHANNEL)
+            report.failed += len(deliveries)
+            return None
 
         destination = sender.destination(channel)
         if destination is None:
             await self._fail(
-                delivery,
+                deliveries,
                 "Канал не налаштований до кінця: адреса доставки невідома",
                 failure=DeliveryFailure.NO_CHANNEL,
             )
-            report.failed += 1
-            return
+            report.failed += len(deliveries)
+            return None
 
+        return sender, channel, destination
+
+    async def _send(
+        self,
+        deliveries: Sequence[NotificationDelivery],
+        sender: ChannelSender,
+        channel: NotificationChannel,
+        destination: str,
+        report: DeliveryReport,
+    ) -> None:
+        """Стеля на прохід і сама відправка. Чотири наслідки — і жодного
+        знання про транспорт.
+
+        ⚠️ **Стеля рахує повідомлення, а не події.** Саме це не дає групуванню
+        стати способом обійти темп: три листи лишаються трьома листами, скільки
+        б новинок у них не поїхало, а решта черги дочекається наступного циклу.
+
+        Наслідок один на всю пачку — часткового успіху в протоколі немає
+        (`app/channels/base.py`), — але рядок у базі кожна подія отримує свій:
+        лист упав, і всі N стають `failed` окремими рядками.
+        """
         key = (str(sender.type), destination)
         if self._per_destination[key] >= sender.max_messages_per_run:
             # Стеля на прохід: решта поїде наступним циклом, а не пачкою підряд.
             self._pause(channel)
             await self._session.rollback()
-            report.postponed += 1
+            report.postponed += len(deliveries)
             return
 
-        await self._send(delivery, sender, channel, key, report)
-
-    async def _send(
-        self,
-        delivery: NotificationDelivery,
-        sender: ChannelSender,
-        channel: NotificationChannel,
-        key: tuple[str, str],
-        report: DeliveryReport,
-    ) -> None:
-        """Сама відправка. Чотири наслідки — і жодного знання про транспорт."""
-        # id заздалегідь: відкат нижче знецінить об'єкт, а лог має що написати.
-        delivery_id = delivery.id
+        # id заздалегідь: відкат нижче знецінить об'єкти, а лог має що написати.
+        delivery_ids = [delivery.id for delivery in deliveries]
+        batch = [_payload(delivery.notification) for delivery in deliveries]
         try:
-            await sender.send(channel, _payload(delivery.notification))
+            await sender.send(channel, batch)
         except ChannelRejectedError as exc:
-            await self._fail(delivery, str(exc), failure=DeliveryFailure.SEND_FAILED)
+            await self._fail(deliveries, str(exc), failure=DeliveryFailure.SEND_FAILED)
             await self._channels.deactivate(channel, reason=f"адресат відмовився ({exc})")
             self._pause(channel)
-            report.failed += 1
+            report.failed += len(deliveries)
             report.deactivated += 1
             return
         except ChannelThrottledError as exc:
             # Пауза каналу довша за нашу стелю — лишаємо в черзі як є.
             self._pause(channel)
             await self._session.rollback()
-            logger.warning("Доставку %s відкладено: %s", delivery_id, exc)
-            report.postponed += 1
+            logger.warning("Доставки %s відкладено: %s", delivery_ids, exc)
+            report.postponed += len(deliveries)
             return
         except ChannelUnavailableError as exc:
             # Наша поломка конфігурації, а не проблема користувача: чужі канали
@@ -415,35 +483,112 @@ class NotificationDispatcher:
             logger.error("Доставку зупинено: %s", exc)
             raise
         except ChannelSendError as exc:
-            await self._fail(delivery, str(exc), failure=DeliveryFailure.SEND_FAILED)
-            logger.warning("Доставку %s не виконано: %s", delivery_id, exc)
-            report.failed += 1
+            await self._fail(deliveries, str(exc), failure=DeliveryFailure.SEND_FAILED)
+            logger.warning("Доставки %s не виконано: %s", delivery_ids, exc)
+            report.failed += len(deliveries)
             return
 
         self._per_destination[key] += 1
-        await self._mark_sent(delivery)
-        report.sent += 1
+        await self._mark_sent(deliveries)
+        report.sent += len(deliveries)
 
     def _pause(self, channel: NotificationChannel) -> None:
         """Більше не стукати в цей канал до кінця проходу."""
         self._paused.add(channel.id)
         self._paused_users.add(channel.user_id)
 
-    async def _mark_sent(self, delivery: NotificationDelivery) -> None:
-        delivery.status = DeliveryStatus.SENT
-        delivery.sent_at = datetime.now(UTC)
-        delivery.error = None
-        delivery.failure = None
+    async def _mark_sent(self, deliveries: Sequence[NotificationDelivery]) -> None:
+        """Одна мітка часу на пачку: поїхали вони одним повідомленням."""
+        sent_at = datetime.now(UTC)
+        for delivery in deliveries:
+            delivery.status = DeliveryStatus.SENT
+            delivery.sent_at = sent_at
+            delivery.error = None
+            delivery.failure = None
         await self._session.commit()
 
     async def _fail(
-        self, delivery: NotificationDelivery, error: str, *, failure: DeliveryFailure
+        self, deliveries: Sequence[NotificationDelivery], error: str, *, failure: DeliveryFailure
     ) -> None:
-        """Зафіксувати невдачу. Рядок лишається — це і є історія доставки."""
-        delivery.status = DeliveryStatus.FAILED
-        delivery.error = error[:2000]
-        delivery.failure = failure
+        """Зафіксувати невдачу. Рядки лишаються — це і є історія доставки.
+
+        Наслідок один на всю пачку, але **рядок у кожної події свій**: лист на
+        три новинки, який не пішов, робить `failed` усі три — кожну своїм
+        рядком зі своєю причиною. Саме тому групування не зажадало ні міграції,
+        ні зміни `notification_deliveries`.
+        """
+        for delivery in deliveries:
+            delivery.status = DeliveryStatus.FAILED
+            delivery.error = error[:2000]
+            delivery.failure = failure
         await self._session.commit()
+
+    # ──────────────────────────── пачка на адресата ────────────────────────────
+
+    async def _flush(self, report: DeliveryReport) -> None:
+        """Віддати каналам, які вміють групувати, зібране за прохід.
+
+        Раніше кінця проходу пачки не існує: скільки новинок назбиралося одній
+        адресі, відомо тільки коли черга скінчилася. Тому доставки таких
+        каналів чекали тут — і саме тут «три новинки за прохід» стають одним
+        листом, а не трьома.
+        """
+        collected = self._collected
+        self._collected = {}
+        for (channel_type, _channel_id), delivery_ids in collected.items():
+            sender = self._registry.get(channel_type)
+            if sender is None:  # pragma: no cover — реєстр за прохід не міняється
+                continue
+            await self._deliver_collected(sender, delivery_ids, report)
+
+    async def _deliver_collected(
+        self, sender: ChannelSender, delivery_ids: list[int], report: DeliveryReport
+    ) -> None:
+        """Зібране одному каналу — пачками по `max_events_per_message`.
+
+        Порядок черги зберігається: рядки лежать так, як їх віддала черга
+        подій, тож у листі новинки стоять від найдавнішої до найсвіжішої, як і
+        приходили б окремими листами.
+
+        Підсумок події перераховується в кінці, а не після кожної пачки: подія
+        могла віддати рядки в різні пачки, і зводити її раніше означало б
+        зводити наполовину.
+        """
+        size = max(sender.max_events_per_message, 1)
+        touched: set[int] = set()
+        for start in range(0, len(delivery_ids), size):
+            deliveries = await self._claim_batch(delivery_ids[start : start + size], report)
+            if not deliveries:
+                continue
+            touched.update(delivery.notification_id for delivery in deliveries)
+            target = await self._target(deliveries, report)
+            if target is None:
+                continue
+            _, channel, destination = target
+            await self._send(deliveries, sender, channel, destination, report)
+
+        for notification_id in sorted(touched):
+            await self._resummarize(notification_id)
+
+    async def _claim_batch(
+        self, delivery_ids: list[int], report: DeliveryReport
+    ) -> list[NotificationDelivery]:
+        """Забрати під лок усю пачку — тим самим прийомом, що й одну доставку.
+
+        Відкату між рядками немає навмисно: локи потрібні одночасно, бо
+        повідомлення одне на всіх. Рядок, який уже забрав паралельний воркер,
+        просто не потрапляє в пачку — `SKIP LOCKED` тут і рятує від очікування.
+        """
+        deliveries = []
+        for delivery_id in delivery_ids:
+            delivery = await self._claim_delivery(delivery_id)
+            if delivery is None:
+                report.skipped += 1
+                continue
+            deliveries.append(delivery)
+        if not deliveries:
+            await self._session.rollback()
+        return deliveries
 
     # ───────────────────────────── підсумок події ─────────────────────────────
 
@@ -510,6 +655,7 @@ def _payload(notification: Notification) -> NotificationPayload:
     return NotificationPayload(
         type=notification.type,
         listing=notification.listing,
+        event_id=notification.id,
         source_name=name,
         source_kind=kind,
         photo_url=_first_photo(notification.listing),

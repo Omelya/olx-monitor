@@ -20,6 +20,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_session
 from app.core.errors import AuthenticationError
 from app.core.rate_limit import (
@@ -51,6 +52,8 @@ from app.services.auth import EmailNotVerifiedError
 from app.services.channels import WebPushUnavailableError
 from app.services.filter_values import FilterValueValidator
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
+from app.webhook import WebhookTransport
+from app.webhook import build_transport as build_webhook_transport
 from app.webpush import WebPushConfigError, WebPushNotConfiguredError, WebPushTransport
 from app.webpush import build_transport as build_webpush_transport
 
@@ -160,6 +163,18 @@ def get_webpush_transport() -> WebPushTransport | None:
         raise WebPushUnavailableError(str(exc)) from exc
 
 
+def get_webhook_transport() -> WebhookTransport | None:
+    """Транспорт вебхука на один запит. Вимкнені вебхуки — `None`.
+
+    Перевіряти більше нічого: своїх креденшелів у вебхука немає, а адресу й
+    секрет приносить користувач. Тому й гілки «зіпсована конфігурація», яка є
+    в push, тут не існує.
+    """
+    if not settings.webhook_configured:
+        return None
+    return build_webhook_transport()
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
 FilterListingServiceDep = Annotated[FilterListingService, Depends(get_filter_listing_service)]
@@ -184,6 +199,7 @@ FilterValueValidatorDep = Annotated[FilterValueValidator, Depends(get_filter_val
 TelegramDep = Annotated[TelegramTransport | None, Depends(get_telegram_transport)]
 MailDep = Annotated[MailTransport | None, Depends(get_mail_transport)]
 WebPushDep = Annotated[WebPushTransport | None, Depends(get_webpush_transport)]
+WebhookDep = Annotated[WebhookTransport | None, Depends(get_webhook_transport)]
 
 
 def _extract_token(credentials: HTTPAuthorizationCredentials | None) -> str:

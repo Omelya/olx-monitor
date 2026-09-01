@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { Currency, ItemState, OwnerType } from "@/lib/api/types";
 import { isRangeKey, RANGE_FROM, RANGE_TO } from "@/lib/filters/category-params";
+import { optionalDecimal } from "@/lib/validation/decimal";
 
 /**
  * Валідація форми фільтра.
@@ -16,7 +17,13 @@ import { isRangeKey, RANGE_FROM, RANGE_TO } from "@/lib/filters/category-params"
 
 export const NAME_MAX_LENGTH = 200;
 export const QUERY_MAX_LENGTH = 200;
+export const MAX_EXCLUDE_WORDS = 50;
+export const MAX_EXCLUDE_WORD_LENGTH = 50;
 export const MAX_PRICE = 1_000_000_000_000;
+/** Стеля власного порога у відсотках — та сама, що в `numeric(5,2)` на бекенді. */
+export const MAX_PRICE_DROP_MIN_PERCENT = 100;
+/** Стеля власного порога в грошах — те, що вміщає `numeric(14,2)`. */
+export const MAX_PRICE_DROP_MIN_AMOUNT = 999_999_999_999.99;
 export const MIN_CHECK_INTERVAL_SECONDS = 180;
 export const MAX_CHECK_INTERVAL_SECONDS = 86_400;
 
@@ -57,6 +64,45 @@ export const CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[]
 
 const DIGITS_ONLY = /^\d+$/;
 const PRICE_PATTERN = /^\d+([.,]\d{1,2})?$/;
+
+/**
+ * Виключні слова у формі — це багаторядкове поле: **одне слово чи фраза на
+ * рядок**. Кома роздільником навмисно НЕ вважається.
+ *
+ * Спокуса розділяти ще й комами велика — так це виглядає в багатьох
+ * конкурентів, — але тут вона коштувала б тихої втрати даних. Фраза з комою
+ * («розбір, не на ходу») приїхала б із бекенду одним словом, форма розрізала б
+ * її на два, і збереження змінило б фільтр, якого людина не чіпала. Перенос
+ * рядка такої двозначності не має: бекенд згортає будь-які пробільні символи
+ * всередині слова, тож слово з переносом звідти не приходить ніколи.
+ *
+ * Правила збігаються з `_validate_exclude_words` на бекенді
+ * (`apps/api/app/schemas/filter.py`): обрізати, звести внутрішні пробіли,
+ * нижній регістр, викинути порожні й повтори. Повторювати їх тут потрібно не
+ * заради 422 — бекенд усе одно перевірить, — а щоб лічильник «скільки слів»
+ * рахував те саме, що збережеться.
+ */
+export function parseExcludeWords(value: string): string[] {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const line of value.split("\n")) {
+    const word = line.trim().replace(/\s+/g, " ").toLowerCase();
+    if (word === "" || seen.has(word)) {
+      continue;
+    }
+    seen.add(word);
+    words.push(word);
+  }
+  return words;
+}
+
+/** Зворотний бік `parseExcludeWords`: список із бекенду → вміст поля. */
+export function formatExcludeWords(words: readonly string[] | undefined): string {
+  return (words ?? []).join("\n");
+}
+
+/** Хоч одна буква або цифра — інакше після нормалізації слово порожнє (та сама перевірка, що в API). */
+const EXCLUDE_WORD_PATTERN = /[\p{L}\p{N}_]/u;
 
 /** Порожній рядок = «не задано». Інакше — додатний цілий ідентифікатор OLX. */
 function optionalOlxId(label: string) {
@@ -172,6 +218,34 @@ export const filterFormSchema = z
       .string()
       .trim()
       .max(QUERY_MAX_LENGTH, `Запит задовгий — максимум ${QUERY_MAX_LENGTH} символів`),
+    // На вході — вміст `<textarea>`, на виході — готовий список для API.
+    exclude_words: z
+      .string()
+      .transform(parseExcludeWords)
+      .superRefine((words, ctx) => {
+        if (words.length > MAX_EXCLUDE_WORDS) {
+          ctx.addIssue({
+            code: "custom",
+            message: `Забагато виключних слів (${words.length}) — максимум ${MAX_EXCLUDE_WORDS}`,
+          });
+          return;
+        }
+        const tooLong = words.find((word) => word.length > MAX_EXCLUDE_WORD_LENGTH);
+        if (tooLong !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            message: `Виключне слово «${tooLong.slice(0, 20)}…» задовге — максимум ${MAX_EXCLUDE_WORD_LENGTH} символів`,
+          });
+          return;
+        }
+        const meaningless = words.find((word) => !EXCLUDE_WORD_PATTERN.test(word));
+        if (meaningless !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            message: `«${meaningless}» не містить жодної літери чи цифри — таке слово ні з чим не збіжиться`,
+          });
+        }
+      }),
     category_id: optionalOlxId("Категорія"),
     region_id: optionalOlxId("Область"),
     city_id: optionalOlxId("Місто"),
@@ -180,6 +254,19 @@ export const filterFormSchema = z
     distance: optionalDistance(),
     price_from: optionalPrice("Ціна від"),
     price_to: optionalPrice("Ціна до"),
+    // Пороги «варте сповіщення» — не параметри пошуку: у `params` вони не
+    // потрапляють (`formFieldsToParams` бере лише перелічені ключі), бо в OLX
+    // такого поняття немає взагалі. Порожнє поле = `null` = дефолт сервісу.
+    price_drop_min_percent: optionalDecimal({
+      label: "Поріг у відсотках",
+      max: MAX_PRICE_DROP_MIN_PERCENT,
+      tooBig: `не більше ${MAX_PRICE_DROP_MIN_PERCENT} %`,
+    }),
+    price_drop_min_amount: optionalDecimal({
+      label: "Поріг у грошах",
+      max: MAX_PRICE_DROP_MIN_AMOUNT,
+      tooBig: "завелике значення",
+    }),
     currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
     // Мультивибір: OLX приймає масив (`filter_enum_state[0]`, `[1]`, …). Порожній
     // список — «без обмеження», тобто ключ `state` прибирається на виході.

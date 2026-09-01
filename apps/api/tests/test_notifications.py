@@ -1,11 +1,20 @@
-"""Історія сповіщень: `GET /notifications`.
+"""Історія сповіщень: `GET /notifications` і `GET /notifications/listings/{id}`.
 
 БД справжня, дані розкладаються руками — саме тому, що перевіряється тут не
 «чи повертається список», а збіг двох зрізів одного оголошення: яким воно було,
 коли ми написали користувачу, і яким стало потім.
 
+Списків два, і плутати їх не можна. `GET /notifications` — рядок на
+**оголошення**: остання зміна плюс `events_total`. `GET
+/notifications/listings/{id}` — рядок на **подію** одного оголошення. Тести на
+вміст рядка живуть у першому (він і є те, що людина бачить першим), тести на
+«три події — три рядки» — у другому.
+
 Головне, що доводиться:
 
+* оголошення з трьома подіями — це **один** рядок списку, і в ньому остання;
+* порядок — за останньою зміною, а не за появою оголошення в історії;
+* `limit`/`offset`/`total` рахують оголошення, а не сповіщення;
 * історія сусіда невидима, а фільтрація за його `filter_id` дає 404, не порожню
   сторінку;
 * «ціна на момент сповіщення» береться зі зліпка **не пізніше** сповіщення, а
@@ -226,7 +235,19 @@ async def stranger(client: AsyncClient, db_session: AsyncSession) -> Actor:
 
 
 async def history(client: AsyncClient, actor: Actor, **params: Any) -> dict[str, Any]:
+    """Згрупований список — рядок на оголошення."""
     response = await client.get("/notifications", params=params, headers=actor.headers)
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
+async def listing_history(
+    client: AsyncClient, actor: Actor, listing: Listing, **params: Any
+) -> dict[str, Any]:
+    """Повна історія одного оголошення — рядок на подію."""
+    response = await client.get(
+        f"/notifications/listings/{listing.id}", params=params, headers=actor.headers
+    )
     assert response.status_code == 200, response.text
     return dict(response.json())
 
@@ -350,6 +371,42 @@ async def test_newest_first(client: AsyncClient, db_session: AsyncSession, owner
     assert [item["listing"]["olx_id"] for item in page["items"]] == [302, 301, 300]
 
 
+async def test_sorted_by_last_change_not_by_first_event(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """🔴 Згори — оголошення з найсвіжішою **зміною**, а не з найсвіжішою появою.
+
+    Дослівна вимога критерію, і найлегша її підміна — відсортувати за
+    `created_at` **першої** події оголошення: на даних, де кожне оголошення має
+    рівно одну подію, різниці немає взагалі, і помилка проходить непоміченою.
+    Тому тут `old` знайдено раніше за `fresh`, але подешевшало пізніше — і має
+    стояти вище.
+    """
+    instance = await make_filter(db_session, owner.user)
+    old = await make_listing(db_session, 310)
+    fresh = await make_listing(db_session, 311)
+
+    await make_notification(db_session, owner.user, instance, old, created_at=NOW)
+    await make_notification(
+        db_session, owner.user, instance, fresh, created_at=NOW + timedelta(hours=1)
+    )
+    # …а потім у старішого впала ціна.
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        old,
+        created_at=NOW + timedelta(hours=2),
+        type=NotificationType.PRICE_DROP,
+        event_key="25000.00→20000.00 UAH",
+    )
+
+    page = await history(client, owner)
+
+    assert olx_ids(page) == [310, 311]
+    assert page["items"][0]["type"] == "price_drop"
+
+
 # ───────────────────────── подія і її доставки ─────────────────────────
 
 
@@ -435,13 +492,15 @@ async def test_history_never_shows_the_relay_answer(
     assert delivery.error == RELAY_REJECTION
 
 
-async def test_two_events_about_one_listing_are_two_rows(
+async def test_two_events_about_one_listing_are_one_row(
     client: AsyncClient, db_session: AsyncSession, owner: Actor
 ) -> None:
-    """Різні типи подій про одне оголошення — два незалежні рядки історії.
+    """Різні типи подій про одне оголошення — один рядок списку і два в історії.
 
-    Стара схема цього не вміла: `UNIQUE (filter_id, listing_id)` фізично не
-    давала вставити другий рядок.
+    Стара схема двох подій узагалі не вміла: `UNIQUE (filter_id, listing_id)`
+    фізично не давала вставити другий рядок. Тепер вміє — і саме тому список
+    групує: інакше одне оголошення розтягувало б стрічку на стільки карток,
+    скільки разів у ньому щось змінилося.
     """
     instance = await make_filter(db_session, owner.user)
     listing = await make_listing(db_session, 231)
@@ -458,8 +517,14 @@ async def test_two_events_about_one_listing_are_two_rows(
 
     page = await history(client, owner)
 
-    assert page["total"] == 2
-    assert [item["type"] for item in page["items"]] == ["price_drop", "new_listing"]
+    assert page["total"] == 1
+    (item,) = page["items"]
+    assert item["type"] == "price_drop", "у рядку остання подія, а не перша"
+    assert item["events_total"] == 2
+
+    # А обидві події лишилися — просто рівнем нижче.
+    full = await listing_history(client, owner, listing)
+    assert [row["type"] for row in full["items"]] == ["price_drop", "new_listing"]
 
 
 async def test_price_drop_row_carries_both_prices(
@@ -871,6 +936,261 @@ async def test_failure_reason_separates_missing_channel_from_real_error(
     assert by_olx_id[603]["failure"] == "send_failed"
 
 
+# ───────────────── фільтри в згрупованому списку ─────────────────
+#
+# 🔴 Тут пиниться ухвалене значення фільтрів за подією в групованому списку:
+#
+#     фільтр відбирає оголошення, у якого є **хоч одна** підхожа подія,
+#     і показує в ньому останню **з підхожих** — не останню взагалі.
+#
+# Мовчазна альтернатива («оголошення, чия остання подія така») теж читається як
+# розумна, тому кожен із трьох подієвих фільтрів має свій тест саме на
+# оголошенні, де ці два трактування розходяться: підхожа подія є, але вона не
+# остання. Без такого оголошення в даних тест зелений у обох реалізаціях і
+# не пинить нічого.
+
+
+@pytest.fixture
+async def layered(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> Listing:
+    """Одне оголошення, три події, і остання — не та, що шукатимуть фільтри.
+
+    Порядок подій: спершу падіння ціни (доставлене), потім «нове оголошення»
+    (провалене), і останнім — знову «нове оголошення», доставлене. Тобто:
+
+    * `type=price_drop` має знайти це оголошення, хоч остання подія інша;
+    * `delivery_status=failed` — теж, хоч остання доставка вдала;
+    * у кожному випадку в рядку має стояти **та** подія, яку шукали.
+    """
+    instance = await make_filter(db_session, owner.user, name="шари")
+    listing = await make_listing(db_session, 720)
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        created_at=NOW,
+        type=NotificationType.PRICE_DROP,
+        event_key="29500.00→27800.00 UAH",
+        delivery_status=DeliveryStatus.SENT,
+        sent_at=NOW,
+    )
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        created_at=NOW + timedelta(minutes=1),
+        type=NotificationType.LISTING_REMOVED,
+        event_key="removed",
+        delivery_status=DeliveryStatus.FAILED,
+    )
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        created_at=NOW + timedelta(minutes=2),
+        type=NotificationType.LISTING_RESTORED,
+        event_key="restored",
+        delivery_status=DeliveryStatus.SENT,
+        sent_at=NOW + timedelta(minutes=2),
+    )
+    return listing
+
+
+async def test_unfiltered_row_shows_the_latest_event(
+    client: AsyncClient, owner: Actor, layered: Listing
+) -> None:
+    """Без фільтрів — остання подія оголошення і повний лічильник."""
+    (row,) = (await history(client, owner))["items"]
+
+    assert row["type"] == "listing_restored"
+    assert row["events_total"] == 3
+
+
+async def test_type_filter_keeps_the_listing_and_shows_that_event(
+    client: AsyncClient, owner: Actor, layered: Listing
+) -> None:
+    """`type` відбирає оголошення з такою подією — і показує саме її."""
+    page = await history(client, owner, type="price_drop")
+
+    (row,) = page["items"]
+    assert page["total"] == 1
+    assert row["type"] == "price_drop", "показана подія, яку шукали, а не остання взагалі"
+    assert row["events_total"] == 1, "лічильник рахує лише підхожі події"
+    assert row["price_drop"]["was"] == "29500.00"
+
+
+async def test_delivery_status_filter_keeps_the_listing_and_shows_that_event(
+    client: AsyncClient, owner: Actor, layered: Listing
+) -> None:
+    """`delivery_status` — так само: остання **провалена**, хоч потім усе доїхало."""
+    page = await history(client, owner, delivery_status="failed")
+
+    (row,) = page["items"]
+    assert page["total"] == 1
+    assert row["type"] == "listing_removed"
+    assert row["delivery_status"] == "failed"
+    assert row["events_total"] == 1
+
+
+async def test_changed_filter_keeps_the_listing_and_shows_that_event(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """`changed` теж відбирає по події, а не по останньому рядку оголошення.
+
+    Ознака «ціна змінилася» рахується **на подію**: вона порівнює ціну зараз зі
+    зліпком не пізніше саме цієї події. Тому в одного оголошення частина подій
+    підходить під `changed=price`, а частина ні — і фільтр має лишити
+    оголошення, показавши останню з підхожих.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 721, price=Decimal("20000.00"))
+    # Зліпок до першої події — з іншою ціною: для неї «ціна змінилася».
+    await make_snapshot(
+        db_session, listing, captured_at=NOW - timedelta(hours=1), price=Decimal("25000.00")
+    )
+    early = await make_notification(db_session, owner.user, instance, listing, created_at=NOW)
+    # Зліпок з уже поточною ціною — для наступної події зміни немає.
+    await make_snapshot(db_session, listing, captured_at=NOW + timedelta(minutes=1))
+    late = await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        created_at=NOW + timedelta(minutes=2),
+        type=NotificationType.PRICE_DROP,
+        event_key="20000.00→20000.00 UAH",
+    )
+
+    unfiltered = await history(client, owner)
+    page = await history(client, owner, changed="price")
+
+    assert unfiltered["items"][0]["id"] == late.id, "без фільтра — остання подія"
+    (row,) = page["items"]
+    assert page["total"] == 1
+    assert row["id"] == early.id, "показана підхожа подія, хоч вона не остання"
+    assert row["price_changed"] is True
+    assert row["events_total"] == 1
+
+
+async def test_filter_id_groups_within_one_filter(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """`filter_id` звужує до подій одного фільтра — і групує вже їх.
+
+    Одне оголошення може знайти два фільтри; тоді без `filter_id` це один рядок
+    із подіями обох, а з `filter_id` — той самий рядок, але з подіями лише
+    свого фільтра.
+    """
+    phones = await make_filter(db_session, owner.user, name="телефони")
+    cheap = await make_filter(db_session, owner.user, name="дешеве")
+    listing = await make_listing(db_session, 722)
+    await make_notification(db_session, owner.user, phones, listing, created_at=NOW)
+    theirs = await make_notification(
+        db_session, owner.user, cheap, listing, created_at=NOW + timedelta(minutes=1)
+    )
+
+    both = await history(client, owner)
+    only_phones = await history(client, owner, filter_id=phones.id)
+
+    assert both["total"] == 1
+    assert both["items"][0]["events_total"] == 2
+    assert both["items"][0]["id"] == theirs.id
+
+    (row,) = only_phones["items"]
+    assert only_phones["total"] == 1
+    assert row["events_total"] == 1
+    assert row["source"]["name"] == "телефони"
+
+
+async def test_listing_status_filter_drops_the_whole_listing(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """`listing_status` — фільтр про саме оголошення, тож відсікає його цілком.
+
+    На відміну від подієвих фільтрів, тут нема чого «показати останню
+    підхожу»: статус у оголошення один, і або воно в вибірці з усіма своїми
+    подіями, або його немає взагалі.
+    """
+    instance = await make_filter(db_session, owner.user)
+    alive = await make_listing(db_session, 723)
+    gone = await make_listing(
+        db_session, 724, status=ListingStatus.REMOVED, removed_at=NOW + timedelta(hours=1)
+    )
+    for index in range(2):
+        await make_notification(
+            db_session,
+            owner.user,
+            instance,
+            gone,
+            created_at=NOW + timedelta(minutes=index),
+            type=NotificationType.PRICE_DROP,
+            event_key=f"25000.00→{24000 - index}.00 UAH",
+        )
+    await make_notification(db_session, owner.user, instance, alive, created_at=NOW)
+
+    removed = await history(client, owner, listing_status="removed")
+
+    assert removed["total"] == 1
+    assert olx_ids(removed) == [724]
+    assert removed["items"][0]["events_total"] == 2, "події оголошення лишаються всі"
+
+
+# ────────────────────── архівне оголошення в історії ──────────────────────
+#
+# `ListingStatus.ARCHIVED` додала хвиля 1, але API про нього не знало. Історія —
+# перше місце, де людина його побачить, тож він має і віддаватися в рядку, і
+# прийматися фільтром.
+
+
+async def test_archived_listing_is_visible_in_the_history(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Архівне оголошення не зникає з історії — воно просто інакше позначене."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(
+        db_session,
+        730,
+        status=ListingStatus.ARCHIVED,
+        removed_at=NOW - timedelta(days=20),
+        seller_name=None,
+    )
+    await make_notification(db_session, owner.user, instance, listing)
+
+    (row,) = (await history(client, owner))["items"]
+
+    assert row["listing"]["status"] == "archived"
+
+
+async def test_filter_by_archived_status(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """🔴 `listing_status=archived` приймається і відбирає саме архівні.
+
+    Окремо від `removed`: архів — це не «глибше знято», а межа персональних
+    даних, і зсипати їх в одну купу означало б приховати від людини те, що
+    з рядка вже вичищене ім'я продавця.
+    """
+    instance = await make_filter(db_session, owner.user)
+    archived = await make_listing(
+        db_session, 731, status=ListingStatus.ARCHIVED, removed_at=NOW - timedelta(days=20)
+    )
+    removed = await make_listing(
+        db_session, 732, status=ListingStatus.REMOVED, removed_at=NOW - timedelta(days=1)
+    )
+    await make_notification(db_session, owner.user, instance, archived, created_at=NOW)
+    await make_notification(
+        db_session, owner.user, instance, removed, created_at=NOW + timedelta(minutes=1)
+    )
+
+    page = await history(client, owner, listing_status="archived")
+
+    assert page["total"] == 1
+    assert olx_ids(page) == [731]
+    assert olx_ids(await history(client, owner, listing_status="removed")) == [732]
+
+
 # ────────────────────────── друге джерело: стеження ──────────────────────────
 
 
@@ -1019,6 +1339,189 @@ async def test_empty_history_is_a_valid_page(client: AsyncClient, owner: Actor) 
     assert page == {"items": [], "total": 0, "limit": 20, "offset": 0, "has_more": False}
 
 
+async def test_pagination_counts_listings_not_events(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """🔴 `limit` і `total` рахують оголошення, скільки б подій за кожним не було.
+
+    Два оголошення з **різною** кількістю подій — рівно та вибірка, на якій
+    лічильник по сповіщеннях (`total == 4`) відрізняється від лічильника по
+    оголошеннях (`total == 2`). З однаковою кількістю подій помилка ще ділилася
+    б націло й могла проскочити.
+    """
+    instance = await make_filter(db_session, owner.user)
+    noisy = await make_listing(db_session, 700)
+    quiet = await make_listing(db_session, 701)
+
+    # Три події про одне оголошення…
+    for index in range(3):
+        await make_notification(
+            db_session,
+            owner.user,
+            instance,
+            noisy,
+            created_at=NOW + timedelta(minutes=index),
+            type=NotificationType.PRICE_DROP,
+            event_key=f"25000.00→{24000 - index}.00 UAH",
+        )
+    # …і одна про друге, найсвіжіша з усіх.
+    await make_notification(
+        db_session, owner.user, instance, quiet, created_at=NOW + timedelta(hours=1)
+    )
+
+    first = await history(client, owner, limit=1, offset=0)
+    second = await history(client, owner, limit=1, offset=1)
+
+    assert first["total"] == second["total"] == 2, "лічильник — по оголошеннях, не по подіях"
+    assert olx_ids(first) == [701]
+    assert first["items"][0]["events_total"] == 1
+    assert first["has_more"] is True
+    assert olx_ids(second) == [700]
+    assert second["items"][0]["events_total"] == 3
+    assert second["has_more"] is False
+
+
+# ─────────────────── повна історія одного оголошення ───────────────────
+
+
+async def test_listing_history_returns_every_event(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Усі події за оголошенням, найновіші згори — і жодної чужої."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 710)
+    other = await make_listing(db_session, 711)
+
+    await make_notification(db_session, owner.user, instance, listing, created_at=NOW)
+    for index in range(2):
+        await make_notification(
+            db_session,
+            owner.user,
+            instance,
+            listing,
+            created_at=NOW + timedelta(minutes=index + 1),
+            type=NotificationType.PRICE_DROP,
+            event_key=f"25000.00→{24000 - index}.00 UAH",
+        )
+    # Подія про сусіднє оголошення в цю історію потрапити не має.
+    await make_notification(
+        db_session, owner.user, instance, other, created_at=NOW + timedelta(hours=1)
+    )
+
+    page = await listing_history(client, owner, listing)
+
+    assert page["total"] == 3
+    assert [item["type"] for item in page["items"]] == [
+        "price_drop",
+        "price_drop",
+        "new_listing",
+    ]
+    assert {item["listing"]["olx_id"] for item in page["items"]} == {710}
+
+
+async def test_listing_history_matches_the_count_in_the_list(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """`events_total` зі списку — це рівно `total` повної історії цього оголошення.
+
+    Два числа про одне й те саме мають збігатися, інакше картка обіцяла б «ще
+    два», а за кліком їх би не було.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 712)
+    for index in range(4):
+        await make_notification(
+            db_session,
+            owner.user,
+            instance,
+            listing,
+            created_at=NOW + timedelta(minutes=index),
+            type=NotificationType.PRICE_DROP,
+            event_key=f"25000.00→{24000 - index}.00 UAH",
+        )
+
+    (row,) = (await history(client, owner))["items"]
+    full = await listing_history(client, owner, listing)
+
+    assert row["events_total"] == full["total"] == 4
+    assert row["id"] == full["items"][0]["id"], "у списку — саме перший рядок історії"
+
+
+async def test_listing_history_is_paginated(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 713)
+    for index in range(3):
+        await make_notification(
+            db_session,
+            owner.user,
+            instance,
+            listing,
+            created_at=NOW + timedelta(minutes=index),
+            type=NotificationType.PRICE_DROP,
+            event_key=f"25000.00→{24000 - index}.00 UAH",
+        )
+
+    first = await listing_history(client, owner, listing, limit=2, offset=0)
+    second = await listing_history(client, owner, listing, limit=2, offset=2)
+
+    assert first["total"] == second["total"] == 3
+    assert first["has_more"] is True
+    assert second["has_more"] is False
+    assert len(first["items"]) == 2
+    assert len(second["items"]) == 1
+
+
+async def test_listing_history_of_another_user_is_not_found(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor, stranger: Actor
+) -> None:
+    """🔴 Чуже оголошення — 404, а не порожня сторінка.
+
+    Порожня сторінка читалася б як «подій ще немає», а різниця між «немає» і
+    «не твоє» — це рівно те, чого стороннім знати не варто.
+    """
+    theirs = await make_filter(db_session, stranger.user)
+    listing = await make_listing(db_session, 714)
+    await make_notification(db_session, stranger.user, theirs, listing)
+
+    response = await client.get(f"/notifications/listings/{listing.id}", headers=owner.headers)
+
+    assert response.status_code == 404
+    assert error_code(response) == "notification_listing_not_found"
+
+
+async def test_listing_history_of_unknown_listing_is_not_found(
+    client: AsyncClient, owner: Actor
+) -> None:
+    """Неіснуюче оголошення — той самий 404, що й чуже: розрізнити їх не можна."""
+    response = await client.get("/notifications/listings/999999", headers=owner.headers)
+
+    assert response.status_code == 404
+    assert error_code(response) == "notification_listing_not_found"
+
+
+async def test_listing_history_without_events_is_not_found(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Оголошення є в базі, але цьому користувачеві про нього не писали — 404."""
+    listing = await make_listing(db_session, 715)
+
+    response = await client.get(f"/notifications/listings/{listing.id}", headers=owner.headers)
+
+    assert response.status_code == 404
+
+
+async def test_listing_history_requires_authentication(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    listing = await make_listing(db_session, 716)
+
+    response = await client.get(f"/notifications/listings/{listing.id}")
+
+    assert response.status_code == 401
+
+
 # ─────────────────────── події стеження в історії ───────────────────────
 #
 # Чотири нові типи мають бути видимі й придатні для фільтрації. Без цього
@@ -1115,7 +1618,9 @@ async def test_events_without_prices_carry_no_price_block(
             event_key=f"key-{index}",
         )
 
-    items = (await history(client, owner))["items"]
+    # Усі три події про одне оголошення, тож дивимося на них у повній історії:
+    # у списку це один рядок.
+    items = (await listing_history(client, owner, listing))["items"]
 
     assert {item["type"] for item in items} == {
         "content_change",
@@ -1130,13 +1635,13 @@ async def test_only_the_removal_event_carries_the_grace_period(
 ) -> None:
     """Відстрочку обіцяє рівно одна подія — і тільки в неї їде її тривалість.
 
-    Рядок історії про зняття каже «перевірятимемо ще 24 години», і число туди
+    Рядок історії про зняття каже «перевірятимемо ще стільки-то», і число туди
     має приходити з відповіді, а не з копії константи на клієнті: копія
     розсинхронізується мовчки. Решті подій відстрочці нема чого означати —
     там `null`, а не «те саме число про всяк випадок».
 
-    Звіряємося з `REMOVED_GRACE_PERIOD`, а не з `86400`: зміна відстрочки не
-    має вимагати правки тесту.
+    Звіряємося з `REMOVED_GRACE_PERIOD`, а не з числом у тексті: зміна
+    відстрочки не має вимагати правки тесту — саме тому тут її і немає.
     """
     listing = await make_listing(db_session, 245)
     watch = await make_watch(db_session, owner.user, listing)
@@ -1152,7 +1657,7 @@ async def test_only_the_removal_event_carries_the_grace_period(
             db_session, owner.user, watch, listing, type=event_type, event_key=f"grace-{index}"
         )
 
-    items = (await history(client, owner))["items"]
+    items = (await listing_history(client, owner, listing))["items"]
     grace = {item["type"]: item["removed_grace_period_seconds"] for item in items}
 
     assert grace["listing_removed"] == REMOVED_GRACE_PERIOD.total_seconds()

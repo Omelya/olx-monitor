@@ -40,6 +40,7 @@ from app.notifications.events import (
     event_title,
     format_grace_period,
     is_watch_event,
+    prices_comparable,
     removal_notice,
 )
 
@@ -64,6 +65,7 @@ __all__ = [
     "format_price",
     "format_seller",
     "is_watch_event",
+    "prices_comparable",
     "removal_notice",
     "shorten",
 ]

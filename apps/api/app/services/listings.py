@@ -149,6 +149,13 @@ class ListingStore:
         `removed_at` проставляється лише для `removed`: 410 означає «оголошення
         точно було і зникло», а `unknown` — «перевірити не вдалося», і ставити
         йому дату зникнення означало б вигадати подію, якої ми не бачили.
+
+        ⚠️ **Архівний рядок сюди не потрапляє, і це тримається вибіркою.**
+        Метод пише стан без огляду на попередній, тож `unknown` від невдалої
+        перевірки затер би `archived` — і рядок випав би з черги на видалення
+        назавжди. Не пускає його `select_tracking_candidates`
+        (`app/services/tracking.py`), яка виключає і `removed`, і `archived`;
+        та сама доктрина, що й для «`unknown` не затирає `removed`».
         """
         current = await self._load_current(listing_id)
         if current is None:
@@ -306,6 +313,17 @@ def _listing_values(offer: Offer) -> dict[str, Any]:
     `last_seen_at` ставиться завжди: сам факт появи у видачі означає, що
     оголошення живе. `status` з тієї ж причини — `active`: у пошук потрапляють
     лише активні (`docs/olx-api/README.md`, §7).
+
+    **Це єдина точка повернення оголошення в `active`** — і з `removed`, і з
+    `archived`. Усі три шляхи, якими оголошення знову стає живим (прохід
+    фільтра, трекінг, перевірка стеження), ідуть через `save_many()`, тобто
+    через цей словник, а `on_conflict_do_update` переписує кожен його ключ.
+
+    ⚠️ **`seller_name` і `raw` при поверненні заповнюються знову — і це
+    нормально.** Архівування стерло їх тому, що оголошення зникло з OLX
+    (§12.1); якщо OLX показує його знову, воно знову публічне, і ми знову
+    бачимо рівно те, що бачить будь-хто. Строк починає йти заново з наступного
+    зняття.
     """
     price = offer.price
     location = offer.location
@@ -334,11 +352,17 @@ def _listing_values(offer: Offer) -> dict[str, Any]:
         "raw": offer.raw,
         "status": ListingStatus.ACTIVE,
         "last_seen_at": func.now(),
+        # Обидві дати життєвого циклу зануляються разом зі статусом: інакше
+        # оголошення, що повернулося, лишалося б `active` зі старим
+        # `removed_at`, і прибиральник заархівував би його живим наступного ж
+        # проходу (`app/services/lifecycle.py`).
+        "removed_at": None,
+        "archived_at": None,
         # Заділ під дедуплікацію (хвиля 3): самі колонки логікою MVP не
         # використовуються, але заповнювати їх треба вже зараз — інакше
         # пошук перепостів стартує з порожньою історією.
-        "description_normalized": _normalized(offer.description),
-        "address_normalized": _normalized(location.as_text),
+        "description_normalized": normalize_text(offer.description),
+        "address_normalized": normalize_text(location.as_text),
     }
 
 
@@ -385,10 +409,21 @@ def _clip(value: str | None, limit: int) -> str | None:
     return value[:limit]
 
 
-def _normalized(value: str | None) -> str | None:
+def normalize_text(value: str | None) -> str | None:
     """Текст без розділових знаків, зайвих пробілів і регістру.
 
-    Саме в такому вигляді його порівнюватиме `pg_trgm` при пошуку перепостів.
+    Саме в такому вигляді він лягає в `listings.description_normalized` і
+    `listings.address_normalized`, і саме так його порівнюватиме `pg_trgm` при
+    пошуку перепостів.
+
+    Функція **публічна навмисно**: це єдина нормалізація тексту в проєкті, і
+    другий її діалект був би не спрощенням, а тихим розходженням. Відсів за
+    виключними словами (`app/services/exclusions.py`) проганяє через неї обидві
+    сторони порівняння — і оголошення, і саме слово, — тому «iPhone-15» у
+    видачі й «iphone 15» у фільтрі означають одне й те саме.
+
+    >>> normalize_text("Продам iPhone-15,  ТЕРМІНОВО!")
+    'продам iphone 15 терміново'
     """
     if not value:
         return None

@@ -42,8 +42,14 @@ export default async function HistoryPage({
     <div className="space-y-6">
       <div className="space-y-1">
         <h1 className="font-heading text-2xl font-semibold tracking-tight">Історія</h1>
+        {/*
+          Підзаголовок каже, що рядок — це **оголошення**, а не подія: інакше
+          згортання трьох падінь ціни в один рядок читалося б як утрачені
+          сповіщення. Друге речення — де шукати решту.
+        */}
         <p className="text-muted-foreground text-sm">
-          Що ми вам надсилали — і що з тими оголошеннями стало потім.
+          Рядок на оголошення: остання зміна й що з ним стало потім. Якщо змін було більше, всі вони
+          — на сторінці оголошення.
         </p>
       </div>
 
