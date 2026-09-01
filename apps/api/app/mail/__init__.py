@@ -39,8 +39,10 @@ from app.mail.links import (
 )
 from app.mail.messages import (
     PHOTO_SIZE,
+    LetterEvent,
     build_account_verification_email,
     build_confirmation_email,
+    build_digest_email,
     build_listing_email,
     build_test_email,
     unsubscribe_headers,
@@ -59,6 +61,7 @@ __all__ = [
     "PHOTO_SIZE",
     "UNSUBSCRIBE_PATH",
     "VERIFY_PATH",
+    "LetterEvent",
     "MailAuthError",
     "MailConfigError",
     "MailError",
@@ -71,6 +74,7 @@ __all__ = [
     "SmtpTransport",
     "build_account_verification_email",
     "build_confirmation_email",
+    "build_digest_email",
     "build_listing_email",
     "build_mime",
     "build_test_email",

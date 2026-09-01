@@ -22,9 +22,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
-from app.channels.base import NotificationPayload
+from app.channels.base import NotificationPayload, single_event
 from app.channels.errors import (
     ChannelRejectedError,
     ChannelSendError,
@@ -57,11 +58,25 @@ class TelegramChannelSender:
         """Стеля на чат за прохід: решта поїде наступним циклом, а не пачкою."""
         return settings.telegram_max_messages_per_chat_per_run
 
+    @property
+    def max_events_per_message(self) -> int:
+        """Одне повідомлення на подію — як і було.
+
+        Групувати тут нічого: подія приходить карткою з фото й посиланням, і
+        зліплені в один текст п'ять карток втратили б і фото, і кнопку. Стрічку
+        з п'яти повідомлень Telegram і так показує однією групою, а стеля на
+        чат (`max_messages_per_run`) стримує її краще за склеювання.
+        """
+        return 1
+
     def destination(self, channel: NotificationChannel) -> str | None:
         chat_id = telegram_chat_id(channel)
         return None if chat_id is None else str(chat_id)
 
-    async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:
+    async def send(
+        self, channel: NotificationChannel, batch: Sequence[NotificationPayload]
+    ) -> None:
+        payload = single_event(batch)
         chat_id = telegram_chat_id(channel)
         if chat_id is None:  # pragma: no cover — доставка звіряє destination() до send()
             raise ChannelSendError("Канал не прив'язаний до чату Telegram")
