@@ -1,6 +1,6 @@
 import { createAccount } from "../src/backend";
 import { seedNotification, seedWatch } from "../src/db";
-import { pickSelect } from "../src/ui";
+import { pickSelect, serverAction } from "../src/ui";
 import { expect, test } from "../src/fixtures";
 
 /**
@@ -233,12 +233,25 @@ test.describe("Стеження: керування карткою", () => {
     });
 
     await page.goto("/watches");
+    // 🔴 Очікування ставиться **до** кліка, і це не перестраховка.
+    //
+    // Перемикач малює новий стан оптимістично (`useOptimistic` у
+    // `watch-card.tsx`), тож обидва твердження нижче справджуються ще до того,
+    // як Server Action доїде до API. `page.reload()` одразу після них
+    // скасовував запит, що лишався в польоті: сторінка перечитувалась зі
+    // старим `is_active`, «Призупинено» не з'являлося ніколи — і тест падав на
+    // 20-секундному очікуванні після `reload()`, тобто на два кроки далі від
+    // місця гонки. Спостережуваний наслідок тут рівно один — відповідь екшена;
+    // її й чекаємо (`serverAction` у `src/ui.ts`).
+    const paused = serverAction(page);
     await page.getByRole("switch", { name: "Призупинити стеження за «Стеження на паузу»" }).click();
 
     await expect(page.getByText("Призупинено", { exact: true })).toBeVisible();
     // Замість періоду — «призупинено»: перевірок більше не буде, і показувати
     // «кожні 15 хвилин» означало б обіцяти те, чого не станеться.
     await expect(page.getByText("призупинено", { exact: true })).toBeVisible();
+
+    await paused;
 
     // Стан переживає перезавантаження — тобто поїхав у API, а не лишився
     // оптимістичним у браузері.

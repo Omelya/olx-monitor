@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { verifyAccountEmail } from "./db";
+import { verifyAccountEmail, type WatchStatus } from "./db";
 
 /**
  * Прямий клієнт до API — те, чим тести **готують** собі дані.
@@ -71,8 +71,44 @@ export interface FilterRecord {
   params: FilterParams;
   /** Мінус-слова — окремо від `params`: у запит до OLX вони не їдуть. */
   exclude_words: string[];
+  /**
+   * Власні пороги зниження ціни — теж окремо від `params` і теж **рядками**:
+   * на бекенді це `Decimal` (`app/schemas/filter.py::FilterRead`), і прохід
+   * через `number` додав би похибку подвійної точності рівно там, де
+   * вирішується доля сповіщення.
+   *
+   * 🔴 `null` тут означає «дефолт сервісу» (5 % / 500 ₴), а не нуль. Різниця
+   * не косметична: нуль означав би «писати про будь-яку зміну ціни».
+   */
+  price_drop_min_percent: string | null;
+  price_drop_min_amount: string | null;
   check_interval_seconds: number;
   warnings: FilterWarning[];
+}
+
+/**
+ * Стеження так, як його віддає `GET /watches` — рівно ті поля, за якими
+ * тести перевіряють, що доїхало до бази.
+ */
+export interface WatchRecord {
+  id: number;
+  listing: { id: number; title: string; price: string | null; currency: string | null };
+  check_interval_seconds: number;
+  notify_price: boolean;
+  notify_content: boolean;
+  notify_removed: boolean;
+  /**
+   * Цільова ціна, рядком з тієї ж причини, що й пороги фільтра.
+   *
+   * 🔴 `null` тут — **значуще значення**, а не «не задано»: це «порога немає,
+   * пишемо про будь-яку зміну ціни». Єдине поле стеження, для якого `null`
+   * у `PATCH` щось означає (`app/schemas/watch.py::_CLEARABLE`).
+   */
+  target_price: string | null;
+  /** `null` рівно тоді, коли `null` і `target_price` — це стереже CHECK у БД. */
+  target_currency: string | null;
+  is_active: boolean;
+  status: WatchStatus;
 }
 
 /**
@@ -146,6 +182,9 @@ export async function createFilter(
     is_active?: boolean;
     check_interval_seconds?: number;
     exclude_words?: string[];
+    /** Рядком, як їх приймає й віддає API: `"10.00"`, а не `10`. */
+    price_drop_min_percent?: string;
+    price_drop_min_amount?: string;
   } = {},
 ): Promise<FilterRecord> {
   return call<FilterRecord>("/filters", {
@@ -155,6 +194,10 @@ export async function createFilter(
       name,
       params,
       exclude_words: overrides.exclude_words ?? [],
+      // `null`, а не пропуск поля: так тест бачить у тілі запиту те саме, що
+      // означає порожнє поле у формі, — «дефолт сервісу».
+      price_drop_min_percent: overrides.price_drop_min_percent ?? null,
+      price_drop_min_amount: overrides.price_drop_min_amount ?? null,
       check_interval_seconds: overrides.check_interval_seconds ?? 300,
       is_active: overrides.is_active ?? true,
     }),
@@ -163,4 +206,9 @@ export async function createFilter(
 
 export async function listFilters(account: Account): Promise<FilterRecord[]> {
   return call<FilterRecord[]>("/filters", { token: account.tokens.access_token });
+}
+
+/** Список своїх стежень, найновіші згори. Пагінації в API немає. */
+export async function listWatches(account: Account): Promise<WatchRecord[]> {
+  return call<WatchRecord[]>("/watches", { token: account.tokens.access_token });
 }

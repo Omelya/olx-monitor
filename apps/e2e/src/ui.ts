@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type Response } from "@playwright/test";
 
 /**
  * Дії над складеними полями форми.
@@ -79,6 +79,42 @@ export async function pickSelect(
 /** Сторінка, якій належить область: у `Locator` вона лежить у `page()`. */
 function pageOf(scope: Page | Locator): Page {
   return "page" in scope ? scope.page() : scope;
+}
+
+/**
+ * Обіцянка, яка справджується, коли **Server Action відповів**.
+ *
+ * ⚠️ Ставиться **до** дії, а не після неї: інакше відповідь встигне приїхати
+ * раніше, ніж її почнуть чекати, і очікування зависне до таймауту.
+ *
+ * ```ts
+ * const saved = serverAction(page);
+ * await page.getByRole("switch", { name: "…" }).click();
+ * await saved;
+ * ```
+ *
+ * 🔴 **Навіщо це взагалі.** Кнопки й перемикачі в картках малюють новий стан
+ * **оптимістично** (`useOptimistic`), тобто екран міняється раніше, ніж
+ * запит доїжджає до API. Тому «бейдж перемалювався» не означає «збережено»:
+ * поки екшен у польоті, будь-яка навігація — `page.reload()`, `page.goto()` —
+ * скасовує його разом зі сторінкою, і на сервері не лишається нічого. Тест
+ * при цьому падає не там, де зламано, а на наступному твердженні, та ще й
+ * через раз. Саме така гонка й зробила нестабільним
+ * `watches.spec.ts` («перемикач призупиняє стеження»).
+ *
+ * Ловиться `POST` із заголовком `next-action`: у браузерній мережі Server
+ * Action виглядає як POST на адресу поточної сторінки, а справжній
+ * `PATCH /watches/{id}` іде вже з Node-процесу Next і звідси не видимий —
+ * чекати на нього через `waitForResponse` неможливо в принципі.
+ */
+export function serverAction(page: Page): Promise<Response> {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      // Playwright віддає імена заголовків у нижньому регістрі.
+      response.request().headers()["next-action"] !== undefined,
+    { timeout: 30_000 },
+  );
 }
 
 /** Тост від sonner: перевірити, що з'явився саме потрібний. */
