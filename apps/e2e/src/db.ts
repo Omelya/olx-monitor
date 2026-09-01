@@ -74,7 +74,7 @@ export async function verificationToken(email: string): Promise<string> {
   return token;
 }
 
-export type ListingStatus = "active" | "removed" | "unknown";
+export type ListingStatus = "active" | "removed" | "archived" | "unknown";
 export type DeliveryStatus = "pending" | "sent" | "failed";
 
 /**
@@ -139,6 +139,17 @@ export interface SeedNotification {
    * розрізняє події між собою.
    */
   eventKey?: string;
+  /**
+   * Покласти подію на **вже наявне** оголошення (id з попереднього виклику).
+   *
+   * Без цього кожна подія отримувала своє оголошення — і згорнутий список,
+   * де рядок на оголошення, а не на подію, перевірити було б нічим: три
+   * події дали б три картки замість однієї з лічильником. Заголовок, ціна
+   * й стан у такому виклику ігноруються: оголошення вже створене, і
+   * переписувати його з-під другої події означало б підмінити те, що
+   * перевіряє тест.
+   */
+  listingId?: number;
 }
 
 /** Скільки оголошень уже засіяно цим процесом — заготовка унікальних `olx_id`. */
@@ -158,6 +169,17 @@ function nextOlxId(): number {
   );
 }
 
+/** Що вийшло з `seedNotificationRow`: обидва id, бо потрібні бувають обидва. */
+export interface SeededNotification {
+  notificationId: number;
+  /**
+   * Оголошення в **нашій** базі — те саме, що в адресі
+   * `/history/{listingId}`, і те саме, що передається наступній події
+   * параметром `listingId`, коли тест сіє кілька змін одного оголошення.
+   */
+  listingId: number;
+}
+
 /**
  * Створити оголошення (за потреби — зі зліпком), сповіщення про нього та його
  * доставку.
@@ -165,6 +187,18 @@ function nextOlxId(): number {
  * @returns id створеного сповіщення.
  */
 export async function seedNotification(seed: SeedNotification): Promise<number> {
+  return (await seedNotificationRow(seed)).notificationId;
+}
+
+/**
+ * Те саме, але віддає ще й id оголошення.
+ *
+ * Потрібен там, де тест або сіє кілька подій одного оголошення (згорнутий
+ * рядок списку), або йде на сторінку його історії за прямою адресою. Стара
+ * однозначна сигнатура лишилася поруч: більшості тестів id оголошення не
+ * потрібен, і переписувати їх усі заради двох нових було б шумом у діфі.
+ */
+export async function seedNotificationRow(seed: SeedNotification): Promise<SeededNotification> {
   const client = await db().connect();
   try {
     await client.query("BEGIN");
@@ -172,28 +206,42 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
     const olxId = nextOlxId();
     const createdAt = new Date(Date.now() - (seed.ageSeconds ?? 0) * 1000);
 
-    // Типи параметрів, які йдуть у CASE, проставлені явно. Без цього Postgres
-    // виводить тип того самого `$8` двічі — з колонки (`timestamptz`) і з гілки
-    // `CASE … ELSE NULL`, де підказки немає взагалі, — і відмовляється:
-    // «inconsistent types deduced for parameter $8».
-    const listing = await client.query<{ id: string }>(
-      `INSERT INTO listings (olx_id, url, title, description, price, currency, status,
-                             first_seen_at, last_seen_at, removed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $8::timestamptz, $8::timestamptz,
-               CASE WHEN $7::listing_status = 'removed' THEN $8::timestamptz ELSE NULL END)
-       RETURNING id`,
-      [
-        olxId,
-        `https://www.olx.ua/d/uk/obyavlenie/e2e-${olxId}.html`,
-        seed.title,
-        seed.description ?? null,
-        seed.price ?? null,
-        seed.currency ?? null,
-        seed.status ?? "active",
-        createdAt,
-      ],
-    );
-    const listingId = listing.rows[0]!.id;
+    // Друга й наступні події того самого оголошення: рядок у `listings` уже є,
+    // і створювати новий означало б розсипати одну картку на кілька.
+    let listingId: string;
+    if (seed.listingId !== undefined) {
+      listingId = String(seed.listingId);
+    } else {
+      // Типи параметрів, які йдуть у CASE, проставлені явно. Без цього Postgres
+      // виводить тип того самого `$8` двічі — з колонки (`timestamptz`) і з гілки
+      // `CASE … ELSE NULL`, де підказки немає взагалі, — і відмовляється:
+      // «inconsistent types deduced for parameter $8».
+      //
+      // `archived` і `removed` обидва означають «зникло з OLX», тому
+      // `removed_at` проставляється обом; `archived_at` — лише архівному, бо
+      // саме від нього рахується строк видалення (`app/services/lifecycle.py`).
+      const listing = await client.query<{ id: string }>(
+        `INSERT INTO listings (olx_id, url, title, description, price, currency, status,
+                               first_seen_at, last_seen_at, removed_at, archived_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $8::timestamptz, $8::timestamptz,
+                 CASE WHEN $7::listing_status IN ('removed', 'archived')
+                      THEN $8::timestamptz ELSE NULL END,
+                 CASE WHEN $7::listing_status = 'archived'
+                      THEN $8::timestamptz ELSE NULL END)
+         RETURNING id`,
+        [
+          olxId,
+          `https://www.olx.ua/d/uk/obyavlenie/e2e-${olxId}.html`,
+          seed.title,
+          seed.description ?? null,
+          seed.price ?? null,
+          seed.currency ?? null,
+          seed.status ?? "active",
+          createdAt,
+        ],
+      );
+      listingId = listing.rows[0]!.id;
+    }
 
     // Зліпок потрібен лише там, де тест перевіряє «що змінилося»: без нього
     // обидва прапорці лишаються false — і це штатний, а не зіпсований рядок.
@@ -290,7 +338,7 @@ export async function seedNotification(seed: SeedNotification): Promise<number> 
     }
 
     await client.query("COMMIT");
-    return Number(notificationId);
+    return { notificationId: Number(notificationId), listingId: Number(listingId) };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

@@ -1,0 +1,123 @@
+import { ArrowLeftIcon } from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import { ApiErrorState } from "@/components/api-error-state";
+import { NotificationEventCard } from "@/components/history/notification-card";
+import { RetentionNotice } from "@/components/history/retention-notice";
+import { Badge } from "@/components/ui/badge";
+import { formatMoney, plural } from "@/lib/format";
+import { listingStatusLabel } from "@/lib/listings/status";
+import { listListingNotifications } from "@/lib/notifications/data";
+import { HISTORY_ROUTE } from "@/lib/routes";
+
+export const metadata: Metadata = { title: "Історія оголошення — OLX Monitor" };
+
+// Історія залежить від користувача й від стану оголошення на OLX — кешувати нема чого.
+export const dynamic = "force-dynamic";
+
+/**
+ * Повна історія одного оголошення — усе, що з ним відбувалося, найновіше згори.
+ *
+ * Це розгортання рядка зі списку: там видно останню зміну й лічильник «ще N»,
+ * тут — кожна подія окремим рядком. Фільтрів немає навмисно (людина прийшла
+ * подивитися **все**), пагінації теж: `EVENTS_PAGE_SIZE` узятий так, щоб
+ * реальна історія оголошення вміщалася на одну сторінку, а гортати щойно
+ * розгорнуте було б кроком назад. Якщо подій усе-таки більше, сторінка про це
+ * чесно каже замість того, щоб мовчки обрізати список.
+ *
+ * ⚠️ **Врізка про строк зберігання — обов'язкова частина сторінки, а не
+ * прикраса.** Обіцяючи «всю історію», сторінка мусить сказати й те, що історія
+ * скінченна: інакше людина дізнається про строк тоді, коли рядка вже немає.
+ *
+ * 🔴 **Чуже або неіснуюче оголошення — 404, а не порожня сторінка.** Так його
+ * віддає й бекенд, і однаково для обох випадків: інакше перебором id можна
+ * було б з'ясувати, що в чужій історії щось є. Порожня сторінка тут теж не
+ * підійшла б — вона читалася б як «подій поки немає», хоч насправді цього
+ * оголошення в історії немає й не буде.
+ */
+export default async function ListingHistoryPage({
+  params,
+}: {
+  params: Promise<{ listingId: string }>;
+}) {
+  const { listingId } = await params;
+  const id = Number(listingId);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    notFound();
+  }
+
+  const page = await listListingNotifications(id);
+  if (!page.ok) {
+    if (page.failure.status === 404) {
+      notFound();
+    }
+    return <ApiErrorState failure={page.failure} title="Не вдалося завантажити історію" />;
+  }
+
+  const { items, total, has_more: hasMore } = page.data;
+  // Подій рівно нуль там, де бекенд віддав би 404, — тобто в житті цього не
+  // буває. Але вигадувати рядки на такий випадок гірше, ніж сказати як є.
+  const latest = items[0];
+  if (latest === undefined) {
+    notFound();
+  }
+
+  const { listing } = latest;
+  const status = listingStatusLabel(listing.status);
+  const price = formatMoney(listing.price, listing.currency);
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <Link
+          href={HISTORY_ROUTE}
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm text-sm focus-visible:ring-3 focus-visible:outline-none"
+        >
+          <ArrowLeftIcon aria-hidden className="size-4" />
+          До історії
+        </Link>
+
+        <h1 className="font-heading text-2xl font-semibold tracking-tight break-words">
+          {/*
+            Заголовок веде на OLX — так само, як у рядку списку. Сама сторінка
+            вмісту оголошення не показує й показувати не буде: ми журнал змін,
+            а не дзеркало OLX.
+          */}
+          <a
+            href={listing.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="focus-visible:ring-ring rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
+          >
+            {listing.title}
+          </a>
+        </h1>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <Badge variant={status.variant}>{status.label}</Badge>
+          <span className="text-sm font-medium">{price ?? "Ціну не вказано"}</span>
+        </div>
+
+        <p className="text-muted-foreground text-sm">
+          {total} {plural(total, "подія", "події", "подій")} — найновіші згори.
+        </p>
+      </div>
+
+      <ul className="space-y-3">
+        {items.map((item) => (
+          <NotificationEventCard key={item.id} item={item} />
+        ))}
+      </ul>
+
+      {hasMore ? (
+        <p className="text-muted-foreground text-sm">
+          Показано перші {items.length} подій із {total}.
+        </p>
+      ) : null}
+
+      <RetentionNotice />
+    </div>
+  );
+}
