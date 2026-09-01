@@ -18,6 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.config import settings
 from app.models.base import Base
 from app.models.enums import WATCH_STATUS_ENUM, WatchStatus, pg_enum
 from app.models.mixins import IdMixin, TimestampMixin
@@ -41,9 +42,20 @@ DEFAULT_CHECK_INTERVAL_SECONDS: Final = 3600
 
 #: Скільки триває відстрочка після 410, перш ніж стеження стає `deleted`.
 #: OLX віддає 410 і на оголошення, зняте самим продавцем «на паузу», — такі
-#: повертаються протягом доби, і ховати їх одразу означало б рвати стеження на
-#: рівному місці.
-REMOVED_GRACE_PERIOD: Final = timedelta(hours=24)
+#: повертаються далеко не завжди того ж дня (виїхав, домовляється з покупцем,
+#: чекає на завдаток), і ховати їх одразу означало б рвати стеження на рівному
+#: місці. Тому відстрочка — **два тижні**.
+#:
+#: ⚠️ **Значення живе в `Settings`** (`watch_removed_grace_period_seconds`), а
+#: не тут: довжину відстрочки може знадобитися підрізати на проді, не чекаючи
+#: релізу. Читати її решта коду має саме звідси — це єдина точка, у якій
+#: секунди з конфіга стають `timedelta`.
+#:
+#: ⚠️ Довжина відстрочки **не множить трафік у стільки ж разів**: крок
+#: перевірки в ній росте сходинками (`grace_check_interval()` у
+#: `app/services/watches.py`), тож два тижні коштують 54 запити на одне
+#: зняття, а не 335. Змінюючи відстрочку, дивись на сходинки разом із нею.
+REMOVED_GRACE_PERIOD: Final = timedelta(seconds=settings.watch_removed_grace_period_seconds)
 
 #: Та сама відстрочка в секундах — рівно для відповіді API.
 #:
@@ -82,7 +94,7 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
     (`docs/schema.md`, `app/services/tracking.py`, §7 розвідки в
     `docs/olx-api/`): 410 означає «оголошення точно було і зникло», а 404 — «id
     не резолвиться», і з другого не випливає нічого: оголошення могло не
-    існувати ніколи, а могло бути давно вичищене. Тому відстрочку в 24 години
+    існувати ніколи, а могло бути давно вичищене. Тому двотижневу відстрочку
     (`REMOVED_GRACE_PERIOD`) запускає **тільки 410**; 404 лишає `status`
     і `removed_at` як були, як і будь-яка інша невдала перевірка (мережа, 5xx,
     бан).
@@ -111,8 +123,8 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
         # Головний запит воркера: «за якими стеженнями пора сходити в OLX».
         # Точний аналог `ix_filters_active_last_checked_at`, і частковий з тієї
         # ж причини: призупинені стеження воркера не цікавлять ніколи, а
-        # `deleted` — це фінальний стан, оголошення не повернулося за добу й
-        # перевіряти його більше немає сенсу.
+        # `deleted` — це фінальний стан, оголошення не повернулося за всю
+        # відстрочку й перевіряти його більше немає сенсу.
         Index(
             "ix_listing_watches_due",
             "last_checked_at",
@@ -175,7 +187,7 @@ class ListingWatch(IdMixin, TimestampMixin, Base):
         server_default=WatchStatus.ACTIVE.value,
         nullable=False,
     )
-    #: Коли отримали 410 — початок 24-годинної відстрочки. `NULL` у станах
+    #: Коли отримали 410 — початок двотижневої відстрочки. `NULL` у станах
     #: `active`; у `deleted` лишається як мітка «зникло ось тоді».
     removed_at: Mapped[datetime | None]
     #: Коли воркер востаннє ходив в OLX за цим стеженням (успішно чи ні).

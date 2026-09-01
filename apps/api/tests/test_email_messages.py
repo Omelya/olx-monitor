@@ -30,7 +30,7 @@ from app.mail import (
     build_test_email,
 )
 from app.models import Listing, NotificationSourceKind, NotificationType
-from app.notifications import NBSP, PriceShift, build_listing_view
+from app.notifications import NBSP, PriceShift, build_listing_view, format_grace_period
 from app.services.price_drop import PriceDrop
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
@@ -349,12 +349,16 @@ def test_content_change_letter_marks_the_edit_and_keeps_the_price() -> None:
 
 
 def test_removed_letter_promises_that_checks_continue() -> None:
-    """🔴 Головне — 24 години, і в обох частинах листа."""
+    """🔴 Головне — тривалість відстрочки, і в обох частинах листа.
+
+    Звіряємося з `format_grace_period()`, а не з написаним руками числом:
+    відстрочку міняють у конфізі, і тест не має падати від кожної такої зміни.
+    """
     message = watch_event_email(NotificationType.LISTING_REMOVED)
 
     for part in (message.html, message.text):
         assert "Оголошення знято" in part
-        assert "24 години" in part
+        assert format_grace_period() in part
         assert "повернеться" in part
     assert "Нове оголошення" not in message.html
 
@@ -366,7 +370,7 @@ def test_restored_letter_shows_the_current_price() -> None:
         assert "Оголошення повернулося" in part
         assert f"24{NBSP}000{NBSP}грн" in part
         # Оголошення вже повернулося — про відстрочку писати нема чого.
-        assert "24 години" not in part
+        assert format_grace_period() not in part
 
 
 def test_watch_event_subject_leads_with_what_happened() -> None:

@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.models import Listing, NotificationSourceKind, NotificationType
-from app.notifications import NBSP, PriceShift
+from app.notifications import NBSP, PriceShift, format_grace_period
 from app.services.price_drop import PriceDrop
 from app.telegram import (
     CAPTION_LIMIT,
@@ -419,11 +419,15 @@ def test_content_change_marks_the_edit_and_keeps_the_current_price() -> None:
 
 
 def test_removed_listing_promises_that_checks_continue() -> None:
-    """🔴 Головне тут — 24 години: без них людина вирішить, що сервіс зламався."""
+    """🔴 Головне тут — тривалість відстрочки: без неї людина вирішить, що зламалось.
+
+    Число береться з `format_grace_period()`, а не пишеться в тест руками:
+    відстрочку міняють у конфізі, і тест не має падати від кожної такої зміни.
+    """
     message = watch_message(NotificationType.LISTING_REMOVED)
 
     assert "Оголошення знято" in message.text
-    assert "24 години" in message.text
+    assert format_grace_period() in message.text
     assert "повернеться" in message.text
     # Найголовніше: це не «знайшли нове».
     assert "🆕" not in message.text

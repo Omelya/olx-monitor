@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
 
 from app.models import NotificationSourceKind, NotificationType
-from app.notifications import NBSP, ListingView, PriceShift
+from app.notifications import NBSP, ListingView, PriceShift, format_grace_period
 from app.services.price_drop import PriceDrop
 from app.webpush import (
     MAX_BODY_BYTES,
@@ -319,11 +319,11 @@ def test_push_about_content_change_keeps_the_current_price() -> None:
 
 
 def test_push_about_a_removed_listing_promises_further_checks() -> None:
-    """🔴 24 години мають доїхати навіть у шторку."""
+    """🔴 Тривалість відстрочки має доїхати навіть у шторку."""
     message = _watch_push(NotificationType.LISTING_REMOVED)
 
     assert "Оголошення знято" in message["body"]
-    assert "24 години" in message["body"]
+    assert format_grace_period() in message["body"]
     assert "повернеться" in message["body"]
 
 
@@ -332,7 +332,7 @@ def test_push_about_a_restored_listing_shows_the_current_price() -> None:
 
     assert "Оголошення повернулося" in message["body"]
     assert "25 000 грн" in message["body"]
-    assert "24 години" not in message["body"]
+    assert format_grace_period() not in message["body"]
 
 
 def test_watch_push_never_repeats_the_title_in_the_body() -> None:

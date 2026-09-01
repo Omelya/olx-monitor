@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from app.models import REMOVED_GRACE_PERIOD, NotificationType
 from app.notifications import (
@@ -22,6 +24,7 @@ from app.notifications import (
     is_watch_event,
     removal_notice,
 )
+from app.notifications import events as events_module
 from app.services import watches
 from app.services.price_drop import ARROW as PRICE_DROP_ARROW
 
@@ -193,11 +196,39 @@ def test_filter_events_keep_no_title_of_their_own() -> None:
 
 
 def test_grace_period_text_follows_the_constant() -> None:
-    """Обіцянка в трьох каналах не має розійтися з кодом, який її виконує."""
-    hours = int(REMOVED_GRACE_PERIOD.total_seconds() // 3600)
+    """Обіцянка в трьох каналах не має розійтися з кодом, який її виконує.
 
-    assert format_grace_period() == f"{hours} години"
-    assert str(hours) in removal_notice()
+    ⚠️ Цілі доби називаються днями, а не годинами: двотижневі «336 годин»
+    людина мусила б ділити в голові. Все, що на цілі дні не лягає, лишається
+    годинами — інакше підрізана до 36 годин відстрочка стала б «1 день».
+    """
+    hours = int(REMOVED_GRACE_PERIOD.total_seconds() // 3600)
+    days, remainder = divmod(hours, 24)
+
+    assert format_grace_period() == (f"{days} днів" if not remainder else f"{hours} годин")
+    assert str(days if not remainder else hours) in removal_notice()
+
+
+def test_grace_period_text_declines_the_number() -> None:
+    """Відмінювання — на відомих точках, бо «14 день» видно лише людині."""
+    with_hours = {
+        1: "1 годину",
+        3: "3 години",
+        36: "36 годин",
+    }
+    for hours, expected in with_hours.items():
+        with patch.object(events_module, "REMOVED_GRACE_PERIOD", timedelta(hours=hours)):
+            assert format_grace_period() == expected
+
+    with_days = {
+        1: "1 день",
+        2: "2 дні",
+        14: "14 днів",
+        21: "21 день",
+    }
+    for days, expected in with_days.items():
+        with patch.object(events_module, "REMOVED_GRACE_PERIOD", timedelta(days=days)):
+            assert format_grace_period() == expected
 
 
 def test_removal_notice_promises_further_checks() -> None:

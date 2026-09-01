@@ -337,7 +337,7 @@ test.describe("Історія: типи подій стеження", () => {
     await expect(page.getByText("Оголошення повернулося", { exact: true })).toBeVisible();
     await expect(page.getByText("Ціна зросла", { exact: true })).toBeVisible();
     // 🔴 Те, чого людина не знає сама, — і через що пише в підтримку.
-    await expect(page.getByText(/Перевірятимемо ще 24 години/)).toBeVisible();
+    await expect(page.getByText(/Перевірятимемо ще 14 днів/)).toBeVisible();
     // І найголовніше: жодна з подій стеження більше не «Знайдено нове».
     await expect(page.getByText("Знайдено нове")).toBeHidden();
 
