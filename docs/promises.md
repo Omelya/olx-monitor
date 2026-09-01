@@ -15,8 +15,14 @@
 ринку, і цей файл сам це показав: усі якорі нижче були відкриті руками
 31.08.2026 на гілці `olx-monitor/feature/707-4`, а зведення хвилі 3 зсунуло
 дев'ять із них — М5 додала 41 рядок у `app/core/config.py` вище полиці 180 с,
-добір М3 посунув білдери push і Telegram. Тому перевіряти їх треба **після**
-злиття, а не до, і робить це тепер скрипт:
+добір М3 посунув білдери push і Telegram. Хвиля 4 повторила це **буквально на
+тому самому місці**: М7 додала сім рядків у `app/core/config.py` вище полиці
+180 с, і вона переїхала з рядка 523 на 530 — вдруге поспіль. Разом із нею
+збрехали ще вісімнадцять якорів: М7 переписала `mail/messages.py`
+і `services/delivery.py`, М6 — `schemas/filter.py` і `services/price_drop.py`.
+І **скрипт не сказав про це нічого**: файли лишились достатньо довгими, тож
+усі 69 якорів були «живі». Тому перевіряти їх треба **після** злиття, а не до,
+і робить це тепер скрипт:
 
 ```bash
 python apps/api/scripts/check_doc_anchors.py docs/promises.md
@@ -25,8 +31,15 @@ python apps/api/scripts/check_doc_anchors.py docs/promises.md
 Він каже, які якорі мертві (нема файла чи рядка), і друкує цільовий рядок
 поруч із підписом із документа — **зміст звіряють очима**. Якщо в рядку не те,
 про що написано поруч, **вірити треба коду, а не цьому файлу**, і якір
-поновити. Стан на 31.08.2026 після зведення хвилі 3: 69 якорів, мертвих нема,
-зміст перечитано вручну.
+поновити. Стан на 01.09.2026 після зведення хвилі 4: 72 якорі, мертвих нема,
+зміст перечитано вручну — дев'ятнадцять номерів поновлено, твердження 1.3
+переписане (М6 зробила його пороги налаштуванням).
+
+🔴 **Головне, чого скрипт не вміє.** «Мертвих нема» — це не «все правда». Обидва
+рази, коли якорі тут брехали, скрипт показував нуль мертвих: рядок 523 існував,
+у ньому просто лежало вже інше. Механічна перевірка обов'язкова, але **вона не
+замінює перечитування твердження** — а найдешевший спосіб знайти брехню
+машинно описаний у `docs/roadmap.md`, розділ 7.9, п. 18.
 
 ---
 
@@ -58,26 +71,40 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 > Дедуплікація глушить повтори, а не знижки: перепост із меншою ціною
 > пробивається до вас як подія «ціна впала».
 
-- **Код:** `apps/api/app/services/price_drop.py:212`
+- **Код:** `apps/api/app/services/price_drop.py:263`
   (`announce_cheaper_reposts` — виняток із глушіння, і в докстрінгу написано,
   що це виняток, а не послаблення).
-- **Перевірка:** `tests/test_price_drop.py:446` —
+- **Перевірка:** `tests/test_price_drop.py:449` —
   `test_cheaper_repost_breaks_through_the_dedup_silence`.
 - **Межа обіцянки:** «дешевше» тут означає те саме, що в 1.3 — дрібніша
-  різниця лишається тишею: `tests/test_price_drop.py:493`
+  різниця лишається тишею: `tests/test_price_drop.py:496`
   (`test_a_barely_cheaper_repost_is_still_noise`).
 
 ### 1.3. Про копійчане здешевлення вам не напишуть
 
 > Сповіщення про падіння ціни приходить, коли товар подешевшав щонайменше на
-> 5 % **або** щонайменше на 500 ₴ — спрацьовує будь-який із двох порогів.
+> 5 % **або** щонайменше на 500 ₴ — спрацьовує будь-який із двох порогів. Обидва
+> числа — **дефолт, який можна змінити**: фільтру задають власні пороги, і там,
+> де людина сказала «мене цікавлять падіння від 10 %», діють вони.
 
-- **Код:** `apps/api/app/services/price_drop.py:116` (`worth_sending`); самі
-  числа — `apps/api/app/core/config.py:237` (`price_drop_min_percent = 5`) і
-  `apps/api/app/core/config.py:242` (`price_drop_min_amount = 500`).
+⚠️ Друге речення додала М6 (хвиля 4). До неї це були дві глобальні константи, і
+твердження без застереження було чинним; відколи поріг став налаштуванням,
+писати «5 % або 500 ₴» без слова «за замовчуванням» — означає суперечити формі
+фільтра, яку користувач бачить.
+
+- **Код:** `apps/api/app/services/price_drop.py:163` (`worth_sending` — пороги
+  приходять аргументом саме тому, що «варте сповіщення» тепер не має відповіді
+  без питання «кому»); дефолти — `apps/api/app/core/config.py:237`
+  (`price_drop_min_percent = 5`) і `apps/api/app/core/config.py:242`
+  (`price_drop_min_amount = 500`); власні пороги фільтра —
+  `apps/api/app/models/filter.py:138`, а `NULL → дефолт` розбирається в одному
+  місці — `apps/api/app/services/price_drop.py:125` (`DropThresholds.resolve`).
 - **Перевірка:** `tests/test_price_drop.py:153` —
   `test_threshold_fires_on_percent_or_on_money`; тиша на дрібному падінні —
-  `tests/test_price_drop.py:210` (`test_small_drop_stays_silent`).
+  `tests/test_price_drop.py:213` (`test_small_drop_stays_silent`). Що фільтр без
+  власних порогів поводиться так само, як до появи колонок, —
+  `tests/test_price_thresholds.py:224`
+  (`test_filter_without_own_thresholds_behaves_exactly_as_before`).
 - **Межа обіцянки:** поріг у гривнях рахується у валюті оголошення, курсів
   у сервісі немає, тож для $ і € він виходить суворішим — тобто помилка йде
   в бік мовчання (`apps/api/app/core/config.py:242`, коментар там же).
@@ -86,15 +113,15 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 > «29 500 ₴ → 27 800 ₴» — в усіх трьох каналах: у Telegram, у листі й у push.
 
-- **Код:** пошта — `apps/api/app/mail/messages.py:307` (`_price_row`);
+- **Код:** пошта — `apps/api/app/mail/messages.py:472` (`_price_row`);
   push — `apps/api/app/webpush/messages.py:141` (`_price_fact`);
   Telegram — `apps/api/app/telegram/messages.py:238` (`_price_lines`).
   Джерело обох чисел одне на три канали —
-  `apps/api/app/channels/base.py:75` (поле `price_drop` у події).
-- **Перевірка:** `tests/test_email_messages.py:434`,
+  `apps/api/app/channels/base.py:90` (поле `price_drop` у події).
+- **Перевірка:** `tests/test_email_messages.py:438`,
   `tests/test_webpush_crypto.py:391`, `tests/test_telegram_messages.py:311`;
   наскрізно, від події до листа й push, —
-  `tests/test_email_channel.py:396` і `tests/test_webpush_channel.py:700`.
+  `tests/test_email_channel.py:405` і `tests/test_webpush_channel.py:702`.
 - **Межа обіцянки:** обидві **ціни** й різниця в грошах і відсотках («дешевше
   на 1 700 ₴, 5,8 %») є в усіх трьох — це закрив добір М3 31.08.2026, і
   однаковість чотирьох фактів тримає вже не копіпаста, а тест, який звіряє
@@ -144,8 +171,8 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 > квартира, хоч велосипед, хоч запчастини.
 
 - **Код:** категорія — вільний параметр фільтра без білого списку,
-  `apps/api/app/schemas/filter.py:166` (`category_id`); Telegram — такий самий
-  канал доставки, як пошта й push, `apps/api/app/channels/telegram.py:47`
+  `apps/api/app/schemas/filter.py:167` (`category_id`); Telegram — такий самий
+  канал доставки, як пошта й push, `apps/api/app/channels/telegram.py:48`
   (`TelegramChannelSender`), реєстр збирається в
   `apps/api/app/tasks/delivery.py:100`.
 - **Перевірка:** `tests/test_delivery.py:99` —
@@ -164,9 +191,9 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 > все одно піде рештою підключених каналів, а невдача буде видно окремим
 > статусом.
 
-- **Код:** `apps/api/app/services/delivery.py:384` (`_send` — чотири наслідки
+- **Код:** `apps/api/app/services/delivery.py:433` (`_send` — чотири наслідки
   відправки, кожен рядок доставки живе своїм життям); рядки на канал
-  розводить `apps/api/app/services/delivery.py:239` (`_ensure_deliveries`).
+  розводить `apps/api/app/services/delivery.py:265` (`_ensure_deliveries`).
 - **Перевірка:** `tests/test_delivery.py:172` —
   `test_one_broken_channel_does_not_stop_the_other`; окремо для випадку, коли
   адресат відмовився і канал вимикають, — `tests/test_delivery.py:469`
@@ -178,11 +205,11 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 Найменший інтервал, який можна поставити фільтру, — **180 секунд**.
 
-- **Код:** `apps/api/app/core/config.py:523`
+- **Код:** `apps/api/app/core/config.py:530`
   (`min_check_interval_seconds = 180`); межа заходить у схему як `ge` —
-  `apps/api/app/schemas/filter.py:405` (`CheckInterval`), і в текст для
+  `apps/api/app/schemas/filter.py:454` (`CheckInterval`), і в текст для
   користувача — `apps/api/app/api/routes/filters.py:115`. Значення за
-  замовчуванням у нового фільтра — 300 с (`apps/api/app/schemas/filter.py:446`).
+  замовчуванням у нового фільтра — 300 с (`apps/api/app/schemas/filter.py:498`).
 
 **Формулювання, яке можна писати:** «мінімальний дозволений інтервал перевірки
 — 3 хвилини».
@@ -305,8 +332,8 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 свідомо консервативний режим походу, і всі три числа — конфіг, а не тимчасове
 обмеження, яке колись «оптимізують»:
 
-- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:523`;
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:550`
+- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:530`;
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:557`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).
