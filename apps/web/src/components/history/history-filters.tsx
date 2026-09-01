@@ -31,25 +31,35 @@ export function HistoryFilters({ query, filters }: { query: HistoryQuery; filter
 
   return (
     <div className="space-y-3">
-      {/* Від'ємні поля — щоб на телефоні прокрутка чипсів ішла від краю екрана. */}
-      <ul className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 max-sm:[scrollbar-width:none]">
-        {HISTORY_VIEWS.map((view) => (
-          <li key={view.id}>
-            <Link
-              href={viewHref(query, view)}
-              aria-current={active === view.id ? "true" : undefined}
-              className={cn(
-                "focus-visible:ring-ring inline-flex h-8 items-center rounded-4xl border px-3 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-3 focus-visible:outline-none",
-                active === view.id
-                  ? "bg-primary text-primary-foreground border-transparent"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              {view.label}
-            </Link>
-          </li>
-        ))}
-      </ul>
+      {/*
+        Від'ємні поля — щоб на телефоні прокрутка чипсів ішла від краю екрана.
+
+        `nav` з підписом, а не голий `ul`: це набір посилань, що змінюють
+        вибірку, і без імені він у читалці екрана нічим не відрізняється від
+        списку карток під ним. Заразом підпис дає тестам, за що зачепитися, —
+        значок «В архіві» в картці й чипс «В архіві» над нею інакше
+        нерозрізненні.
+      */}
+      <nav aria-label="Зрізи історії">
+        <ul className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 max-sm:[scrollbar-width:none]">
+          {HISTORY_VIEWS.map((view) => (
+            <li key={view.id}>
+              <Link
+                href={viewHref(query, view)}
+                aria-current={active === view.id ? "true" : undefined}
+                className={cn(
+                  "focus-visible:ring-ring inline-flex h-8 items-center rounded-4xl border px-3 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-3 focus-visible:outline-none",
+                  active === view.id
+                    ? "bg-primary text-primary-foreground border-transparent"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                {view.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
 
       {filters.length > 0 ? (
         <FilterSelect options={options} value={query.filterId ? String(query.filterId) : "all"} />

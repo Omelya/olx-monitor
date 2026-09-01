@@ -1,5 +1,5 @@
 import { createFilter } from "../src/backend";
-import { NO_CHANNEL_ERROR, seedNotification } from "../src/db";
+import { NO_CHANNEL_ERROR, seedNotification, seedNotificationRow } from "../src/db";
 import { expect, test } from "../src/fixtures";
 
 /**
@@ -370,5 +370,228 @@ test.describe("Історія: типи подій стеження", () => {
 
     await expect(page.getByRole("link", { name: /Знято: Fujifilm/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /Опис змінено: Nikon/ })).toBeHidden();
+  });
+});
+
+/**
+ * Список — рядок на **оголошення**, а не на подію.
+ *
+ * Три падіння ціни в одному оголошенні — це одна картка з останнім падінням,
+ * а не три картки поспіль. Головне, що тут перевіряється, — картка **каже**,
+ * що подій більше: без цього рядка згортання виглядало б утратою сповіщень,
+ * і клікати ніхто б не пішов.
+ */
+test.describe("Історія: рядок на оголошення", () => {
+  test("кілька подій одного оголошення — одна картка з лічильником", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const filter = await createFilter(account, "Згортання дублів");
+    const first = await seedNotificationRow({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Тричі дешевшав: Canon EOS R6",
+      price: 29500,
+      currency: "UAH",
+      ageSeconds: 300,
+    });
+    // Дві наступні події — на тому самому оголошенні.
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      listingId: first.listingId,
+      title: "Тричі дешевшав: Canon EOS R6",
+      type: "price_drop",
+      eventKey: "29500.00→28000.00 UAH",
+      ageSeconds: 200,
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      listingId: first.listingId,
+      title: "Тричі дешевшав: Canon EOS R6",
+      type: "price_drop",
+      eventKey: "28000.00→26000.00 UAH",
+      ageSeconds: 100,
+    });
+    // Сусіднє оголошення з єдиною подією — щоб було видно, що лічильник
+    // з'являється не в кожного рядка.
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Одна подія: Nikon Z6 II",
+      price: 41000,
+      currency: "UAH",
+      ageSeconds: 50,
+    });
+
+    await page.goto("/history");
+
+    const items = page.getByRole("listitem").filter({ has: page.getByRole("heading") });
+    // Три події плюс одна — але карток дві, бо рядок на оголошення.
+    await expect(items).toHaveCount(2);
+    await expect(page.getByRole("link", { name: /ще 2 зміни/ })).toBeVisible();
+    // В оголошення з єдиною подією клікати нема за чим — лічильника немає.
+    const single = items.filter({ has: page.getByRole("link", { name: /Одна подія/ }) });
+    await expect(single.getByText(/показати всю історію/)).toBeHidden();
+
+    await page.screenshot({ path: "screenshots/nw723-history-grouped.png", fullPage: true });
+  });
+
+  test("клік з рядка відкриває повну історію оголошення", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Перехід у деталі");
+    const first = await seedNotificationRow({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Знайдено, подешевшало, зняли — Sony A7 IV",
+      price: 62000,
+      currency: "UAH",
+      ageSeconds: 300,
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      listingId: first.listingId,
+      title: "Знайдено, подешевшало, зняли — Sony A7 IV",
+      type: "price_drop",
+      eventKey: "62000.00→58000.00 UAH",
+      ageSeconds: 200,
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      listingId: first.listingId,
+      title: "Знайдено, подешевшало, зняли — Sony A7 IV",
+      type: "listing_removed",
+      eventKey: "2026-08-13T18:00:00+00:00",
+      ageSeconds: 100,
+    });
+
+    await page.goto("/history");
+    // Дослівна вимога критерію: повна історія **відкривається з інтерфейсу**,
+    // а не тільки за прямою адресою.
+    await page.getByRole("link", { name: /показати всю історію/ }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/history/${first.listingId}$`));
+    await expect(
+      page.getByRole("heading", { name: /Знайдено, подешевшало, зняли/, level: 1 }),
+    ).toBeVisible();
+    // Усі три події — на місці, кожна окремим рядком.
+    const events = page.getByRole("listitem").filter({ has: page.getByRole("paragraph") });
+    await expect(events).toHaveCount(3);
+    await expect(page.getByText("3 події — найновіші згори.")).toBeVisible();
+
+    await expect(page.getByRole("link", { name: "До історії" })).toBeVisible();
+    await page.getByRole("link", { name: "До історії" }).click();
+    await expect(page).toHaveURL(/\/history$/);
+  });
+});
+
+/**
+ * Врізка про строк зберігання — обов'язкова частина сторінки.
+ *
+ * 🔴 Числа тут пиняться **дослівно**: це та сама обіцянка, що в `README`
+ * («Життєвий цикл оголошення») і `docs/promises.md` 1.6, і розійтися вони не
+ * мають права. Якщо строк колись зміниться, цей тест має впасти — і змусити
+ * поправити всі три тексти разом, а не лишити сервіс, який суперечить власній
+ * документації.
+ */
+test.describe("Історія оголошення: строк зберігання", () => {
+  test("сторінка каже, що історія обмежена строком", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Строк зберігання");
+    const seeded = await seedNotificationRow({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Зняте оголошення — Fujifilm X-T5",
+      price: 52000,
+      currency: "UAH",
+      status: "removed",
+      type: "listing_removed",
+      eventKey: "2026-08-13T18:00:00+00:00",
+    });
+
+    await page.goto(`/history/${seeded.listingId}`);
+
+    await expect(
+      page.getByRole("heading", { name: "Скільки зберігається ця історія" }),
+    ).toBeVisible();
+    await expect(page.getByText(/приблизно 3 з половиною місяці/)).toBeVisible();
+    await expect(page.getByText(/Через 14 днів/)).toBeVisible();
+    await expect(page.getByText(/Ще через 90 днів/)).toBeVisible();
+
+    await page.screenshot({ path: "screenshots/nw723-listing-history.png", fullPage: true });
+  });
+
+  test("чуже оголошення — 404, а не чужа історія", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Свій фільтр");
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Своє оголошення",
+      price: 100,
+      currency: "UAH",
+    });
+
+    // Id, якого в цього користувача точно немає: чуже й неіснуюче
+    // оголошення сервіс не розрізняє навмисно.
+    await page.goto("/history/999999999");
+
+    // Перевіряється **сторінка**, а не код відповіді: `notFound()` у Next
+    // віддає 404 лише у зібраному застосунку, а dev-сервер (на якому й
+    // крутиться e2e-стек) на ту саму розмітку відповідає 200. Пиняти тут код
+    // означало б пиняти режим запуску, а не поведінку.
+    await expect(page.getByRole("heading", { name: "Сторінку не знайдено" })).toBeVisible();
+    await expect(page.getByText(/Своє оголошення/)).toBeHidden();
+  });
+});
+
+/**
+ * `archived` — окремий стан, а не «просто знято».
+ *
+ * До цього він мовчки падав у `default` і підписувався як «Активне»: типи
+ * такого не ловлять, бо обидва `switch` мали `default`. Тест пиняє підпис.
+ */
+test.describe("Історія: архівне оголошення", () => {
+  test("архівне відрізняється від просто знятого", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Архів і зняте");
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Щойно прибрали — Leica Q3",
+      price: 210000,
+      currency: "UAH",
+      status: "removed",
+      ageSeconds: 60,
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Знято давно — Hasselblad X2D",
+      price: 350000,
+      currency: "UAH",
+      status: "archived",
+      ageSeconds: 30,
+    });
+
+    await page.goto("/history");
+
+    const items = page.getByRole("listitem").filter({ has: page.getByRole("heading") });
+    const archived = items.filter({ has: page.getByRole("link", { name: /Hasselblad/ }) });
+    const removed = items.filter({ has: page.getByRole("link", { name: /Leica/ }) });
+    await expect(archived.getByText("В архіві")).toBeVisible();
+    await expect(removed.getByText("Видалено")).toBeVisible();
+    // 🔴 Головне: архівне більше не читається як живе.
+    await expect(archived.getByText("Активне")).toBeHidden();
+
+    // І за ним можна відфільтрувати — чипс теж новий. Шукається саме в навігації
+    // чипсів: рівно той самий текст носить значок у картці, і пошук по
+    // документу знайшов би два елементи (те саме, що з «Ціна змінилася» вище).
+    await page
+      .getByRole("navigation", { name: "Зрізи історії" })
+      .getByRole("link", { name: "В архіві", exact: true })
+      .click();
+    await expect(page).toHaveURL(/listing_status=archived/);
+    await expect(page.getByRole("link", { name: /Hasselblad/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Leica/ })).toBeHidden();
   });
 });
