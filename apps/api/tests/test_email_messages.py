@@ -18,9 +18,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from app.mail import (
     PHOTO_SIZE,
+    LetterEvent,
     build_confirmation_email,
+    build_digest_email,
     build_listing_email,
     build_mime,
     build_test_email,
@@ -484,3 +488,118 @@ def test_unreadable_drop_key_still_produces_a_letter() -> None:
     for part in (message.html, message.text):
         assert PRICE in part
         assert "дешевше" not in part
+
+
+# ──────────────────────── кілька подій одним листом ────────────────────────
+#
+# Групування — властивість пошти, а не шару доставки (`app/channels/base.py`).
+# Тут перевіряється сам формат: що згрупований лист несе всі події й обидві
+# частини, і — головне — що пачка з однієї події не змінила нічого.
+
+
+def digest(count: int = 3, **overrides: Any) -> Any:
+    """Лист про `count` новинок — так, як його складає канал."""
+    events = [
+        LetterEvent(
+            build_listing_view(
+                make_listing(id=index + 1, olx_id=900 + index, title=f"Товар {index}", **overrides),
+                source_name="iPhone у Києві",
+                source_kind=NotificationSourceKind.FILTER,
+                photo_url=PHOTO_TEMPLATE,
+                description_limit=400,
+                photo_size=PHOTO_SIZE,
+            )
+        )
+        for index in range(count)
+    ]
+    return build_digest_email(ADDRESS, events, unsubscribe_url=UNSUBSCRIBE)
+
+
+def test_a_batch_of_one_is_byte_for_byte_the_old_letter() -> None:
+    """⚠️ Найважливіше твердження про групування — те, чого воно НЕ змінило.
+
+    Пачка з однієї події має скластися в рівно той лист, який складався до
+    задачі: інакше три канали з чотирьох формально «не змінили поведінки», а
+    четвертий тихо змінив вигляд кожного звичайного листа.
+    """
+    view = build_listing_view(
+        make_listing(),
+        source_name="iPhone у Києві",
+        source_kind=NotificationSourceKind.FILTER,
+        photo_url=PHOTO_TEMPLATE,
+        description_limit=400,
+        photo_size=PHOTO_SIZE,
+    )
+
+    one = build_digest_email(ADDRESS, [LetterEvent(view)], unsubscribe_url=UNSUBSCRIBE)
+    old = build_listing_email(ADDRESS, view, unsubscribe_url=UNSUBSCRIBE)
+
+    assert (one.subject, one.html, one.text, one.headers) == (
+        old.subject,
+        old.html,
+        old.text,
+        old.headers,
+    )
+
+
+def test_grouped_letter_carries_every_event_in_both_parts() -> None:
+    """Три новинки — три блоки, і в HTML, і в тексті.
+
+    Новинка, що доїхала лише в HTML, губиться в клієнтів, які показують
+    текстову частину, — тобто це не «трохи негарно», а втрачене сповіщення.
+    """
+    message = digest(3)
+
+    for index in range(3):
+        assert f"Товар {index}" in message.html
+        assert f"Товар {index}" in message.text
+    assert message.html.count("Відкрити на OLX") == 3
+
+
+def test_grouped_letter_names_the_count() -> None:
+    """Число подій — у темі, у шапці й у тексті: лист не має читатися як один із трьох."""
+    message = digest(3)
+
+    assert message.subject.startswith("3 сповіщення: ")
+    assert "3 сповіщення" in message.html
+    assert "3 сповіщення" in message.text
+
+
+def test_grouped_letter_keeps_both_parts_and_the_unsubscribe_link() -> None:
+    """Те, без чого лист не побачать, у згрупованому має бути так само."""
+    message = digest(5)
+
+    assert message.html.strip() and message.text.strip()
+    assert "<" not in message.text
+    assert UNSUBSCRIBE in message.html
+    assert UNSUBSCRIBE in message.text
+    assert message.headers["List-Unsubscribe"] == f"<{UNSUBSCRIBE}>"
+    assert message.subject.startswith("5 сповіщень: ")
+
+
+def test_grouped_letter_escapes_titles_from_olx() -> None:
+    """Заголовки OLX з `<` і `&` не мають ламати розмітку й у пачці теж."""
+    events = [
+        LetterEvent(
+            build_listing_view(
+                make_listing(id=index + 1, olx_id=800 + index, title='iPhone <b>"15"</b> & Pro'),
+                source_name="iPhone у Києві",
+                source_kind=NotificationSourceKind.FILTER,
+                photo_url=None,
+                description_limit=400,
+                photo_size=PHOTO_SIZE,
+            )
+        )
+        for index in range(2)
+    ]
+
+    message = build_digest_email(ADDRESS, events, unsubscribe_url=UNSUBSCRIBE)
+
+    assert "&lt;b&gt;" in message.html
+    assert "<b>" not in message.html
+
+
+def test_a_letter_without_events_is_a_programming_error() -> None:
+    """Порожня пачка — не «лист ні про що», а зламана доставка. Хай падає гучно."""
+    with pytest.raises(ValueError):
+        build_digest_email(ADDRESS, [], unsubscribe_url=UNSUBSCRIBE)
