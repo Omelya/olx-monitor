@@ -48,6 +48,7 @@ from app.api.deps import get_mail_transport, get_webhook_transport, get_webpush_
 from app.core.config import settings
 from app.core.db import get_session
 from app.core.rate_limit import RateLimiter, get_rate_limiter
+from app.core.redis import get_redis
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.main import app
 from app.models import User
@@ -237,12 +238,16 @@ def rate_limiter(redis: FakeRedis) -> RateLimiter:
 
 @pytest.fixture
 async def client(
-    db_session: AsyncSession, denylist: TokenDenylist, rate_limiter: RateLimiter
+    db_session: AsyncSession,
+    denylist: TokenDenylist,
+    rate_limiter: RateLimiter,
+    redis: FakeRedis,
 ) -> AsyncIterator[AsyncClient]:
     """HTTP-клієнт до справжнього застосунку, без мережі (ASGI напряму)."""
     app.dependency_overrides[get_session] = lambda: db_session
     app.dependency_overrides[get_token_denylist] = lambda: denylist
     app.dependency_overrides[get_rate_limiter] = lambda: rate_limiter
+    app.dependency_overrides[get_redis] = lambda: redis
     async with AsyncClient(
         transport=ASGITransport(app=app, client=(DEFAULT_CLIENT_IP, 12345)),
         base_url="http://testserver",

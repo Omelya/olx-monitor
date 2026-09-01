@@ -24,9 +24,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.db import check_database
+from app.core.db import check_database, get_session
 from app.core.redis import check_redis, get_redis
 from app.services.poll_health import PollHealthState, PollHealthStore
 
@@ -113,11 +114,15 @@ async def _polling(redis: Redis) -> PollingHealth | None:
     summary="Стан сервісу та його залежностей",
     responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}},
 )
-async def health(response: Response, redis: Redis = Depends(get_redis)) -> HealthResponse:
+async def health(
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+) -> HealthResponse:
     """Повертає 200, якщо БД і Redis відповідають, інакше 503."""
     database, redis_health = await asyncio.gather(
-        _probe("database", check_database),
-        _probe("redis", check_redis),
+        _probe("database", lambda: check_database(session)),
+        _probe("redis", lambda: check_redis(redis)),
     )
     components = {"database": database, "redis": redis_health}
 

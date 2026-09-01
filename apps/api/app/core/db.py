@@ -36,8 +36,11 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
-async def check_database() -> None:
+async def check_database(session: AsyncSession | None = None) -> None:
     """Пінг БД. Кидає виняток, якщо з'єднання недоступне."""
+    if session is not None:
+        await session.execute(text("SELECT 1"))
+        return
     async with engine.connect() as connection:
         await connection.execute(text("SELECT 1"))
 

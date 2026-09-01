@@ -20,9 +20,10 @@ def get_redis() -> Redis:
     return redis_client
 
 
-async def check_redis() -> None:
+async def check_redis(redis: Redis | None = None) -> None:
     """Пінг Redis. Кидає виняток, якщо з'єднання недоступне."""
-    await redis_client.ping()
+    client = redis if redis is not None else redis_client
+    await client.ping()
 
 
 async def close_redis() -> None:
