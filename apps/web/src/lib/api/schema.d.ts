@@ -760,14 +760,20 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Історія своїх сповіщень
-     * @description Що ми надсилали цьому користувачеві — найновіші згори, зі сторінками.
+     * Оголошення, за якими нам було що сказати
+     * @description Рядок на **оголошення**, а не на сповіщення: остання зміна згори, найсвіжіші оголошення першими. Оголошення, у якому тричі впала ціна, — це одна картка з останнім падінням і `events_total: 3`, а не три картки поспіль. Усі три події видно за посиланням `GET /notifications/listings/{listing_id}`.
      *
-     *     У кожному рядку два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне чи знято, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
+     *     **Порядок — за останньою зміною**, спаданням. Оголошення, знайдене місяць тому, але подешевшале сьогодні, стоїть вище за вчорашню знахідку, у якій відтоді нічого не сталося.
      *
-     *     Типів події шість, і `type` їх розрізняє. Від **фільтра**: `new_listing` — знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Від **стеження** за окремим оголошенням: `price_change` (ціна змінилася в будь-який бік), `content_change` (заголовок або опис), `listing_removed` (зняли з OLX — перевірка триває ще два тижні) і `listing_restored` (повернулося за цей час).
+     *     ⚠️ **`limit`, `offset` і `total` рахують оголошення.** `limit=20` — це двадцять карток, скільки б подій за кожною не стояло.
+     *
+     *     Сам рядок — це остання подія оголошення з усіма її подробицями. У ньому два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне, знято чи заархівовано, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
+     *
+     *     Типів події шість, і `type` їх розрізняє. Від **фільтра**: `new_listing` — знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Від **стеження** за окремим оголошенням: `price_change` (ціна змінилася в будь-який бік), `content_change` (заголовок або опис), `listing_removed` (зняли з OLX — перевіряємо ще якийсь час, скільки саме каже `removed_grace_period_seconds` у самому рядку) і `listing_restored` (повернулося за цей час).
      *
      *     У подій про ціну (`price_drop` і `price_change`) у рядку є блок `price_drop` з обома цінами — тими самими, що поїхали в канал. ⚠️ Тип події — це те, **про що ми сповістили**, а `price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не надсилалося.
+     *
+     *     🔴 **Фільтри за подією (`type`, `changed`, `delivery_status`, `filter_id`) відбирають оголошення, у якого є хоч одна підхожа подія** — і показують у ньому останню **з підхожих**, а не останню взагалі. `events_total` рахує теж лише підхожі, тобто збігається з `total` повної історії цього оголошення. Так `type=price_drop` віддає все, що колись дешевшало, навіть якщо потім оголошення зняли.
      *
      *     Ціна «на момент сповіщення» береться з найсвіжішого зліпка (`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.
      *
@@ -776,6 +782,34 @@ export interface paths {
      *     Чужі сповіщення не видно ніяк: власник входить у `WHERE` запиту.
      */
     get: operations["list_notifications"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/notifications/listings/{listing_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Повна історія одного оголошення
+     * @description Усі події за одним оголошенням — рядок на подію, найновіші згори, зі сторінками. Це розгортання рядка зі списку: те, що там згорнуто в «остання зміна + `events_total`», тут лежить повністю.
+     *
+     *     Фільтрів тут немає навмисно — людина прийшла подивитися **все**, що з оголошенням відбувалося. `limit` і `offset` рахують події.
+     *
+     *     `listing_id` — ідентифікатор у **нашій** базі (`listing.id` з рядка списку), а не `olx_id`.
+     *
+     *     Рядок влаштований так само, як у списку: два зрізи оголошення, блок `price_drop` у подій про ціну, `deliveries` по каналах.
+     *
+     *     ⚠️ **Оголошення, про яке цьому користувачеві не писали, — 404, а не порожня сторінка.** Порожня сторінка читалася б як «подій поки немає», хоч насправді цього оголошення в історії немає й не буде. Відповідь однакова і для чужого оголошення, і для неіснуючого: інакше перебором id можна було б скласти каталог чужої історії.
+     */
+    get: operations["listing_notifications"];
     put?: never;
     post?: never;
     delete?: never;
@@ -2140,13 +2174,29 @@ export interface components {
     ListingChange: "any" | "price" | "description";
     /**
      * ListingStatus
-     * @description Стан оголошення на боці OLX.
+     * @description Стан оголошення на боці OLX — і в нашому життєвому циклі.
      *
      *     `unknown` — коли перевірку зробити не вдалося (мережа, 5xx, бан):
      *     це не те саме, що «знято», і затирати ним `removed` не можна.
+     *
+     *     Повний цикл рядка (`app/services/lifecycle.py`)::
+     *
+     *         active ──(410 від OLX)─→ removed ──(+2 тижні)─→ archived ──(+3 міс.)─→ DELETE
+     *            ↑                                               │
+     *            └───────────(оголошення повернулось в OLX)──────┘
+     *
+     *     ⚠️ **`archived` — не «глибше removed», а межа персональних даних.** Перехід
+     *     у нього стирає `seller_name` і залишки `raw` (§12.1): рівно через це
+     *     видалення рядка через три місяці стає питанням місця на диску, а не права.
+     *     Решта — назва, ціна, історія змін, збіги з фільтрами — лишається читною.
+     *
+     *     ⚠️ **`unknown` в архів не веде і вести не може.** Він означає «перевірку
+     *     зробити не вдалося», а не «зникло»: бан або 5xx, що протривали два тижні,
+     *     інакше стерли б дані живих оголошень. В архів дозріває лише `removed`,
+     *     у якого є чесний `removed_at` від 410.
      * @enum {string}
      */
-    ListingStatus: "active" | "removed" | "unknown";
+    ListingStatus: "active" | "removed" | "unknown" | "archived";
     /**
      * LoginRequest
      * @description Тіло `POST /auth/login`.
@@ -2356,6 +2406,8 @@ export interface components {
       photo_url?: string | null;
       /**
        * @description Стан на боці OLX: `active` — ще продається, `removed` — знято, `unknown` — перевірити не вдалося.
+       *
+       *     `archived` — знято достатньо давно, щоб ми прибрали з рядка персональні дані продавця. Це **не** «глибше знято»: оголошення так само не продається, просто його вже не перевіряють, а ім'я продавця й сирі дані OLX з нього вичищені. Назва, ціна й історія змін лишаються читними.
        * @example active
        */
       status: components["schemas"]["ListingStatus"];
@@ -2378,8 +2430,187 @@ export interface components {
       currency?: string | null;
     };
     /**
+     * NotificationListingPage
+     * @description Сторінка згрупованого списку — рядок на **оголошення**.
+     *
+     *     ⚠️ `limit`/`offset`/`total` тут рахують **оголошення**, а не сповіщення.
+     *     Оголошення з трьома змінами ціни займає в цій сторінці один рядок і одну
+     *     одиницю в `total`; три його події видно лише в повній історії оголошення.
+     *     Інакше `limit=20` означало б «двадцять рядків, з яких скільки завгодно про
+     *     одне й те саме», і гортання давало б різну кількість карток на сторінці.
+     * @example {
+     *       "has_more": false,
+     *       "items": [],
+     *       "limit": 20,
+     *       "offset": 0,
+     *       "total": 0
+     *     }
+     */
+    NotificationListingPage: {
+      /**
+       * Items
+       * @description Оголошення, найновіша зміна згори — рядок на оголошення
+       */
+      items: components["schemas"]["NotificationListingRead"][];
+      /**
+       * Total
+       * @description Скільки всього **оголошень** підходить під фільтри
+       * @example 42
+       */
+      total: number;
+      /**
+       * Limit
+       * @description Скільки оголошень просили
+       * @example 20
+       */
+      limit: number;
+      /**
+       * Offset
+       * @description Скільки оголошень пропустили
+       * @example 0
+       */
+      offset: number;
+      /**
+       * Has More
+       * @description Чи є ще оголошення далі
+       * @example true
+       */
+      has_more: boolean;
+    };
+    /**
+     * NotificationListingRead
+     * @description Рядок **згрупованого** списку: оголошення та його остання зміна.
+     *
+     *     Це звичайний рядок історії — остання подія оголошення з усіма її
+     *     подробицями — плюс `events_total`. Окремої «згорнутої» схеми немає
+     *     навмисно: користувач у списку бачить рівно те, що побачить і в історії
+     *     оголошення, і клієнту не доводиться мати два розбори одного й того самого.
+     *
+     *     ⚠️ **«Остання» тут означає «остання з тих, що пройшли фільтри».** Фільтри
+     *     за подією (`type`, `changed`, `delivery_status`) відбирають оголошення, у
+     *     яких є **хоч одна** підхожа подія, і показують останню саме з них — див.
+     *     докстрінг `NotificationService.history`. Без фільтрів це просто остання
+     *     подія оголошення.
+     * @example {
+     *       "created_at": "2026-08-13T18:30:00Z",
+     *       "currency_at_notification": "UAH",
+     *       "deliveries": [
+     *         {
+     *           "channel_id": 3,
+     *           "channel_type": "telegram",
+     *           "sent_at": "2026-08-13T18:30:04Z",
+     *           "status": "sent"
+     *         }
+     *       ],
+     *       "delivery_status": "sent",
+     *       "description_changed": false,
+     *       "id": 512,
+     *       "listing": {
+     *         "currency": "UAH",
+     *         "id": 142,
+     *         "olx_id": 930202706,
+     *         "price": "24000.00",
+     *         "status": "active",
+     *         "title": "iPhone 15 Pro 256GB",
+     *         "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
+     *       },
+     *       "price_at_notification": "25000.00",
+     *       "price_changed": true,
+     *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "source": {
+     *         "id": 7,
+     *         "kind": "filter",
+     *         "name": "iPhone 15 у Києві до 20 000"
+     *       },
+     *       "type": "new_listing"
+     *     }
+     */
+    NotificationListingRead: {
+      /**
+       * Id
+       * @description Ідентифікатор сповіщення
+       * @example 512
+       */
+      id: number;
+      /**
+       * Created At
+       * Format: date-time
+       * @description Коли сповіщення поставлено в чергу, тобто коли знайшли оголошення (UTC)
+       */
+      created_at: string;
+      /**
+       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)
+       * @example new_listing
+       */
+      type: components["schemas"]["NotificationType"];
+      /**
+       * @description **Підсумок** по всіх каналах: `pending` — хоч одна доставка ще в черзі, `sent` — хоч одна доїхала, `failed` — не доїхала жодна.
+       * @example sent
+       */
+      delivery_status: components["schemas"]["DeliveryStatus"];
+      /**
+       * Sent At
+       * @description Коли доставили вперше (UTC). `null` — ще нікуди не доставлено.
+       */
+      sent_at?: string | null;
+      /**
+       * @description Причина невдачі, машиночитно. `null` — доставка не провалювалася. `no_channel` варто показувати як підказку «підключіть канал», а не як помилку.
+       * @example no_channel
+       */
+      failure?: components["schemas"]["DeliveryFailure"] | null;
+      /**
+       * Deliveries
+       * @description Подробиці по кожному каналу — рядок на пару «подія × канал». Порожній список — подію ще не встигли розвести по каналах.
+       */
+      deliveries?: components["schemas"]["NotificationDeliveryRead"][];
+      /** @description Що породило подію: фільтр, який знайшов оголошення, або стеження за окремим оголошенням. Який саме — каже `source.kind`. */
+      source: components["schemas"]["NotificationSourceRef"];
+      /** @description Оголошення в поточному стані */
+      listing: components["schemas"]["NotificationListing"];
+      /**
+       * Price At Notification
+       * @description Ціна на момент сповіщення — з найсвіжішого зліпка не пізніше `created_at`. `null` — зліпків до цього моменту немає.
+       * @example 25000.00
+       */
+      price_at_notification?: string | null;
+      /**
+       * Currency At Notification
+       * @description Валюта на момент сповіщення
+       * @example UAH
+       */
+      currency_at_notification?: string | null;
+      /**
+       * Price Changed
+       * @description Ціна (або валюта) зараз відрізняється від ціни на момент сповіщення
+       * @example true
+       */
+      price_changed: boolean;
+      /**
+       * Description Changed
+       * @description Опис оголошення змінювався після сповіщення
+       * @example false
+       */
+      description_changed: boolean;
+      /** @description Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` (падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
+      price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
+      /**
+       * Removed Grace Period Seconds
+       * @description Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра.
+       *
+       *     `null` для всіх подій, крім `listing_removed`: відстрочка — це обіцянка, яку дає саме ця подія («перевірятимемо ще 14 днів»), і в решти рядків історії їй немає чого означати. Поле існує, щоб клієнт писав це число з відповіді, а не зі своєї копії константи: дублікат розсинхронізується мовчки, і побачить це тільки користувач.
+       * @example 1209600
+       */
+      removed_grace_period_seconds?: number | null;
+      /**
+       * Events Total
+       * @description Скільки всього подій за цим оголошенням підходить під запит — тобто скільки рядків віддасть повна історія оголошення з тими самими фільтрами. `1` — клікати нема за чим, ця подія єдина.
+       * @example 3
+       */
+      events_total: number;
+    };
+    /**
      * NotificationPage
-     * @description Сторінка історії.
+     * @description Сторінка історії **одного оголошення** — рядок на подію.
      *
      *     Конверт, а не голий масив: без `total` неможливо ні показати «1–20 з 137»,
      *     ні зрозуміти, чи є куди гортати далі, — а другим запитом за лічильником
@@ -6123,27 +6354,114 @@ export interface operations {
   list_notifications: {
     parameters: {
       query?: {
-        /** @description Показати лише сповіщення цього фільтра. Чужий або неіснуючий id — **404**. */
+        /** @description Показати лише оголошення, знайдені цим фільтром. Чужий або неіснуючий id — **404**. */
         filter_id?: number | null;
         /**
          * @description Тип події. Два належать **фільтрам**: `new_listing` — фільтр знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Чотири — **стеженням** за окремим оголошенням: `price_change` — ціна змінилася в будь-який бік (зокрема зросла), `content_change` — змінився заголовок або опис, `listing_removed` — оголошення зняли з OLX, `listing_restored` — воно повернулося протягом двотижневої відстрочки.
          *
-         *     ⚠️ Не плутати з `changed=price`: той відбирає рядки, де ціна змінилася **після** сповіщення й нікуди не надсилалася, а цей — ті, де сповіщення й було про зміну.
+         *     ⚠️ У згрупованому списку це фільтр **по оголошеннях**: віддаються ті, у яких є хоч одна така подія, і показана в них — остання **саме така**. `type=price_drop` не сховає оголошення тільки тому, що після падіння ціни його встигли зняти.
+         *
+         *     ⚠️ Не плутати з `changed=price`: той відбирає оголошення, де ціна змінилася **після** сповіщення й нікуди не надсилалася, а цей — ті, де сповіщення й було про зміну.
          */
         type?: components["schemas"]["NotificationType"] | null;
-        /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `unknown` — перевірити не вдалося. */
+        /** @description Стан оголошення **зараз**: `active` — ще продається, `removed` — знято з OLX, `archived` — знято давно, і персональні дані продавця з рядка вже вичищені (саме оголошення, його ціна й історія змін лишаються), `unknown` — перевірити не вдалося. */
         listing_status?: components["schemas"]["ListingStatus"] | null;
-        /** @description Лише ті оголошення, що змінилися після сповіщення: `price` — ціна або валюта, `description` — опис, `any` — будь-що з цього. */
+        /** @description Лише ті оголошення, що змінилися після сповіщення: `price` — ціна або валюта, `description` — опис, `any` — будь-що з цього. Як і `type`, у згрупованому списку відбирає оголошення, у якого є хоч одна така подія. */
         changed?: components["schemas"]["ListingChange"] | null;
-        /** @description Чим закінчилася доставка: `pending`, `sent` або `failed`. */
+        /** @description Чим закінчилася доставка: `pending`, `sent` або `failed`. Відбирає оголошення, у якого є хоч одна подія з таким статусом. */
         delivery_status?: components["schemas"]["DeliveryStatus"] | null;
-        /** @description Скільки рядків повернути */
+        /** @description Скільки оголошень повернути */
         limit?: number;
-        /** @description Скільки рядків пропустити */
+        /** @description Скільки оголошень пропустити */
         offset?: number;
       };
       header?: never;
       path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationListingPage"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  listing_notifications: {
+    parameters: {
+      query?: {
+        /** @description Скільки подій повернути */
+        limit?: number;
+        /** @description Скільки подій пропустити */
+        offset?: number;
+      };
+      header?: never;
+      path: {
+        /** @description Оголошення в **нашій** базі (`listing.id` з рядка списку), не `olx_id` */
+        listing_id: number;
+      };
       cookie?: never;
     };
     requestBody?: never;
