@@ -239,18 +239,18 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 речення виду «ми повідомляємо за N хвилин» обіцяє чужу величину як свою.
 
 **Чому полицю варто називати вголос.** Інтервал перевірки — головна вісь
-тарифікації в цієї категорії сервісів (`docs/competitors.md:416`), і за
+тарифікації в цієї категорії сервісів (`docs/competitors.md:424`), і за
 п'ятихвилинну полицю там беруть $35–50: Distill $35
-(`docs/competitors.md:259`), Visualping $35 (`docs/competitors.md:260`),
-Wachete ~$50 (`docs/competitors.md:261`). У Sniping Tool наші 180 с лягають
+(`docs/competitors.md:267`), Visualping $35 (`docs/competitors.md:268`),
+Wachete ~$50 (`docs/competitors.md:269`). У Sniping Tool наші 180 с лягають
 між тарифами Starter €9 (15 хв) і Pro €19 (1 хв) —
-`docs/competitors.md:296`. Ми віддаємо цю полицю безкоштовно й ніде про це не
+`docs/competitors.md:304`. Ми віддаємо цю полицю безкоштовно й ніде про це не
 пишемо.
 
 ⚠️ **Це чужі цифри, не наш вимір**, і вони різної якості: прайс Sniping Tool
-перевірений першоджерелом (`docs/competitors.md:881`), а Wachete — ні,
+перевірений першоджерелом (`docs/competitors.md:894`), а Wachete — ні,
 офіційна таблиця рендериться JS і огляди розходяться на 5–10 %
-(`docs/competitors.md:899`). Тому в продуктовому тексті вони можуть стояти
+(`docs/competitors.md:912`). Тому в продуктовому тексті вони можуть стояти
 поруч із нашою полицею як орієнтир ринку, але не як наше твердження про
 конкурента.
 

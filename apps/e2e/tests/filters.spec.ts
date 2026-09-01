@@ -1,6 +1,6 @@
 import { createFilter, listFilters } from "../src/backend";
 import { expect, test } from "../src/fixtures";
-import { pickCombobox, pickSelect } from "../src/ui";
+import { pickCombobox, pickSelect, serverAction } from "../src/ui";
 
 /**
  * Життєвий цикл фільтра в інтерфейсі: створення, редагування, вимикання,
@@ -94,13 +94,23 @@ test.describe("Фільтри", () => {
     await page.goto("/filters");
     const toggle = page.getByRole("switch", { name: `Вимкнути фільтр «${filter.name}»` });
     await expect(toggle).toBeChecked();
+
+    // 🔴 Очікування ставиться **до** кліка — та сама гонка, що й у
+    // `watches.spec.ts` (роадмап, розділ 7.9, п. 23).
+    //
+    // Підпис перемикача змінюється оптимістично (`useOptimistic`), тож
+    // твердження нижче справджується ще до того, як Server Action доїде до
+    // API, — доказом «дію прийнято» воно, всупереч колишньому коментарю, не є.
+    // `page.reload()` одразу після нього скасовував запит, що лишався
+    // в польоті, і сторінка перечитувалась зі старим `is_active`.
+    const disabled = serverAction(page);
     await toggle.click();
 
-    // Підпис перемикача змінюється разом зі станом — це й є доказ, що дію
-    // прийнято, а не лише намальовано оптимістично.
     await expect(
       page.getByRole("switch", { name: `Увімкнути фільтр «${filter.name}»` }),
     ).not.toBeChecked();
+
+    await disabled;
 
     await page.reload();
     await expect(
