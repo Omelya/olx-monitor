@@ -411,7 +411,7 @@ def _head(event: LetterEvent) -> str | None:
 
 
 def _notice_of(event: LetterEvent) -> str | None:
-    """Рядок про 24-годинну відстрочку — лише для знятого оголошення."""
+    """Рядок про відстрочку перевірки — лише для знятого оголошення."""
     if event.event_type is not NotificationType.LISTING_REMOVED:
         return None
     return removal_notice()
@@ -541,7 +541,7 @@ def _event_title(title: str | None) -> str:
 
 
 def _notice(notice: str | None) -> str:
-    """Рядок про 24-годинну відстрочку — те, чого людина не вгадає сама.
+    """Рядок про відстрочку перевірки — те, чого людина не вгадає сама.
 
     Помітно виділений: без нього «оголошення знято» читається як «сервіс за ним
     більше не стежить», і саме через це пишуть у підтримку.
