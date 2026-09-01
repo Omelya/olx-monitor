@@ -426,12 +426,14 @@ async def test_a_flaky_push_service_is_502_and_the_channel_survives(
 async def _send(channel: NotificationChannel, sender: WebPushChannelSender, listing: Any) -> None:
     await sender.send(
         channel,
-        NotificationPayload(
-            type=NotificationType.NEW_LISTING,
-            listing=listing,
-            source_name="Фільтр",
-            source_kind=NotificationSourceKind.FILTER,
-        ),
+        [
+            NotificationPayload(
+                type=NotificationType.NEW_LISTING,
+                listing=listing,
+                source_name="Фільтр",
+                source_kind=NotificationSourceKind.FILTER,
+            )
+        ],
     )
 
 
@@ -706,13 +708,17 @@ async def test_a_price_drop_reaches_the_push_with_both_prices(db_session: AsyncS
 
     await WebPushChannelSender(sender).send(
         channel,
-        NotificationPayload(
-            type=NotificationType.PRICE_DROP,
-            listing=listing,
-            source_name="Смартфони",
-            source_kind=NotificationSourceKind.FILTER,
-            price_drop=PriceDrop(was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH"),
-        ),
+        [
+            NotificationPayload(
+                type=NotificationType.PRICE_DROP,
+                listing=listing,
+                source_name="Смартфони",
+                source_kind=NotificationSourceKind.FILTER,
+                price_drop=PriceDrop(
+                    was=Decimal("29500.00"), now=Decimal("27800.00"), currency="UAH"
+                ),
+            )
+        ],
     )
 
     body = json.loads(sender.payloads[0])["body"]

@@ -35,9 +35,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
-from app.channels.base import NotificationPayload
+from app.channels.base import NotificationPayload, single_event
 from app.channels.errors import (
     ChannelRejectedError,
     ChannelSendError,
@@ -74,12 +75,25 @@ class WebPushChannelSender:
         """Стеля на підписку за прохід — як у Telegram; див. докстрінг модуля."""
         return settings.webpush_max_messages_per_subscription_per_run
 
+    @property
+    def max_events_per_message(self) -> int:
+        """Одне сповіщення на подію — як і було.
+
+        Системне сповіщення веде на одне оголошення й склеюється браузером за
+        `tag`; пачка забрала б у кожної події і власний перехід за кліком, і
+        стелю навантаження в 4 КБ вона з'їла б утричі швидше.
+        """
+        return 1
+
     def destination(self, channel: NotificationChannel) -> str | None:
         """Endpoint підписки. Він же ключ темпу: ліміти рахуються на підписку."""
         subscription = channel_subscription(channel)
         return None if subscription is None else subscription.endpoint
 
-    async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:
+    async def send(
+        self, channel: NotificationChannel, batch: Sequence[NotificationPayload]
+    ) -> None:
+        payload = single_event(batch)
         subscription = channel_subscription(channel)
         if subscription is None:
             # pragma: no cover — доставка звіряє destination() до send()

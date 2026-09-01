@@ -270,7 +270,7 @@ async def test_gone_becomes_channel_rejected(db_session: AsyncSession) -> None:
     sender, _ = channel_sender(WebhookGoneError("410"))
 
     with pytest.raises(ChannelRejectedError):
-        await sender.send(channel, payload(listing))
+        await sender.send(channel, [payload(listing)])
 
 
 async def test_rate_limit_becomes_throttled(db_session: AsyncSession) -> None:
@@ -280,7 +280,7 @@ async def test_rate_limit_becomes_throttled(db_session: AsyncSession) -> None:
     sender, _ = channel_sender(WebhookRateLimitError(5.0))
 
     with pytest.raises(ChannelThrottledError) as caught:
-        await sender.send(channel, payload(listing))
+        await sender.send(channel, [payload(listing)])
     assert caught.value.retry_after == 5.0
 
 
@@ -307,7 +307,7 @@ async def test_everything_else_is_a_plain_send_error(
     sender, _ = channel_sender(error)
 
     with pytest.raises(ChannelSendError):
-        await sender.send(channel, payload(listing))
+        await sender.send(channel, [payload(listing)])
 
 
 async def test_channel_without_secret_is_not_configured(db_session: AsyncSession) -> None:
@@ -339,7 +339,7 @@ async def test_body_carries_raw_values_and_event_id(db_session: AsyncSession) ->
     listing = await make_listing(db_session, 9001)
     sender, transport = channel_sender()
 
-    await sender.send(channel, payload(listing, event_id=777))
+    await sender.send(channel, [payload(listing, event_id=777)])
 
     (sent,) = transport.sent
     body = sent.json()
@@ -359,7 +359,7 @@ async def test_body_has_no_seller_name(db_session: AsyncSession) -> None:
     listing = await make_listing(db_session, 9002, seller_name="Петро Іванович")
     sender, transport = channel_sender()
 
-    await sender.send(channel, payload(listing))
+    await sender.send(channel, [payload(listing)])
 
     (sent,) = transport.sent
     assert "Петро" not in sent.body.decode("utf-8")
@@ -373,7 +373,7 @@ async def test_missing_values_are_null_not_absent(db_session: AsyncSession) -> N
     listing = await make_listing(db_session, 9003, price=None, currency=None, city_name=None)
     sender, transport = channel_sender()
 
-    await sender.send(channel, payload(listing))
+    await sender.send(channel, [payload(listing)])
 
     body = transport.sent[0].json()
     assert body["listing"]["price"] is None
@@ -389,7 +389,7 @@ async def test_signature_matches_the_body_we_sent(db_session: AsyncSession) -> N
     listing = await make_listing(db_session, 9004)
     sender, transport = channel_sender()
 
-    await sender.send(channel, payload(listing))
+    await sender.send(channel, [payload(listing)])
 
     (sent,) = transport.sent
     assert verify(sent.body, secret=SECRET, timestamp=sent.timestamp, signature=sent.signature)

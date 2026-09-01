@@ -35,10 +35,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final
 
-from app.channels.base import NotificationPayload
+from app.channels.base import NotificationPayload, single_event
 from app.channels.errors import (
     ChannelRejectedError,
     ChannelSendError,
@@ -85,7 +86,23 @@ class WebhookChannelSender:
         target = channel_webhook(channel)
         return None if target is None else target.url
 
-    async def send(self, channel: NotificationChannel, payload: NotificationPayload) -> None:
+    @property
+    def max_events_per_message(self) -> int:
+        """⚠️ Один POST на подію — і тут це не смак, а контракт із приймачем.
+
+        Ідемпотентність вебхука тримається на `event_id` у тілі: за таймаутом
+        ми повторюємо запит, який міг уже дійти, і відсіяти дубль здатен лише
+        отримувач — за цим числом (`app/webhook/messages.py`). Пачка означала б
+        або кілька `event_id` в одному тілі, або жодного, тобто зламаний
+        єдиний спосіб чужого коду не обробити подію двічі. Групування пошти в
+        цей канал не приходить саме тому.
+        """
+        return 1
+
+    async def send(
+        self, channel: NotificationChannel, batch: Sequence[NotificationPayload]
+    ) -> None:
+        payload = single_event(batch)
         target = channel_webhook(channel)
         if target is None:
             # pragma: no cover — доставка звіряє destination() до send()
