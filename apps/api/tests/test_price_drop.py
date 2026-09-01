@@ -46,7 +46,7 @@ from app.models import (
 from app.olx import Offer
 from app.services.listings import ListingStore
 from app.services.polling import FilterPoller
-from app.services.price_drop import PriceDrop
+from app.services.price_drop import DropThresholds, PriceDrop
 from app.services.tracking import ListingTracker
 from tests.channel_fakes import FakeChannelSender
 from tests.delivery_helpers import make_channel, make_email_channel
@@ -154,7 +154,10 @@ def test_threshold_fires_on_percent_or_on_money(was: int, now: int, expected: bo
     """Поріг подвійний і спрацьовує за будь-яким із двох — див. докстрінг модуля."""
     drop = PriceDrop(was=Decimal(was), now=Decimal(now), currency="UAH")
 
-    assert drop.worth_sending is expected
+    # Порожній `resolve()` — це дефолти сервісу, тобто рівно ті числа, які цей
+    # набір випадків і пінить. Пофільтрові пороги перевіряє
+    # `tests/test_price_thresholds.py`.
+    assert drop.worth_sending(DropThresholds.resolve()) is expected
 
 
 def test_event_key_carries_both_prices() -> None:

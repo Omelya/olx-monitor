@@ -678,6 +678,34 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/channels/webhook": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підключити вебхук
+     * @description Одна подія — один `POST` на вказану адресу, з тілом JSON і підписом `X-Webhook-Signature`.
+     *
+     *     **Секрет у відповіді видно один раз.** Далі його не віддає жоден маршрут: `GET /channels` показує лише `webhook_url`. Загубили — повторіть цей запит із тією самою адресою: канал лишиться той самий, а секрет обернеться.
+     *
+     *     **Ідемпотентно за адресою**, як і підписка push за `endpoint`: той самий URL не заводить другий канал і вмикає наявний назад, якщо його було вимкнено.
+     *
+     *     ⚠️ Адреса має вести **назовні**: `localhost`, приватні діапазони, link-local (зокрема метадані хмари) та імена без домену дають `422` з кодом `webhook_url_private_host`. Перевірка повторюється перед кожною відправкою, бо запис у DNS міняють коли завгодно.
+     *
+     *     ⚠️ Потрібна **підтверджена пошта акаунта**: інакше `403` з кодом `email_not_verified`. Лист замовляється в `POST /me/email/verification`. Вимога стосується лише створення каналу — перевірити, вимкнути чи від'єднати наявний можна й без підтвердження.
+     */
+    post: operations["connect_webhook"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/channels/{channel_id}/test": {
     parameters: {
       query?: never;
@@ -689,7 +717,7 @@ export interface paths {
     put?: never;
     /**
      * Надіслати тестове повідомлення
-     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для всіх трьох каналів: у Telegram піде повідомлення, на пошту — лист, у браузер — push.
+     * @description Найшвидший спосіб перевірити, що зв'язка «сервіс → адресат» жива. Працює для всіх чотирьох каналів: у Telegram піде повідомлення, на пошту — лист, у браузер — push, на вебхук — підписаний POST із `event.type = "test"`.
      *
      *     Успішна перевірка вмикає канал назад, якщо його було вимкнено через блокування бота, відмову поштового сервера або протухлу підписку.
      *
@@ -1213,7 +1241,7 @@ export interface components {
      * @description Транспорт доставки сповіщень.
      * @enum {string}
      */
-    ChannelType: "telegram" | "email" | "webpush";
+    ChannelType: "telegram" | "email" | "webpush" | "webhook";
     /**
      * CityList
      * @description Відповідь `GET /dictionaries/regions/{region_id}/cities`.
@@ -1612,7 +1640,8 @@ export interface components {
      *         "currency": "UAH",
      *         "price_to": 20000,
      *         "query": "iphone 15"
-     *       }
+     *       },
+     *       "price_drop_min_percent": "10.00"
      *     }
      */
     FilterCreate: {
@@ -1639,6 +1668,10 @@ export interface components {
        *     ]
        */
       exclude_words?: string[];
+      /** Price Drop Min Percent */
+      price_drop_min_percent?: (number | string) | null;
+      /** Price Drop Min Amount */
+      price_drop_min_amount?: (number | string) | null;
       /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди. Мінімум 180 — в OLX ходимо консервативно.
@@ -1895,6 +1928,18 @@ export interface components {
        */
       exclude_words: string[];
       /**
+       * Price Drop Min Percent
+       * @description Власний поріг зниження у відсотках. `null` — діє дефолт сервісу (той самий, що й до появи цього поля).
+       * @example 10.00
+       */
+      price_drop_min_percent: string | null;
+      /**
+       * Price Drop Min Amount
+       * @description Власний поріг зниження в грошах, у валюті оголошення. `null` — діє дефолт сервісу. Спрацьовує **будь-який** із двох порогів.
+       * @example 1000.00
+       */
+      price_drop_min_amount: string | null;
+      /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди
        * @example 300
@@ -1944,6 +1989,10 @@ export interface components {
      *     ⚠️ `exclude_words` живе за тим самим правилом: не передане поле означає
      *     **порожній список**, тобто «виключних слів більше немає». Це не окремішня
      *     примха, а та сама семантика PUT, і форма на вебі завжди шле повний список.
+     *
+     *     Так само й пороги зниження ціни: не передане поле означає `null`, тобто
+     *     «дефолт сервісу». Тут семантика PUT нічого не псує — навпаки, збігається з
+     *     формою, де порожнє поле й означає «як у всіх».
      * @example {
      *       "check_interval_seconds": 600,
      *       "exclude_words": [
@@ -1955,7 +2004,8 @@ export interface components {
      *         "category_id": 85,
      *         "city_id": 268,
      *         "query": "iphone 15 pro"
-     *       }
+     *       },
+     *       "price_drop_min_percent": "10.00"
      *     }
      */
     FilterUpdate: {
@@ -1982,6 +2032,10 @@ export interface components {
        *     ]
        */
       exclude_words?: string[];
+      /** Price Drop Min Percent */
+      price_drop_min_percent?: (number | string) | null;
+      /** Price Drop Min Amount */
+      price_drop_min_amount?: (number | string) | null;
       /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди. Мінімум 180 — в OLX ходимо консервативно.
@@ -2070,6 +2124,7 @@ export interface components {
       components: {
         [key: string]: components["schemas"]["ComponentHealth"];
       };
+      polling?: components["schemas"]["PollingHealth"] | null;
     };
     /**
      * ItemState
@@ -2188,6 +2243,14 @@ export interface components {
        * @example https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91b…
        */
       webpush_endpoint?: string | null;
+      /**
+       * Webhook Url
+       * @description Адреса, на яку йде POST (лише для `type = webhook`).
+       *
+       *     ⚠️ Секрет підпису сюди **не** входить і не входитиме: його віддають рівно один раз, у відповіді на `POST /channels/webhook`.
+       * @example https://example.com/hooks/olx
+       */
+      webhook_url?: string | null;
       /**
        * Linked At
        * @description Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти
@@ -2660,6 +2723,47 @@ export interface components {
       new_password: string;
     };
     /**
+     * PollHealthState
+     * @description Що сторож думає про походи в OLX просто зараз.
+     * @enum {string}
+     */
+    PollHealthState: "unknown" | "ok" | "degraded";
+    /**
+     * PollingHealth
+     * @description Вердикт сторожа частки успішних походів в OLX — довідково, не діагноз.
+     */
+    PollingHealth: {
+      state: components["schemas"]["PollHealthState"];
+      /**
+       * Success Rate
+       * @description Частка успішних, 0…1
+       */
+      success_rate?: number | null;
+      /**
+       * Total
+       * @description Скільки слідів проходів було у вікні
+       */
+      total: number;
+      /** Window Minutes */
+      window_minutes: number;
+      /**
+       * Checked At
+       * Format: date-time
+       */
+      checked_at: string;
+      /**
+       * Changed At
+       * Format: date-time
+       * @description Відколи стан саме такий
+       */
+      changed_at: string;
+      /**
+       * Stale
+       * @description Сторож давно не оновлював вердикт — йому не можна вірити
+       */
+      stale: boolean;
+    };
+    /**
      * RefreshRequest
      * @description Тіло `POST /auth/refresh`.
      */
@@ -2872,6 +2976,7 @@ export interface components {
      *       "notify_content": true,
      *       "notify_price": true,
      *       "notify_removed": true,
+     *       "target_price": "20000.00",
      *       "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-pro-ID10X2ds.html"
      *     }
      */
@@ -2913,6 +3018,8 @@ export interface components {
        * @example true
        */
       notify_removed: boolean;
+      /** Target Price */
+      target_price?: (number | string) | null;
     };
     /**
      * WatchListing
@@ -2999,6 +3106,8 @@ export interface components {
      *       "notify_removed": true,
      *       "removed_grace_period_seconds": 86400,
      *       "status": "active",
+     *       "target_currency": "UAH",
+     *       "target_price": "20000.00",
      *       "updated_at": "2026-08-20T18:30:00Z"
      *     }
      */
@@ -3035,6 +3144,20 @@ export interface components {
        * @example true
        */
       notify_removed: boolean;
+      /**
+       * Target Price
+       * @description Цільова ціна: поки ціна не вища за неї, зміни ціни доїжджають до людини; вище — мовчимо. `null` — порога немає, сповіщаємо про будь-яку зміну.
+       * @example 20000.00
+       */
+      target_price: string | null;
+      /**
+       * Target Currency
+       * @description Валюта цільової ціни — та, що була в оголошення, коли поріг задали. `null` рівно тоді, коли `null` і `target_price`.
+       *
+       *     Зберігається окремо навмисно: якщо продавець перевиставить оголошення в іншій валюті, поріг перестане бути порівнянним — і тоді він **не глушить нічого**, тобто людина побачить зміну, а не тишу.
+       * @example UAH
+       */
+      target_currency: string | null;
       /**
        * Is Active
        * @description Чи перевіряє його воркер. `false` — людина призупинила.
@@ -3099,6 +3222,13 @@ export interface components {
      *
      *     Не передане поле лишається як було; `null` не приймається — щоб «прибрати
      *     значення» і «не чіпати» не виглядали однаково.
+     *
+     *     ⚠️ **Виняток рівно один: `target_price`.** У нього «прибрати» — це окрема
+     *     дія, яку людина справді робить («більше не чекаю знижки, просто стеж»), і
+     *     виразити її нічим, крім `null`: числа зі значенням «порога немає» не існує,
+     *     а окремий прапорець `clear_target_price` був би другим способом сказати те
+     *     саме. Тому саме для цього поля `null` означає «прибрати», а «не чіпати» —
+     *     як і в решти, відсутність ключа. Розрізняє їх `changes()`.
      * @example {
      *       "check_interval_seconds": 21600
      *     }
@@ -3130,6 +3260,12 @@ export interface components {
        * @example false
        */
       is_active?: boolean | null;
+      /**
+       * Target Price
+       * @description Цільова ціна. `null` тут — **прибрати поріг** (єдине поле, де `null` щось означає); не передавати зовсім — лишити як було.
+       * @example 20000.00
+       */
+      target_price?: (number | string) | null;
     };
     /**
      * WebPushKeyRead
@@ -3221,6 +3357,60 @@ export interface components {
        * @example true
        */
       removed: boolean;
+    };
+    /**
+     * WebhookChannelCreate
+     * @description Тіло `POST /channels/webhook` — куди слати.
+     *
+     *     Секрету тут немає навмисно: його генерує сервер (`app/webhook/signing.py`).
+     *     Користувач, якому дозволили принести свій рядок, приносить `123456`, і
+     *     підпис перестає щось доводити.
+     * @example {
+     *       "url": "https://example.com/hooks/olx"
+     *     }
+     */
+    WebhookChannelCreate: {
+      /**
+       * Url
+       * Format: uri
+       * @description Адреса приймача. Тільки `https://` (виняток — локальний стенд із `WEBHOOK_ALLOW_HTTP=true`).
+       *
+       *     ⚠️ Адреса має вести назовні. `localhost`, приватні діапазони, link-local (сюди ж метадані хмари) та імена без домену відхиляються — і при створенні, і перед кожною відправкою.
+       */
+      url: string;
+    };
+    /**
+     * WebhookChannelCreated
+     * @description Відповідь `POST /channels/webhook` — **єдине місце, де видно секрет**.
+     *
+     *     Окрема схема, а не `NotificationChannelRead` із зайвим полем: секрет
+     *     показується один раз і ніколи більше, тож тип відповіді має відрізнятися
+     *     від типу, який віддають на читання. Інакше рано чи пізно хтось віддав би
+     *     цю схему зі списку каналів.
+     * @example {
+     *       "channel": {
+     *         "created_at": "2026-08-31T18:30:00Z",
+     *         "id": 7,
+     *         "is_active": true,
+     *         "type": "webhook",
+     *         "webhook_url": "https://example.com/hooks/olx"
+     *       },
+     *       "secret": "Yx8n2Qd1s5Vb7Kc0Rt3Zp6Lm9Wf4Hj2Ag5Ne8Bu1Co"
+     *     }
+     */
+    WebhookChannelCreated: {
+      /** @description Створений канал */
+      channel: components["schemas"]["NotificationChannelRead"];
+      /**
+       * Secret
+       * @description Секрет підпису. **Показується один раз** — збережіть його зараз.
+       *
+       *     Ним підписується тіло кожного запиту: заголовок `X-Webhook-Signature: sha256=<hex>` — це HMAC-SHA256 від рядка `<X-Webhook-Timestamp>.<тіло>`. Порівнюйте його порівнянням за сталий час і відкидайте запити зі старою міткою часу.
+       *
+       *     Загубили — повторіть цей же запит із тією самою адресою: секрет обернеться, канал лишиться той самий.
+       * @example Yx8n2Qd1s5Vb7Kc0Rt3Zp6Lm9Wf4Hj2Ag5Ne8Bu1Co
+       */
+      secret: string;
     };
   };
   responses: never;
@@ -5615,6 +5805,104 @@ export interface operations {
            *             "message": "price_from не може бути більшим за price_to"
            *           }
            *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  connect_webhook: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WebhookChannelCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebhookChannelCreated"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
            *       }
            *     }
            */

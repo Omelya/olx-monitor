@@ -46,6 +46,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Any, Final
 
@@ -367,6 +368,54 @@ def _validate_exclude_words(value: list[str]) -> list[str]:
     return cleaned
 
 
+#: Стеля власного порога в гривнях — рівно те, що вміщає `numeric(14,2)`.
+#: Межа структурна, а не продуктова: усе, що більше, база все одно не візьме.
+MAX_PRICE_DROP_MIN_AMOUNT: Final = Decimal("999999999999.99")
+
+#: Спільний хвіст опису обох порогів. Правило «спрацьовує будь-який» — не
+#: деталь реалізації, а те, без чого налаштування читається навпаки: людина,
+#: яка поставила «від 10 %», інакше очікувала б, що 500 ₴ з 33 500 їй більше не
+#: прийдуть, — а вони прийдуть, бо другий поріг ніхто не піднімав.
+_THRESHOLD_NOTE: Final = (
+    "\n\nПорогів два, і спрацьовує **будь-який**: щоб отримувати тільки великі "
+    "знижки, підняти треба **обидва**.\n\n"
+    "`null` — «як у всіх»: діє дефолт сервісу, і фільтр поводиться рівно так, як "
+    "поводився до появи цього поля. Це не те саме, що нуль: нуль тут заборонений "
+    "(**422**), бо поріг 0 пропускав би будь-яку зміну разом із похибкою округлення."
+)
+
+PriceDropMinPercent = Annotated[
+    Decimal,
+    Field(
+        gt=0,
+        le=100,
+        max_digits=5,
+        decimal_places=2,
+        description=(
+            "Власний поріг зниження ціни у **відсотках**: «мене цікавлять падіння від "
+            "10 %». Рахується від ціни, про яку цей фільтр уже сповіщав, а не від "
+            "попереднього зліпка (`app/services/price_drop.py`)." + _THRESHOLD_NOTE
+        ),
+        examples=["10.00"],
+    ),
+]
+
+PriceDropMinAmount = Annotated[
+    Decimal,
+    Field(
+        gt=0,
+        le=MAX_PRICE_DROP_MIN_AMOUNT,
+        max_digits=14,
+        decimal_places=2,
+        description=(
+            "Власний поріг зниження ціни в **грошах** — у валюті оголошення. Курсів "
+            "у сервісі немає, тож для $ і € той самий поріг виходить суворішим, тобто "
+            "помилка в бік мовчання." + _THRESHOLD_NOTE
+        ),
+        examples=["1000.00"],
+    ),
+]
+
 ExcludeWords = Annotated[
     list[str],
     Field(
@@ -433,6 +482,7 @@ class FilterCreate(BaseModel):
                         "currency": "UAH",
                     },
                     "exclude_words": ["на запчастини", "не робочий"],
+                    "price_drop_min_percent": "10.00",
                     "check_interval_seconds": 300,
                     "is_active": True,
                 }
@@ -443,6 +493,8 @@ class FilterCreate(BaseModel):
     name: FilterName
     params: FilterParams
     exclude_words: ExcludeWords
+    price_drop_min_percent: PriceDropMinPercent | None = None
+    price_drop_min_amount: PriceDropMinAmount | None = None
     check_interval_seconds: CheckInterval = 300
     is_active: bool = Field(default=True, description="Створити одразу увімкненим", examples=[True])
 
@@ -463,6 +515,10 @@ class FilterUpdate(BaseModel):
     ⚠️ `exclude_words` живе за тим самим правилом: не передане поле означає
     **порожній список**, тобто «виключних слів більше немає». Це не окремішня
     примха, а та сама семантика PUT, і форма на вебі завжди шле повний список.
+
+    Так само й пороги зниження ціни: не передане поле означає `null`, тобто
+    «дефолт сервісу». Тут семантика PUT нічого не псує — навпаки, збігається з
+    формою, де порожнє поле й означає «як у всіх».
     """
 
     model_config = ConfigDict(
@@ -473,6 +529,7 @@ class FilterUpdate(BaseModel):
                     "name": "iPhone 15 Pro у Києві",
                     "params": {"query": "iphone 15 pro", "category_id": 85, "city_id": 268},
                     "exclude_words": ["на запчастини"],
+                    "price_drop_min_percent": "10.00",
                     "check_interval_seconds": 600,
                     "is_active": True,
                 }
@@ -483,6 +540,8 @@ class FilterUpdate(BaseModel):
     name: FilterName
     params: FilterParams
     exclude_words: ExcludeWords
+    price_drop_min_percent: PriceDropMinPercent | None = None
+    price_drop_min_amount: PriceDropMinAmount | None = None
     check_interval_seconds: CheckInterval = 300
     is_active: bool = Field(default=True, description="Стан після оновлення", examples=[True])
 
@@ -575,6 +634,23 @@ class FilterRead(BaseModel):
             "в `params` (тобто в запиті до OLX) їх немає й бути не може."
         ),
         examples=[["на запчастини", "не робочий"]],
+    )
+    #: Не `PriceDropMinPercent | None`: у відповіді поля є **завжди**, а дефолт
+    #: зробив би їх необов'язковими в OpenAPI — тобто зайвим `| undefined`
+    #: у клієнті. Той самий випадок, що з `exclude_words` вище.
+    price_drop_min_percent: Decimal | None = Field(
+        description=(
+            "Власний поріг зниження у відсотках. `null` — діє дефолт сервісу (той "
+            "самий, що й до появи цього поля)."
+        ),
+        examples=["10.00"],
+    )
+    price_drop_min_amount: Decimal | None = Field(
+        description=(
+            "Власний поріг зниження в грошах, у валюті оголошення. `null` — діє "
+            "дефолт сервісу. Спрацьовує **будь-який** із двох порогів."
+        ),
+        examples=["1000.00"],
     )
     check_interval_seconds: int = Field(
         description="Періодичність перевірки, секунди", examples=[300]
