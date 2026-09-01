@@ -183,8 +183,12 @@ async def select_tracking_candidates(
 
     Три умови, і кожна прибирає окремий спосіб змарнувати бюджет:
 
-    * `status <> 'removed'` — зникле оголошення не оживе, другий запит про
-      нього був би витрачений даремно;
+    * `status NOT IN ('removed', 'archived')` — зникле оголошення не оживе,
+      другий запит про нього був би витрачений даремно. `archived` — те саме
+      зникле, лише дозріле до архіву (`app/services/lifecycle.py`), і виключати
+      його тут обов'язково з двох причин: воно так само не оживе, а `unknown`
+      від невдалої перевірки затер би `archived` і забрав би рядок із черги на
+      видалення назавжди — `mark_status` пише стан без огляду на попередній;
     * `last_seen_at` старший за крок перевірки — оголошення, яке щойно бачили
       у видачі, і так свіже в базі **з усіма полями**: опитування фільтра
       пише зліпки не гірше за нас, а коштує один запит на всю сторінку. Тобто
@@ -199,7 +203,10 @@ async def select_tracking_candidates(
     seen_since = func.coalesce(Listing.published_at, Listing.first_seen_at)
     statement = (
         select(Listing.id, Listing.olx_id, seen_since.label("since"))
-        .where(Listing.status != ListingStatus.REMOVED, _is_due())
+        .where(
+            Listing.status.not_in((ListingStatus.REMOVED, ListingStatus.ARCHIVED)),
+            _is_due(),
+        )
         .order_by(notified.desc(), Listing.last_seen_at.asc(), Listing.id)
         .limit(limit)
         .offset(offset)

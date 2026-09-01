@@ -44,6 +44,23 @@ class Listing(IdMixin, Base):
         ),
         # Прибиральник: «активні оголошення, яких давно не було у видачі».
         Index("ix_listings_status_last_seen_at", "status", "last_seen_at"),
+        # Два кроки життєвого циклу (`app/services/lifecycle.py`). Окремі від
+        # індексу вище: там ключ `last_seen_at`, а тут дати зняття й
+        # архівування — одним складеним на всі три не обійтися. Часткові, бо
+        # рядок без відповідної дати у вибірку не потрапляє ніколи, а таких
+        # (усі `active`) — переважна більшість таблиці.
+        Index(
+            "ix_listings_status_removed_at",
+            "status",
+            "removed_at",
+            postgresql_where="removed_at IS NOT NULL",
+        ),
+        Index(
+            "ix_listings_status_archived_at",
+            "status",
+            "archived_at",
+            postgresql_where="archived_at IS NOT NULL",
+        ),
         # Найчастіший вид перепосту — те саме оголошення від того самого
         # продавця, тож пошук кандидатів у дублікати починається звідси
         # (`app/dedup/detector.py`). Частковий: `seller_id` бува́є NULL.
@@ -114,6 +131,12 @@ class Listing(IdMixin, Base):
         nullable=False,
     )
     removed_at: Mapped[datetime | None]
+    #: Коли оголошення сховали в архів і вичистили з нього персональні дані.
+    #: ⚠️ **Окрема дата від `removed_at`, а не її заміна**: перша — коли
+    #: зникло з OLX, друга — коли ми його сховали. Від першої рахується строк
+    #: до архіву, від другої — строк до видалення (`app/services/lifecycle.py`).
+    #: Обидві зануляються, якщо оголошення повернулося у видачу.
+    archived_at: Mapped[datetime | None]
 
     # ── Заділ під дедуплікацію (у MVP лише існує) ────────────────────────
     #: Опис без HTML, розділових знаків, зайвих пробілів і в нижньому
