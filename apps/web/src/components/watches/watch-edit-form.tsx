@@ -16,6 +16,7 @@ import { formatDecimal } from "@/lib/validation/decimal";
 import { LOGIN_ROUTE } from "@/lib/routes";
 import { updateWatchAction } from "@/lib/watches/actions";
 import { watchErrorCopy } from "@/lib/watches/errors";
+import { targetPriceCurrency } from "@/lib/watches/target-currency";
 import {
   CHECK_INTERVAL_PRESETS,
   isCheckIntervalPreset,
@@ -122,7 +123,18 @@ export function WatchEditForm({ watch, onDone }: { watch: WatchRead; onDone: () 
           />
         </FieldGroup>
 
-        <NotifyFields currency={watch.listing.currency} />
+        {/*
+          Валюта підпису — та, в якій лежить сам поріг (`target_currency`), а не
+          поточна валюта оголошення: коли продавець перевиставив оголошення в
+          іншій валюті, ці двоє розходяться, і `listing.currency` підписала б
+          старе число новою валютою.
+        */}
+        <NotifyFields
+          currency={targetPriceCurrency({
+            targetCurrency: watch.target_currency,
+            listingCurrency: watch.listing.currency,
+          })}
+        />
 
         <div className="flex flex-wrap gap-2">
           <Button type="submit" disabled={isSubmitting}>
