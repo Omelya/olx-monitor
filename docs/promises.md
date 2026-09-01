@@ -94,8 +94,8 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 - **Код:** `apps/api/app/services/price_drop.py:163` (`worth_sending` — пороги
   приходять аргументом саме тому, що «варте сповіщення» тепер не має відповіді
-  без питання «кому»); дефолти — `apps/api/app/core/config.py:237`
-  (`price_drop_min_percent = 5`) і `apps/api/app/core/config.py:242`
+  без питання «кому»); дефолти — `apps/api/app/core/config.py:291`
+  (`price_drop_min_percent = 5`) і `apps/api/app/core/config.py:296`
   (`price_drop_min_amount = 500`); власні пороги фільтра —
   `apps/api/app/models/filter.py:138`, а `NULL → дефолт` розбирається в одному
   місці — `apps/api/app/services/price_drop.py:125` (`DropThresholds.resolve`).
@@ -107,7 +107,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   (`test_filter_without_own_thresholds_behaves_exactly_as_before`).
 - **Межа обіцянки:** поріг у гривнях рахується у валюті оголошення, курсів
   у сервісі немає, тож для $ і € він виходить суворішим — тобто помилка йде
-  в бік мовчання (`apps/api/app/core/config.py:242`, коментар там же).
+  в бік мовчання (`apps/api/app/core/config.py:296`, коментар там же).
 
 ### 1.4. У сповіщенні про здешевлення видно стару ціну поруч із новою
 
@@ -118,7 +118,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   Telegram — `apps/api/app/telegram/messages.py:238` (`_price_lines`).
   Джерело обох чисел одне на три канали —
   `apps/api/app/channels/base.py:90` (поле `price_drop` у події).
-- **Перевірка:** `tests/test_email_messages.py:438`,
+- **Перевірка:** `tests/test_email_messages.py:442`,
   `tests/test_webpush_crypto.py:391`, `tests/test_telegram_messages.py:311`;
   наскрізно, від події до листа й push, —
   `tests/test_email_channel.py:405` і `tests/test_webpush_channel.py:702`.
@@ -150,20 +150,34 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   (`tests/test_exclude_words.py:85`, `test_word_forms_are_not_expanded`).
   Стемінга немає навмисно: він з'їдав би те, чого користувач не просив їсти.
 
-### 1.6. Знайдене нікуди не зникає, навіть коли оголошення зняли з OLX
+### 1.6. Зняте з OLX не вимивається зі стрічки — воно лишається в ній з позначкою
 
-> Стрічка фільтра — це журнал усіх його знахідок: зняте з публікації лишається
-> в ній з позначкою, а не вимивається, як у нативному пошуку OLX.
+> Стрічка фільтра — це журнал його знахідок: зняте з публікації не зникає
+> з неї тієї ж миті, як у нативному пошуку OLX, а лишається з позначкою.
+> Журнал не вічний: зняте оголошення живе в ньому **приблизно три з половиною
+> місяці** — два тижні до архіву й ще три місяці в архіві, — після чого
+> видаляється разом зі своєю історією.
 
 - **Код:** `apps/api/app/api/routes/filters.py:284`
-  (`GET /filters/{id}/listings` — «усе, що цей фільтр колись знайшов»),
-  сторінка — `apps/api/app/services/filter_listings.py:147`.
+  (`GET /filters/{id}/listings` — «усе, що цей фільтр знайшов»),
+  сторінка — `apps/api/app/services/filter_listings.py:147`. Строк —
+  `apps/api/app/services/lifecycle.py:102` (архівування) і `:169` (видалення),
+  числа — `LISTING_ARCHIVE_AFTER_DAYS` = 14 і `LISTING_DELETE_AFTER_DAYS` = 90
+  (`apps/api/app/core/config.py:164`, `:170`).
 - **Перевірка:** `tests/test_filter_listings.py:243` —
   `test_removed_listing_keeps_its_status` (зняте віддається зі
-  `status: removed`, а не зникає).
-- **Межа обіцянки:** стрічка показує картку знахідки й веде на оригінал —
-  повного вмісту оголошення замість OLX там немає і не буде
-  (`docs/roadmap.md`, розділ 6, перший пункт).
+  `status: removed`, а не зникає). Що строк справді настає, а не лише
+  задекларований, — `tests/test_listing_lifecycle.py`.
+- **Межа обіцянки — дві.** Перша: стрічка показує картку знахідки й веде на
+  оригінал — повного вмісту оголошення замість OLX там немає і не буде
+  (`docs/roadmap.md`, розділ 6, перший пункт). Друга й важливіша: **строк
+  зберігання — це не «до кінця часів»**. Через два тижні після зняття
+  оголошення переходить в архів (з нього стирається ім'я продавця, решта —
+  назва, ціна, історія змін — читається далі), а ще через три місяці рядок
+  видаляється **разом із історією цін, збігами й сповіщеннями про нього**.
+  Це свідоме рішення: безстрокове зберігання персональних даних продавця
+  було б гіршою обіцянкою, ніж скінченна історія (`docs/roadmap.md`,
+  розділ 7.21).
 
 ### 1.7. Telegram працює для будь-якої категорії, а не тільки для «Роботи»
 
@@ -205,7 +219,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 Найменший інтервал, який можна поставити фільтру, — **180 секунд**.
 
-- **Код:** `apps/api/app/core/config.py:530`
+- **Код:** `apps/api/app/core/config.py:584`
   (`min_check_interval_seconds = 180`); межа заходить у схему як `ge` —
   `apps/api/app/schemas/filter.py:454` (`CheckInterval`), і в текст для
   користувача — `apps/api/app/api/routes/filters.py:115`. Значення за
@@ -239,18 +253,18 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 речення виду «ми повідомляємо за N хвилин» обіцяє чужу величину як свою.
 
 **Чому полицю варто називати вголос.** Інтервал перевірки — головна вісь
-тарифікації в цієї категорії сервісів (`docs/competitors.md:424`), і за
+тарифікації в цієї категорії сервісів (`docs/competitors.md:426`), і за
 п'ятихвилинну полицю там беруть $35–50: Distill $35
-(`docs/competitors.md:267`), Visualping $35 (`docs/competitors.md:268`),
-Wachete ~$50 (`docs/competitors.md:269`). У Sniping Tool наші 180 с лягають
+(`docs/competitors.md:269`), Visualping $35 (`docs/competitors.md:270`),
+Wachete ~$50 (`docs/competitors.md:271`). У Sniping Tool наші 180 с лягають
 між тарифами Starter €9 (15 хв) і Pro €19 (1 хв) —
-`docs/competitors.md:304`. Ми віддаємо цю полицю безкоштовно й ніде про це не
+`docs/competitors.md:306`. Ми віддаємо цю полицю безкоштовно й ніде про це не
 пишемо.
 
 ⚠️ **Це чужі цифри, не наш вимір**, і вони різної якості: прайс Sniping Tool
-перевірений першоджерелом (`docs/competitors.md:894`), а Wachete — ні,
+перевірений першоджерелом (`docs/competitors.md:896`), а Wachete — ні,
 офіційна таблиця рендериться JS і огляди розходяться на 5–10 %
-(`docs/competitors.md:912`). Тому в продуктовому тексті вони можуть стояти
+(`docs/competitors.md:914`). Тому в продуктовому тексті вони можуть стояти
 поруч із нашою полицею як орієнтир ринку, але не як наше твердження про
 конкурента.
 
@@ -332,8 +346,8 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 свідомо консервативний режим походу, і всі три числа — конфіг, а не тимчасове
 обмеження, яке колись «оптимізують»:
 
-- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:530`;
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:557`
+- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:584`;
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:611`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).
@@ -350,12 +364,16 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 Дві речі, які виглядають як готові обіцянки, але ще не є ними. Записані тут,
 щоб наступного разу їх не «згадали» як пропущені.
 
-- **Приватність даних продавця.** М1 звузила питання — у `listings.raw`
-  лишились тільки `id` і `params` (`docs/roadmap.md`, розділ 7.2), — але не
-  закрила його: `listings.seller_name` — це явна колонка
-  (`apps/api/app/models/listing.py:96`), яку заповнює кожен прохід, і строку
-  зберігання в неї немає (`docs/roadmap.md`, розділ 7.9, п. 1). Доки строк не
-  заданий, обіцянки про дані продавця тут не буде.
+- **Приватність даних продавця.** ✅ **Строк тепер є** — і саме тому цей пункт
+  лишається тут, а не переїхав у список обіцянок. М1 звузила питання (у
+  `listings.raw` лишились тільки `id` і `params` — `docs/roadmap.md`,
+  розділ 7.2), а хвиля 1 місії 2 закрила його в коді: `listings.seller_name`
+  (`apps/api/app/models/listing.py:113`) стирається через **14 днів** після
+  того, як оголошення зникло з OLX (`apps/api/app/services/lifecycle.py:102`),
+  а сам рядок видаляється ще через 90 днів (`:169`). Обіцянки тут поки немає
+  з іншої причини, ніж раніше: **формулювання про приватність — це юридичний
+  текст, а не інженерний**, і писати його має власник продукту, а не цей
+  документ. Технічна перешкода знята (`docs/roadmap.md`, розділ 7.21).
 - **«Ми помітимо збій раніше, ніж ви».** Сторож частки успішних походів справді
   працює кожні 5 хвилин і кладе вердикт у `GET /health`
   (`apps/api/app/services/poll_health.py`), але **нікого не сповіщає**: на
