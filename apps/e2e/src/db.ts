@@ -123,6 +123,14 @@ export interface SeedNotification {
   priceAtNotification?: number | null;
   /** Так само для опису: інший текст → «опис змінено». */
   descriptionAtNotification?: string | null;
+  /**
+   * Заголовок у зліпку, тобто назва оголошення **на момент події**.
+   *
+   * Не задано — та сама, що й зараз (`title`). Задано — рядок історії покаже
+   * саме її, а поточну лишить у `listing`: історія показує версію події, а не
+   * сьогоднішній стан.
+   */
+  titleAtNotification?: string;
   /** Зсув назад у часі — щоб керувати порядком у списку й пагінацією. */
   ageSeconds?: number;
   /**
@@ -150,6 +158,19 @@ export interface SeedNotification {
    * перевіряє тест.
    */
   listingId?: number;
+  /**
+   * Версія оголошення **до** тієї, про яку подія, — другий, старіший зліпок.
+   *
+   * Без нього в оголошення рівно одна версія, і показувати як «було» нема
+   * чого: історія показує «до → після», а не «після і ще раз після». Задавати
+   * варто лише те, що змінилося, — решта дублюється з версії події, і рядок
+   * тоді чесно каже, що це поле не чіпали.
+   */
+  previousVersion?: {
+    title?: string;
+    description?: string | null;
+    price?: number | null;
+  };
 }
 
 /** Скільки оголошень уже засіяно цим процесом — заготовка унікальних `olx_id`. */
@@ -246,8 +267,33 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
     // Зліпок потрібен лише там, де тест перевіряє «що змінилося»: без нього
     // обидва прапорці лишаються false — і це штатний, а не зіпсований рядок.
     const wantsSnapshot =
-      seed.priceAtNotification !== undefined || seed.descriptionAtNotification !== undefined;
+      seed.priceAtNotification !== undefined ||
+      seed.descriptionAtNotification !== undefined ||
+      seed.titleAtNotification !== undefined ||
+      seed.previousVersion !== undefined;
     if (wantsSnapshot) {
+      // Попередня версія лягає ще на хвилину раніше за версію події: сервіс
+      // бере «найсвіжіший зліпок строго до того», і дві однакові мітки
+      // зробили б порядок між ними випадковим.
+      if (seed.previousVersion !== undefined) {
+        const previous = seed.previousVersion;
+        await client.query(
+          `INSERT INTO listing_snapshots (listing_id, captured_at, price, currency, title,
+                                          description, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status)`,
+          [
+            listingId,
+            new Date(createdAt.getTime() - 120_000),
+            previous.price ?? seed.priceAtNotification ?? seed.price ?? null,
+            seed.currency ?? null,
+            previous.title ?? seed.titleAtNotification ?? seed.title,
+            previous.description !== undefined
+              ? previous.description
+              : (seed.descriptionAtNotification ?? seed.description ?? null),
+            seed.status ?? "active",
+          ],
+        );
+      }
       await client.query(
         `INSERT INTO listing_snapshots (listing_id, captured_at, price, currency, title,
                                         description, status)
@@ -259,7 +305,7 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
           new Date(createdAt.getTime() - 60_000),
           seed.priceAtNotification ?? seed.price ?? null,
           seed.currency ?? null,
-          seed.title,
+          seed.titleAtNotification ?? seed.title,
           seed.descriptionAtNotification ?? seed.description ?? null,
           seed.status ?? "active",
         ],

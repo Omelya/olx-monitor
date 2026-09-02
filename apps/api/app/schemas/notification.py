@@ -12,10 +12,20 @@
 оголошенням стало потім**. Тому в кожному рядку два зрізи одного оголошення:
 
 * `listing` — яке воно **зараз**: активне чи знято, за скільки продається;
-* `price_at_notification` / `currency_at_notification` — яким воно було **на
-  момент сповіщення**, узяте з найсвіжішого `listing_snapshots` не пізніше за
-  `notifications.created_at`;
-* `price_changed` / `description_changed` — чи розійшлися ці два зрізи.
+* `version` — яким воно було **на момент сповіщення**, узяте з найсвіжішого
+  `listing_snapshots` не пізніше за `notifications.created_at`;
+* `previous` — яким воно було **до тієї зміни**: попередній зліпок, тобто
+  версія, яку ця подія й замінила;
+* `price_changed` / `description_changed` — чи розійшлися зріз події й «зараз».
+
+⚠️ **`version`/`previous` — це версії оголошення, а не «поточне і поточне».**
+Саме цього історії й бракувало: рядок про зміну опису показував заголовок і
+ціну **сьогоднішні**, тож уся стрічка виглядала однаково, скільки б разів
+оголошення не правили. Тепер кожна подія несе свій зріз і той, що був до неї,
+— і «до/після» видно на самому рядку, без здогадів.
+
+`previous` порожній у першої події оголошення: до неї нічого не було, і
+підставляти туди щось означало б вигадати версію, якої не існувало.
 
 Порівняння рахує SQL, а не клієнт: інакше «покажи лише те, де змінилася ціна»
 довелося б робити фільтрацією вже завантаженої сторінки, і пагінація поїхала б.
@@ -236,6 +246,50 @@ class NotificationSourceRef(BaseModel):
     )
 
 
+class NotificationVersion(BaseModel):
+    """Версія оголошення — його зліпок на певний момент.
+
+    Один клас на обидва кінці зміни (`version` і `previous`), бо це буквально
+    два рядки однієї таблиці `listing_snapshots`: окремі схеми «до» і «після»
+    розійшлися б у полях при першому ж новому, і клієнту довелося б мати два
+    розбори того самого зліпка.
+
+    Поля необов'язкові не для зручності: зліпок пишеться з того, що віддав OLX,
+    і оголошення «ціна договірна» або без опису — штатний випадок. `null`
+    означає «цього в оголошенні тоді не було», а не «ми не знаємо».
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "captured_at": "2026-08-13T18:30:00Z",
+                    "title": "iPhone 15 Pro 256GB",
+                    "description": "Стан ідеальний, повний комплект.",
+                    "price": "25000.00",
+                    "currency": "UAH",
+                }
+            ]
+        }
+    )
+
+    captured_at: datetime = Field(description="Коли зафіксували цю версію (UTC)")
+    title: str | None = Field(
+        default=None, description="Заголовок у цій версії", examples=["iPhone 15 Pro 256GB"]
+    )
+    description: str | None = Field(
+        default=None,
+        description="Опис у цій версії. `null` — оголошення тоді було без опису.",
+        examples=["Стан ідеальний, повний комплект."],
+    )
+    price: Decimal | None = Field(
+        default=None,
+        description="Ціна в цій версії. `null` — оголошення тоді було без ціни.",
+        examples=["25000.00"],
+    )
+    currency: str | None = Field(default=None, description="Валюта в цій версії", examples=["UAH"])
+
+
 class NotificationListing(BaseModel):
     """Оголошення **зараз** — те, чим воно стало після сповіщення."""
 
@@ -317,8 +371,25 @@ class NotificationRead(BaseModel):
                         "price": "24000.00",
                         "currency": "UAH",
                     },
+                    "version": {
+                        "captured_at": "2026-08-13T18:30:00Z",
+                        "title": "iPhone 15 Pro 256GB",
+                        "description": "Стан ідеальний, повний комплект.",
+                        "price": "25000.00",
+                        "currency": "UAH",
+                    },
+                    "previous": {
+                        "captured_at": "2026-08-11T09:15:00Z",
+                        "title": "iPhone 15 Pro",
+                        "description": "Стан ідеальний.",
+                        "price": "27000.00",
+                        "currency": "UAH",
+                    },
                     "price_at_notification": "25000.00",
                     "currency_at_notification": "UAH",
+                    "title_changed": True,
+                    "description_changed_here": True,
+                    "price_changed_here": True,
                     "price_changed": True,
                     "description_changed": False,
                 }
@@ -370,16 +441,63 @@ class NotificationRead(BaseModel):
         )
     )
     listing: NotificationListing = Field(description="Оголошення в поточному стані")
+    version: NotificationVersion | None = Field(
+        default=None,
+        description=(
+            "Версія оголошення на момент цієї події — найсвіжіший зліпок не пізніше "
+            "`created_at`. Саме її, а не `listing`, треба показувати як «що було в цьому "
+            "рядку історії»: `listing` — це сьогоднішній стан, однаковий у всіх рядків.\n\n"
+            "`null` — зліпків до цього моменту немає (рядок оголошення міг з'явитися в базі "
+            "не через `ListingStore`)."
+        ),
+    )
+    previous: NotificationVersion | None = Field(
+        default=None,
+        description=(
+            "Версія, яку ця подія замінила, — зліпок безпосередньо перед `version`. "
+            "Разом вони дають «до → після» для заголовка, опису й ціни.\n\n"
+            "`null` у першої події оголошення: до неї нічого не було."
+        ),
+    )
     price_at_notification: Decimal | None = Field(
         default=None,
         description=(
             "Ціна на момент сповіщення — з найсвіжішого зліпка не пізніше `created_at`. "
-            "`null` — зліпків до цього моменту немає."
+            "`null` — зліпків до цього моменту немає.\n\n"
+            "Те саме, що `version.price`; лишається окремим полем, щоб не ламати клієнтів, "
+            "які читали його до появи `version`."
         ),
         examples=["25000.00"],
     )
     currency_at_notification: str | None = Field(
-        default=None, description="Валюта на момент сповіщення", examples=["UAH"]
+        default=None,
+        description="Валюта на момент сповіщення. Те саме, що `version.currency`.",
+        examples=["UAH"],
+    )
+    title_changed: bool = Field(
+        default=False,
+        description=(
+            "Заголовок у цій події відрізняється від попередньої версії — тобто саме в цей "
+            "момент оголошення перейменували. Не плутати з `price_changed`/"
+            "`description_changed`: ті порівнюють подію з **сьогоднішнім** станом, а це — "
+            "з тим, що було **до** події."
+        ),
+        examples=[False],
+    )
+    description_changed_here: bool = Field(
+        default=False,
+        description=(
+            "Опис у цій події відрізняється від попередньої версії — правку зробили саме тут."
+        ),
+        examples=[True],
+    )
+    price_changed_here: bool = Field(
+        default=False,
+        description=(
+            "Ціна (або валюта) у цій події відрізняється від попередньої версії — "
+            "ціну змінили саме тут."
+        ),
+        examples=[False],
     )
     price_changed: bool = Field(
         description="Ціна (або валюта) зараз відрізняється від ціни на момент сповіщення",
