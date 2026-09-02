@@ -365,8 +365,8 @@ function movedSince(drop: NotificationPriceDrop, listing: HistoryItem["listing"]
 function Thumbnail({ url, title }: { url: string | null | undefined; title: string }) {
   if (!url) {
     return (
-      <div className="bg-muted text-muted-foreground flex size-20 shrink-0 items-center justify-center rounded-lg sm:size-24">
-        <ImageOffIcon aria-hidden className="size-5" />
+      <div className="bg-muted text-muted-foreground flex size-28 shrink-0 items-center justify-center rounded-lg sm:size-36">
+        <ImageOffIcon aria-hidden className="size-7" />
         <span className="sr-only">Без фото</span>
       </div>
     );
@@ -378,7 +378,7 @@ function Thumbnail({ url, title }: { url: string | null | undefined; title: stri
       alt={title}
       loading="lazy"
       decoding="async"
-      className="bg-muted size-20 shrink-0 rounded-lg object-cover sm:size-24"
+      className="bg-muted size-28 shrink-0 rounded-lg object-cover sm:size-36"
     />
   );
 }

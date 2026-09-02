@@ -85,8 +85,31 @@ export function ComboboxField({
   // Фільтрує сам `Combobox` — ми лише повторюємо його підрахунок, щоб знати,
   // чи є що ховати за межею `MAX_VISIBLE`. Інакше підказка «показано перші
   // 100 з 2202» світилася б і тоді, коли збігів насправді два.
+  //
+  // Текст інпута контрольований (`inputValue`), а не власний стан компонента,
+  // рівно заради поведінки при повторному відкритті — див. `openList` нижче.
   const [query, setQuery] = useState("");
   const matchedCount = options.filter((option) => matches(option, query)).length;
+
+  /**
+   * Повторне відкриття списку показує **весь** довідник, а не самі лише збіги
+   * з назвою вже обраного.
+   *
+   * Після вибору в інпуті лишається назва обраного варіанта — і поки вона там
+   * лежить, вона ж працює запитом. Тому людина, яка обрала «Ноутбуки» і клікнула
+   * в поле ще раз (щоб передумати), бачила список, відфільтрований по слову
+   * «Ноутбуки»: свого вибору серед сусідів у ньому немає, і виглядало це так,
+   * ніби комбобокс забув вибір і показує щось випадкове.
+   *
+   * Тож на відкриття чистимо запит, лишаючи `value` недоторканим: список повний,
+   * обране в ньому підсвічене галочкою, а перша ж літера звужує пошук як раніше.
+   * На закриття текст повертає сам `Combobox` — із `value`, яке ми не чіпали.
+   */
+  const openList = (open: boolean) => {
+    if (open) {
+      setQuery("");
+    }
+  };
 
   return (
     <Field data-invalid={error ? true : undefined}>
@@ -109,7 +132,9 @@ export function ComboboxField({
               isItemEqualToValue={(a: ComboboxOption, b: ComboboxOption) => a.value === b.value}
               filter={matches}
               limit={MAX_VISIBLE}
+              inputValue={query}
               onInputValueChange={setQuery}
+              onOpenChange={openList}
               disabled={disabled || isLoading}
             >
               <ComboboxInput

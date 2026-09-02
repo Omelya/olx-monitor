@@ -3,12 +3,15 @@ import "server-only";
 import { cache } from "react";
 
 import { apiQuery } from "@/lib/api/server";
+import { DEFAULT_LIST_VIEW, type ListView, toListView } from "@/lib/listings/view";
 
 /** Профіль поточного користувача в тому обсязі, який потрібен інтерфейсу. */
 export interface AccountProfile {
   email: string;
   /** Коли підтверджено пошту акаунта (ISO, UTC). `null` — не підтверджено. */
   emailVerifiedAt: string | null;
+  /** Яким виглядом показувати списки оголошень — вибір людини з профілю. */
+  listView: ListView;
 }
 
 /**
@@ -24,7 +27,11 @@ export interface AccountProfile {
 export const readMe = cache(async (): Promise<AccountProfile | null> => {
   const result = await apiQuery((client) => client.GET("/me"));
   return result.ok
-    ? { email: result.data.email, emailVerifiedAt: result.data.email_verified_at ?? null }
+    ? {
+        email: result.data.email,
+        emailVerifiedAt: result.data.email_verified_at ?? null,
+        listView: toListView(result.data.list_view),
+      }
     : null;
 });
 
@@ -46,4 +53,15 @@ export async function readAccountEmail(): Promise<string | undefined> {
 export async function isEmailVerified(): Promise<boolean> {
   const profile = await readMe();
   return profile === null || profile.emailVerifiedAt !== null;
+}
+
+/**
+ * Вигляд списку оголошень, обраний цією людиною.
+ *
+ * Непрочитаний профіль — дефолтний вигляд, а не помилка: список оголошень
+ * важливіший за налаштування того, як він виглядає, і показати його рядками
+ * незрівнянно краще, ніж не показати взагалі.
+ */
+export async function readListView(): Promise<ListView> {
+  return (await readMe())?.listView ?? DEFAULT_LIST_VIEW;
 }

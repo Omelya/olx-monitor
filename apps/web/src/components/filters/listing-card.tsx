@@ -5,6 +5,8 @@ import { Badge } from "@/components/ui/badge";
 import type { FilterListingRead } from "@/lib/api/types";
 import { formatMoney } from "@/lib/format";
 import { listingStatusLabel } from "@/lib/listings/status";
+import { DEFAULT_LIST_VIEW, type ListView } from "@/lib/listings/view";
+import { cn } from "@/lib/utils";
 
 /**
  * Одне оголошення у стрічці фільтра: фото, заголовок, ціна, стан і коли його
@@ -16,14 +18,26 @@ import { listingStatusLabel } from "@/lib/listings/status";
  * різні застосунки. Спільного компонента з історії при цьому не вийшло б —
  * там картка про **подію** (що надіслали, чим це скінчилося, як змінилася
  * ціна), тут про **оголошення**; спільним лишається словник, а не структура.
+ *
+ * Два вигляди — та сама картка з іншою розкладкою, а не два компоненти:
+ * вміст, підписи й порядок у них однакові, різниця рівно в тому, де стоїть
+ * фото (збоку чи згори) і наскільки воно велике. Копія заради `flex-col`
+ * розійшлася б із оригіналом на першій же правці тексту.
  */
-export function ListingCard({ item }: { item: FilterListingRead }) {
+export function ListingCard({
+  item,
+  view = DEFAULT_LIST_VIEW,
+}: {
+  item: FilterListingRead;
+  view?: ListView;
+}) {
   const price = formatMoney(item.price, item.currency);
+  const isGrid = view === "grid";
 
   return (
-    <li className="bg-card rounded-xl border p-3 sm:p-4">
-      <div className="flex gap-3">
-        <Thumbnail url={item.photo_url} title={item.title} />
+    <li className={cn("bg-card rounded-xl border", isGrid ? "h-full p-3" : "p-3 sm:p-4")}>
+      <div className={cn(isGrid ? "flex h-full flex-col gap-3" : "flex gap-3")}>
+        <Thumbnail url={item.photo_url} title={item.title} view={view} />
 
         <div className="min-w-0 flex-1 space-y-2">
           <h3 className="leading-snug font-medium">
@@ -91,11 +105,31 @@ function StatusBadge({ status }: { status: FilterListingRead["status"] }) {
  * оптимізатору Next нічого додати — він лише проксіював би чужий CDN через наш
  * сервер і додав ще одну точку відмови.
  */
-function Thumbnail({ url, title }: { url: string | null | undefined; title: string }) {
+function Thumbnail({
+  url,
+  title,
+  view,
+}: {
+  url: string | null | undefined;
+  title: string;
+  view: ListView;
+}) {
+  // У плитці фото — головне, заради чого цей вигляд і обирають: воно займає всю
+  // ширину картки. У списку лишається квадратна мініатюра збоку.
+  const shape =
+    view === "grid"
+      ? "aspect-[4/3] w-full shrink-0 rounded-lg"
+      : "size-28 shrink-0 rounded-lg sm:size-36";
+
   if (!url) {
     return (
-      <div className="bg-muted text-muted-foreground flex size-20 shrink-0 items-center justify-center rounded-lg sm:size-24">
-        <ImageOffIcon aria-hidden className="size-5" />
+      <div
+        className={cn(
+          "bg-muted text-muted-foreground flex items-center justify-center",
+          shape,
+        )}
+      >
+        <ImageOffIcon aria-hidden className="size-7" />
         <span className="sr-only">Без фото</span>
       </div>
     );
@@ -107,7 +141,7 @@ function Thumbnail({ url, title }: { url: string | null | undefined; title: stri
       alt={title}
       loading="lazy"
       decoding="async"
-      className="bg-muted size-20 shrink-0 rounded-lg object-cover sm:size-24"
+      className={cn("bg-muted object-cover", shape)}
     />
   );
 }
