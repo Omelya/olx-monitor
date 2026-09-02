@@ -2530,6 +2530,7 @@ export interface components {
      *       ],
      *       "delivery_status": "sent",
      *       "description_changed": false,
+     *       "description_changed_here": true,
      *       "id": 512,
      *       "listing": {
      *         "currency": "UAH",
@@ -2540,15 +2541,31 @@ export interface components {
      *         "title": "iPhone 15 Pro 256GB",
      *         "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
      *       },
+     *       "previous": {
+     *         "captured_at": "2026-08-11T09:15:00Z",
+     *         "currency": "UAH",
+     *         "description": "Стан ідеальний.",
+     *         "price": "27000.00",
+     *         "title": "iPhone 15 Pro"
+     *       },
      *       "price_at_notification": "25000.00",
      *       "price_changed": true,
+     *       "price_changed_here": true,
      *       "sent_at": "2026-08-13T18:30:04Z",
      *       "source": {
      *         "id": 7,
      *         "kind": "filter",
      *         "name": "iPhone 15 у Києві до 20 000"
      *       },
-     *       "type": "new_listing"
+     *       "title_changed": true,
+     *       "type": "new_listing",
+     *       "version": {
+     *         "captured_at": "2026-08-13T18:30:00Z",
+     *         "currency": "UAH",
+     *         "description": "Стан ідеальний, повний комплект.",
+     *         "price": "25000.00",
+     *         "title": "iPhone 15 Pro 256GB"
+     *       }
      *     }
      */
     NotificationListingRead: {
@@ -2594,17 +2611,52 @@ export interface components {
       /** @description Оголошення в поточному стані */
       listing: components["schemas"]["NotificationListing"];
       /**
+       * @description Версія оголошення на момент цієї події — найсвіжіший зліпок не пізніше `created_at`. Саме її, а не `listing`, треба показувати як «що було в цьому рядку історії»: `listing` — це сьогоднішній стан, однаковий у всіх рядків.
+       *
+       *     `null` — зліпків до цього моменту немає (рядок оголошення міг з'явитися в базі не через `ListingStore`).
+       */
+      version?: components["schemas"]["NotificationVersion"] | null;
+      /**
+       * @description Версія, яку ця подія замінила, — зліпок безпосередньо перед `version`. Разом вони дають «до → після» для заголовка, опису й ціни.
+       *
+       *     `null` у першої події оголошення: до неї нічого не було.
+       */
+      previous?: components["schemas"]["NotificationVersion"] | null;
+      /**
        * Price At Notification
        * @description Ціна на момент сповіщення — з найсвіжішого зліпка не пізніше `created_at`. `null` — зліпків до цього моменту немає.
+       *
+       *     Те саме, що `version.price`; лишається окремим полем, щоб не ламати клієнтів, які читали його до появи `version`.
        * @example 25000.00
        */
       price_at_notification?: string | null;
       /**
        * Currency At Notification
-       * @description Валюта на момент сповіщення
+       * @description Валюта на момент сповіщення. Те саме, що `version.currency`.
        * @example UAH
        */
       currency_at_notification?: string | null;
+      /**
+       * Title Changed
+       * @description Заголовок у цій події відрізняється від попередньої версії — тобто саме в цей момент оголошення перейменували. Не плутати з `price_changed`/`description_changed`: ті порівнюють подію з **сьогоднішнім** станом, а це — з тим, що було **до** події.
+       * @default false
+       * @example false
+       */
+      title_changed: boolean;
+      /**
+       * Description Changed Here
+       * @description Опис у цій події відрізняється від попередньої версії — правку зробили саме тут.
+       * @default false
+       * @example true
+       */
+      description_changed_here: boolean;
+      /**
+       * Price Changed Here
+       * @description Ціна (або валюта) у цій події відрізняється від попередньої версії — ціну змінили саме тут.
+       * @default false
+       * @example false
+       */
+      price_changed_here: boolean;
       /**
        * Price Changed
        * @description Ціна (або валюта) зараз відрізняється від ціни на момент сповіщення
@@ -2766,6 +2818,7 @@ export interface components {
      *       ],
      *       "delivery_status": "sent",
      *       "description_changed": false,
+     *       "description_changed_here": true,
      *       "id": 512,
      *       "listing": {
      *         "currency": "UAH",
@@ -2776,15 +2829,31 @@ export interface components {
      *         "title": "iPhone 15 Pro 256GB",
      *         "url": "https://www.olx.ua/d/uk/obyavlenie/iphone-15-IDXXXX.html"
      *       },
+     *       "previous": {
+     *         "captured_at": "2026-08-11T09:15:00Z",
+     *         "currency": "UAH",
+     *         "description": "Стан ідеальний.",
+     *         "price": "27000.00",
+     *         "title": "iPhone 15 Pro"
+     *       },
      *       "price_at_notification": "25000.00",
      *       "price_changed": true,
+     *       "price_changed_here": true,
      *       "sent_at": "2026-08-13T18:30:04Z",
      *       "source": {
      *         "id": 7,
      *         "kind": "filter",
      *         "name": "iPhone 15 у Києві до 20 000"
      *       },
-     *       "type": "new_listing"
+     *       "title_changed": true,
+     *       "type": "new_listing",
+     *       "version": {
+     *         "captured_at": "2026-08-13T18:30:00Z",
+     *         "currency": "UAH",
+     *         "description": "Стан ідеальний, повний комплект.",
+     *         "price": "25000.00",
+     *         "title": "iPhone 15 Pro 256GB"
+     *       }
      *     }
      */
     NotificationRead: {
@@ -2830,17 +2899,52 @@ export interface components {
       /** @description Оголошення в поточному стані */
       listing: components["schemas"]["NotificationListing"];
       /**
+       * @description Версія оголошення на момент цієї події — найсвіжіший зліпок не пізніше `created_at`. Саме її, а не `listing`, треба показувати як «що було в цьому рядку історії»: `listing` — це сьогоднішній стан, однаковий у всіх рядків.
+       *
+       *     `null` — зліпків до цього моменту немає (рядок оголошення міг з'явитися в базі не через `ListingStore`).
+       */
+      version?: components["schemas"]["NotificationVersion"] | null;
+      /**
+       * @description Версія, яку ця подія замінила, — зліпок безпосередньо перед `version`. Разом вони дають «до → після» для заголовка, опису й ціни.
+       *
+       *     `null` у першої події оголошення: до неї нічого не було.
+       */
+      previous?: components["schemas"]["NotificationVersion"] | null;
+      /**
        * Price At Notification
        * @description Ціна на момент сповіщення — з найсвіжішого зліпка не пізніше `created_at`. `null` — зліпків до цього моменту немає.
+       *
+       *     Те саме, що `version.price`; лишається окремим полем, щоб не ламати клієнтів, які читали його до появи `version`.
        * @example 25000.00
        */
       price_at_notification?: string | null;
       /**
        * Currency At Notification
-       * @description Валюта на момент сповіщення
+       * @description Валюта на момент сповіщення. Те саме, що `version.currency`.
        * @example UAH
        */
       currency_at_notification?: string | null;
+      /**
+       * Title Changed
+       * @description Заголовок у цій події відрізняється від попередньої версії — тобто саме в цей момент оголошення перейменували. Не плутати з `price_changed`/`description_changed`: ті порівнюють подію з **сьогоднішнім** станом, а це — з тим, що було **до** події.
+       * @default false
+       * @example false
+       */
+      title_changed: boolean;
+      /**
+       * Description Changed Here
+       * @description Опис у цій події відрізняється від попередньої версії — правку зробили саме тут.
+       * @default false
+       * @example true
+       */
+      description_changed_here: boolean;
+      /**
+       * Price Changed Here
+       * @description Ціна (або валюта) у цій події відрізняється від попередньої версії — ціну змінили саме тут.
+       * @default false
+       * @example false
+       */
+      price_changed_here: boolean;
       /**
        * Price Changed
        * @description Ціна (або валюта) зараз відрізняється від ціни на момент сповіщення
@@ -2942,6 +3046,58 @@ export interface components {
       | "content_change"
       | "listing_removed"
       | "listing_restored";
+    /**
+     * NotificationVersion
+     * @description Версія оголошення — його зліпок на певний момент.
+     *
+     *     Один клас на обидва кінці зміни (`version` і `previous`), бо це буквально
+     *     два рядки однієї таблиці `listing_snapshots`: окремі схеми «до» і «після»
+     *     розійшлися б у полях при першому ж новому, і клієнту довелося б мати два
+     *     розбори того самого зліпка.
+     *
+     *     Поля необов'язкові не для зручності: зліпок пишеться з того, що віддав OLX,
+     *     і оголошення «ціна договірна» або без опису — штатний випадок. `null`
+     *     означає «цього в оголошенні тоді не було», а не «ми не знаємо».
+     * @example {
+     *       "captured_at": "2026-08-13T18:30:00Z",
+     *       "currency": "UAH",
+     *       "description": "Стан ідеальний, повний комплект.",
+     *       "price": "25000.00",
+     *       "title": "iPhone 15 Pro 256GB"
+     *     }
+     */
+    NotificationVersion: {
+      /**
+       * Captured At
+       * Format: date-time
+       * @description Коли зафіксували цю версію (UTC)
+       */
+      captured_at: string;
+      /**
+       * Title
+       * @description Заголовок у цій версії
+       * @example iPhone 15 Pro 256GB
+       */
+      title?: string | null;
+      /**
+       * Description
+       * @description Опис у цій версії. `null` — оголошення тоді було без опису.
+       * @example Стан ідеальний, повний комплект.
+       */
+      description?: string | null;
+      /**
+       * Price
+       * @description Ціна в цій версії. `null` — оголошення тоді було без ціни.
+       * @example 25000.00
+       */
+      price?: string | null;
+      /**
+       * Currency
+       * @description Валюта в цій версії
+       * @example UAH
+       */
+      currency?: string | null;
+    };
     /**
      * OwnerType
      * @description `owner_type` — хто подав оголошення.
