@@ -727,6 +727,189 @@ async def test_snapshot_after_notification_is_ignored(
     assert item["price_changed"] is False
 
 
+# ───────────────────────────── версії оголошення ─────────────────────────────
+
+
+async def test_row_carries_the_version_it_is_about(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Рядок несе заголовок і опис **тієї** версії, а не сьогоднішні.
+
+    Це головна обіцянка розділу: подія про зміну опису має показувати опис,
+    який був тоді, а не той, що стоїть в оголошенні зараз, — інакше вся
+    стрічка виглядає однаково.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(
+        db_session, 420, title="iPhone 15 Pro Max", description="Уже проданий", price=Decimal("1")
+    )
+    await make_snapshot(
+        db_session,
+        listing,
+        captured_at=NOW,
+        title="iPhone 15 Pro 256GB",
+        description="Продам терміново",
+        price=Decimal("25000.00"),
+    )
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["version"]["title"] == "iPhone 15 Pro 256GB"
+    assert item["version"]["description"] == "Продам терміново"
+    assert item["version"]["price"] == "25000.00"
+    # Поточний стан лишається окремо — рядок показує обидва зрізи.
+    assert item["listing"]["title"] == "iPhone 15 Pro Max"
+
+
+async def test_previous_version_is_the_one_this_event_replaced(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """«До» — попередній зліпок, а не той, що через дві зміни звідси."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 421)
+    await make_snapshot(
+        db_session,
+        listing,
+        captured_at=NOW - timedelta(hours=3),
+        title="Айфон",
+        price=Decimal("30000.00"),
+    )
+    await make_snapshot(
+        db_session,
+        listing,
+        captured_at=NOW - timedelta(hours=2),
+        title="iPhone 15",
+        price=Decimal("27000.00"),
+    )
+    await make_snapshot(
+        db_session,
+        listing,
+        captured_at=NOW,
+        title="iPhone 15 Pro 256GB",
+        price=Decimal("25000.00"),
+    )
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["version"]["title"] == "iPhone 15 Pro 256GB"
+    assert item["previous"]["title"] == "iPhone 15"
+    assert item["previous"]["price"] == "27000.00"
+    assert item["title_changed"] is True
+    assert item["price_changed_here"] is True
+
+
+async def test_each_event_gets_its_own_pair_of_versions(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Дві події одного оголошення — дві різні пари «до → після».
+
+    Саме тут стара історія й брехала: обидва рядки показували останню назву.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 422, title="Третя назва")
+    await make_snapshot(db_session, listing, captured_at=NOW - timedelta(hours=3), title="Перша")
+    await make_snapshot(db_session, listing, captured_at=NOW - timedelta(hours=2), title="Друга")
+    await make_snapshot(db_session, listing, captured_at=NOW - timedelta(hours=1), title="Третя")
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        created_at=NOW - timedelta(hours=2),
+        type=NotificationType.CONTENT_CHANGE,
+        event_key="a1b2c3d4e5f6",
+    )
+    await make_notification(
+        db_session,
+        owner.user,
+        instance,
+        listing,
+        created_at=NOW - timedelta(hours=1),
+        type=NotificationType.CONTENT_CHANGE,
+        event_key="f6e5d4c3b2a1",
+    )
+
+    page = await listing_history(client, owner, listing)
+
+    newest, older = page["items"]
+    assert (newest["previous"]["title"], newest["version"]["title"]) == ("Друга", "Третя")
+    assert (older["previous"]["title"], older["version"]["title"]) == ("Перша", "Друга")
+
+
+async def test_first_version_has_nothing_before_it(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """До першого зліпка нічого не було — і зміни в ньому не вигадуються."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 423)
+    await make_snapshot(db_session, listing, captured_at=NOW)
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["version"] is not None
+    assert item["previous"] is None
+    assert item["title_changed"] is False
+    assert item["description_changed_here"] is False
+    assert item["price_changed_here"] is False
+
+
+async def test_snapshot_of_the_same_pass_is_not_the_previous_one(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Зліпок і сповіщення пишуться разом — і мітка в них одна.
+
+    Порівняння за самим `captured_at` брало б «попередньою» цю ж версію, і
+    «до → після» показувало б те саме двічі. Ключ лексикографічний саме тому.
+    """
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 424)
+    await make_snapshot(db_session, listing, captured_at=NOW, title="Було")
+    await make_snapshot(db_session, listing, captured_at=NOW, title="Стало")
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["version"]["title"] == "Стало"
+    assert item["previous"]["title"] == "Було"
+
+
+async def test_untouched_fields_are_not_marked_as_changed(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Змінився лише опис — заголовок і ціна про зміну не звітують."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 425)
+    await make_snapshot(
+        db_session, listing, captured_at=NOW - timedelta(hours=1), description="Старий опис"
+    )
+    await make_snapshot(db_session, listing, captured_at=NOW, description="Новий опис")
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["description_changed_here"] is True
+    assert item["previous"]["description"] == "Старий опис"
+    assert item["title_changed"] is False
+    assert item["price_changed_here"] is False
+
+
+async def test_listing_without_snapshots_has_no_versions(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Зліпків немає — версій теж, і жодна не вигадується з `listings`."""
+    instance = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 426)
+    await make_notification(db_session, owner.user, instance, listing)
+
+    [item] = (await history(client, owner))["items"]
+
+    assert item["version"] is None
+    assert item["previous"] is None
+
+
 # ───────────────────────────── стан оголошення ─────────────────────────────
 
 

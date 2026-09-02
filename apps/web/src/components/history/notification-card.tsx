@@ -27,6 +27,7 @@ import type {
   NotificationPriceDrop,
   NotificationRead,
   NotificationSourceRef,
+  NotificationVersion,
 } from "@/lib/api/types";
 import { formatMoney, plural, priceDirection } from "@/lib/format";
 import { listingStatusLabel } from "@/lib/listings/status";
@@ -124,10 +125,26 @@ function MoreEvents({ item }: { item: NotificationListingRead }) {
   );
 }
 
-/** Спільне тіло обох карток: фото, заголовок, значки, ціни. */
+/**
+ * Спільне тіло обох карток: фото, заголовок, значки, ціни, зміни в тексті.
+ *
+ * ⚠️ **Заголовок і опис беруться з версії події, а не з `listing`.** Це те, чим
+ * розділ був зламаний: `listing` — сьогоднішній стан оголошення, однаковий у
+ * всіх рядків, тож історія з трьох подій показувала останню назву тричі. Тепер
+ * рядок показує `version` — зріз на момент саме цієї події, — а `previous` дає
+ * другий кінець зміни, тобто те, що було до неї.
+ *
+ * Версії може не бути (`version === null`): рядок оголошення міг з'явитися в
+ * базі не через `ListingStore`, і зліпків у нього немає. Тоді лишається
+ * поведінка, яка була, — заголовок із `listing`: вигадувати версію з поточного
+ * стану означало б підписати сьогоднішні дані вчорашньою датою.
+ */
 function EventBody({ item }: { item: HistoryItem }) {
   const { listing } = item;
+  const version = item.version ?? null;
+  const previous = item.previous ?? null;
   const drop = item.price_drop ?? null;
+  const title = version?.title ?? listing.title;
   const priceNow = formatMoney(listing.price, listing.currency);
   const priceThen = formatMoney(item.price_at_notification, item.currency_at_notification);
   const direction = priceDirection(
@@ -139,7 +156,7 @@ function EventBody({ item }: { item: HistoryItem }) {
 
   return (
     <div className="flex gap-3">
-      <Thumbnail url={listing.photo_url} title={listing.title} />
+      <Thumbnail url={listing.photo_url} title={title} />
 
       {/*
         Текст розкладається на всю висоту фото — так само, як у картці стрічки
@@ -148,16 +165,28 @@ function EventBody({ item }: { item: HistoryItem }) {
         текстом лишалася б порожня смуга праворуч від фото.
       */}
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
-        <h3 className="leading-snug font-medium">
-          <a
-            href={listing.url}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
-          >
-            {listing.title}
-          </a>
-        </h3>
+        <div className="space-y-0.5">
+          {/*
+            Стара назва — над новою й закресленою, як «було» в ціні поруч.
+            Тільки коли її справді змінили саме в цій події: інакше це та сама
+            назва двічі, тобто чистий шум.
+          */}
+          {item.title_changed && previous?.title ? (
+            <p className="text-muted-foreground text-xs leading-snug line-through">
+              {previous.title}
+            </p>
+          ) : null}
+          <h3 className="leading-snug font-medium">
+            <a
+              href={listing.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
+            >
+              {title}
+            </a>
+          </h3>
+        </div>
 
         <ul className="flex flex-wrap gap-1.5">
           <li>
@@ -166,6 +195,26 @@ function EventBody({ item }: { item: HistoryItem }) {
           <li>
             <StatusBadge item={item} />
           </li>
+          {/*
+            ⚠️ **Значків про зміну два роди, і плутати їх не можна.** «Назву
+            змінено» — про **саму подію**: у цей момент оголошення перейменували,
+            і стара назва стоїть тут же закресленою. «…відтоді» — про те, що
+            сталося з оголошенням **після** цієї події й нікому не надсилалося.
+
+            Доки рядок показував сьогоднішній стан, різниці між ними не було
+            видно взагалі — обидва читалися як «щось змінилося». Тепер, коли в
+            рядку стоїть версія події, підпис має сказати, до якого з двох
+            моментів він належить, інакше «Ціна змінилася» під ціною самої
+            події виглядає як суперечність.
+          */}
+          {item.title_changed ? (
+            <li>
+              <Badge variant="outline" className="gap-1">
+                <PencilLineIcon aria-hidden data-icon="inline-start" />
+                Назву змінено
+              </Badge>
+            </li>
+          ) : null}
           {item.price_changed ? (
             <li>
               <Badge variant="outline" className="gap-1">
@@ -174,7 +223,7 @@ function EventBody({ item }: { item: HistoryItem }) {
                 ) : direction === "up" ? (
                   <ArrowUpIcon aria-hidden data-icon="inline-start" />
                 ) : null}
-                Ціна змінилася
+                Ціна змінилася відтоді
               </Badge>
             </li>
           ) : null}
@@ -182,13 +231,22 @@ function EventBody({ item }: { item: HistoryItem }) {
             <li>
               <Badge variant="outline" className="gap-1">
                 <PencilLineIcon aria-hidden data-icon="inline-start" />
-                Опис змінено
+                Опис змінено відтоді
               </Badge>
             </li>
           ) : null}
         </ul>
 
-        {drop ? <DropPrice drop={drop} /> : null}
+        {drop ? (
+          <DropPrice drop={drop} />
+        ) : item.price_changed_here ? (
+          // Ціну змінили саме тут, але окремої події про це не було
+          // (`content_change` у стеження міняє й ціну теж). Обидва кінці —
+          // з версій: у події немає власного «було», як у `price_drop`.
+          <VersionPrice previous={previous} version={version} />
+        ) : null}
+
+        <DescriptionChange item={item} previous={previous} version={version} />
 
         {/*
             Те саме, що поїхало в усі три канали: без цього рядка «знято»
@@ -204,20 +262,25 @@ function EventBody({ item }: { item: HistoryItem }) {
           </p>
         ) : null}
 
-        {drop ? (
-          // Ціна після сповіщення — тільки якщо вона таки зрушила ще раз.
-          // Інакше це те саме число вдруге, тобто чистий шум.
-          movedSince(drop, listing) ? (
-            <p className="text-muted-foreground text-xs">зараз {priceNow ?? "ціну не вказано"}</p>
-          ) : null
-        ) : (
-          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-            {item.price_changed && priceThen ? (
-              <span className="text-muted-foreground line-through">{priceThen}</span>
-            ) : null}
-            <span className="font-medium">{priceNow ?? "Ціну не вказано"}</span>
-          </p>
+        {/*
+          ⚠️ **Ціна тут одна, і це ціна події, а не сьогоднішня.** Блоків, які
+          можуть її показати, три, і вони взаємовиключні: `DropPrice` — коли
+          подія сама про зміну ціни й несе обидва числа; `VersionPrice` — коли
+          ціну змінили в цій події, але події про це не було; і цей рядок —
+          коли ціна в події просто стояла й нікуди не рухалася.
+
+          Поточна ціна показується окремим приглушеним рядком і **лише коли
+          вона таки зрушила відтоді**. Раніше вона стояла тут головним числом,
+          і рядок про подію тижневої давнини називав сьогоднішню ціну — саме
+          через це історія й виглядала однаковою.
+        */}
+        {drop || item.price_changed_here ? null : (
+          <p className="text-sm font-medium">{priceThen ?? priceNow ?? "Ціну не вказано"}</p>
         )}
+
+        {item.price_changed && (drop ? movedSince(drop, listing) : true) ? (
+          <p className="text-muted-foreground text-xs">зараз {priceNow ?? "ціну не вказано"}</p>
+        ) : null}
       </div>
     </div>
   );
@@ -343,6 +406,78 @@ function DropPrice({ drop }: { drop: NotificationPriceDrop }) {
         </span>
       ) : null}
     </p>
+  );
+}
+
+/**
+ * «Було → стало» для ціни, яку змінили саме в цій події.
+ *
+ * Відрізняється від `DropPrice` тим, звідки беруться числа. Там вони з самої
+ * події (`event_key`) — це те, що поїхало в Telegram, і воно має лишитися
+ * дослівним. Тут події про ціну не було взагалі: зміну видно лише з двох
+ * зліпків, тож і показуємо два зліпки. Різниці у відсотках немає навмисно —
+ * бекенд її для цього випадку не рахував, а рахувати тут означало б завести
+ * другий підрахунок, який рано чи пізно розійдеться з першим на округленні.
+ */
+function VersionPrice({
+  previous,
+  version,
+}: {
+  previous: NotificationVersion | null;
+  version: NotificationVersion | null;
+}) {
+  const was = formatMoney(previous?.price, previous?.currency);
+  const now = formatMoney(version?.price, version?.currency);
+
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span className="text-muted-foreground text-sm line-through">{was ?? "ціни не було"}</span>
+      <span className="text-base font-semibold">{now ?? "ціну прибрано"}</span>
+    </p>
+  );
+}
+
+/**
+ * Опис до правки й після неї — те, чого в історії не було зовсім.
+ *
+ * Раніше про зміну опису повідомляв лише значок «Опис змінено»: людина бачила,
+ * що текст правили, і не могла дізнатися **що саме** там було. Тепер обидві
+ * версії стоять поруч — стара приглушена й закреслена, нова звичайним текстом.
+ *
+ * ⚠️ **Обрізаємо, а не показуємо цілком.** Опис на OLX буває на кілька екранів,
+ * і два таких тексти в кожному рядку історії перетворили б стрічку на полотно,
+ * у якому не видно ні дат, ні решти подій. Три рядки на версію — досить, щоб
+ * упізнати правку; повний текст завжди за посиланням на саме оголошення.
+ *
+ * Опису могло не бути з одного боку — це штатний випадок (продавець додав опис
+ * або прибрав його), і підпис тоді чесно каже, що там було порожньо, а не
+ * лишає діру в розмітці.
+ */
+function DescriptionChange({
+  item,
+  previous,
+  version,
+}: {
+  item: HistoryItem;
+  previous: NotificationVersion | null;
+  version: NotificationVersion | null;
+}) {
+  if (!item.description_changed_here) {
+    return null;
+  }
+  const before = previous?.description?.trim() || null;
+  const after = version?.description?.trim() || null;
+  if (before === null && after === null) {
+    return null;
+  }
+
+  return (
+    <div className="bg-muted/40 space-y-1.5 rounded-lg px-3 py-2 text-xs leading-relaxed">
+      <p className="text-muted-foreground/80 line-clamp-3 line-through">
+        {before ?? "опису не було"}
+      </p>
+      <p className="text-foreground line-clamp-3">{after ?? "опис прибрано"}</p>
+    </div>
   );
 }
 

@@ -97,15 +97,16 @@ test.describe("Історія: чипси й пагінація", () => {
     await expect(page.getByRole("link", { name: "Уже зняли" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Ще продається" })).toBeHidden();
 
-    await page.getByRole("link", { name: "Ціна змінилася", exact: true }).click();
+    await page.getByRole("link", { name: "Ціна змінилася відтоді", exact: true }).click();
     await expect(page).toHaveURL(/changed=price/);
     await expect(page.getByRole("link", { name: "Подешевшало" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Уже зняли" })).toBeHidden();
-    // Значок «Ціна змінилася» шукається **всередині картки**, а не на всій
-    // сторінці: рівно той самий текст носить і активний чипс над списком, тож
-    // пошук по документу знайшов би два елементи й упав на strict mode.
+    // Значок «Ціна змінилася відтоді» шукається **всередині картки**, а не на
+    // всій сторінці: рівно той самий текст носить і активний чипс над списком
+    // (вони збігаються навмисно — див. `HISTORY_VIEWS`), тож пошук по документу
+    // знайшов би два елементи й упав на strict mode.
     const cheaper = items.filter({ has: page.getByRole("link", { name: "Подешевшало" }) });
-    await expect(cheaper.getByText("Ціна змінилася")).toBeVisible();
+    await expect(cheaper.getByText("Ціна змінилася відтоді")).toBeVisible();
 
     await page.getByRole("link", { name: "Усі", exact: true }).click();
     await expect(page).toHaveURL(/\/history$/);
@@ -585,7 +586,8 @@ test.describe("Історія: архівне оголошення", () => {
 
     // І за ним можна відфільтрувати — чипс теж новий. Шукається саме в навігації
     // чипсів: рівно той самий текст носить значок у картці, і пошук по
-    // документу знайшов би два елементи (те саме, що з «Ціна змінилася» вище).
+    // документу знайшов би два елементи (те саме, що з «Ціна змінилася
+    // відтоді» вище).
     await page
       .getByRole("navigation", { name: "Зрізи історії" })
       .getByRole("link", { name: "В архіві", exact: true })
@@ -593,5 +595,85 @@ test.describe("Історія: архівне оголошення", () => {
     await expect(page).toHaveURL(/listing_status=archived/);
     await expect(page.getByRole("link", { name: /Hasselblad/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /Leica/ })).toBeHidden();
+  });
+});
+
+test.describe("Історія: версії оголошення", () => {
+  test("рядок показує назву й опис тієї події, а не сьогоднішні", async ({
+    signedIn: page,
+    account,
+  }) => {
+    /**
+     * 🔴 Це те, чим розділ був зламаний. Рядок брав заголовок і опис із
+     * `listings`, тобто з поточного стану оголошення, — і подія тижневої
+     * давнини показувала сьогоднішню назву. Тепер вона показує свою: ту, що
+     * була в оголошенні на момент події, плюс попередню закресленою.
+     */
+    const filter = await createFilter(account, "Версії");
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Sony A7 IV — ціну знижено, терміново",
+      description: "Камера Sony A7 IV. Пробіг 8 тисяч. Торг при огляді.",
+      price: 78000,
+      currency: "UAH",
+      titleAtNotification: "Sony A7 IV",
+      descriptionAtNotification: "Камера Sony A7 IV. Пробіг 8 тисяч. Торг при огляді.",
+      previousVersion: {
+        title: "Сонька а7",
+        description: "Камера Sony A7 IV. Пробіг 8 тисяч.",
+      },
+    });
+
+    await page.goto("/history");
+
+    // Назва події — та, що була тоді; сьогоднішньої в рядку немає взагалі.
+    await expect(page.getByRole("link", { name: "Sony A7 IV", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: /терміново/ })).toBeHidden();
+    // Попередня назва — поруч, закресленою.
+    await expect(page.getByText("Сонька а7")).toBeVisible();
+    await expect(page.getByText("Назву змінено")).toBeVisible();
+    // І опис до правки, якого в історії не було зовсім.
+    await expect(
+      page.getByText("Камера Sony A7 IV. Пробіг 8 тисяч.", { exact: true }),
+    ).toBeVisible();
+  });
+
+  test("кожна подія оголошення несе свою пару «до → після»", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const filter = await createFilter(account, "Дві зміни");
+    const first = await seedNotificationRow({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Nikon Z6 III",
+      price: 90000,
+      currency: "UAH",
+      ageSeconds: 7200,
+      titleAtNotification: "Nikon Z6",
+      previousVersion: { title: "Нікон з6" },
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      listingId: first.listingId,
+      title: "Nikon Z6 III",
+      ageSeconds: 60,
+      type: "content_change",
+      eventKey: "b2c3d4e5f6a1",
+      titleAtNotification: "Nikon Z6 III",
+      previousVersion: { title: "Nikon Z6" },
+    });
+
+    await page.goto(`/history/${first.listingId}`);
+
+    const rows = page.getByRole("listitem").filter({ has: page.getByRole("heading") });
+    // Найновіша згори: «Nikon Z6» → «Nikon Z6 III».
+    await expect(rows.nth(0).getByRole("link", { name: "Nikon Z6 III" })).toBeVisible();
+    await expect(rows.nth(0).getByText("Nikon Z6", { exact: true })).toBeVisible();
+    // А старіша — «Нікон з6» → «Nikon Z6»: інша пара, а не та сама двічі.
+    await expect(rows.nth(1).getByRole("link", { name: "Nikon Z6", exact: true })).toBeVisible();
+    await expect(rows.nth(1).getByText("Нікон з6")).toBeVisible();
   });
 });
