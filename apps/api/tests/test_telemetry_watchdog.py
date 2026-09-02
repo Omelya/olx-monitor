@@ -547,7 +547,7 @@ def reachable_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
     обидві функції через `from … import`, тож імена там уже прив'язані.
     """
 
-    async def ok() -> None:
+    async def ok(_: object = None) -> None:
         return None
 
     monkeypatch.setattr("app.api.routes.health.check_database", ok)
