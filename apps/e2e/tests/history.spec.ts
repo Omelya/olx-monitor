@@ -97,15 +97,16 @@ test.describe("Історія: чипси й пагінація", () => {
     await expect(page.getByRole("link", { name: "Уже зняли" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Ще продається" })).toBeHidden();
 
-    await page.getByRole("link", { name: "Ціна змінилася", exact: true }).click();
+    await page.getByRole("link", { name: "Ціна змінилася відтоді", exact: true }).click();
     await expect(page).toHaveURL(/changed=price/);
     await expect(page.getByRole("link", { name: "Подешевшало" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Уже зняли" })).toBeHidden();
-    // Значок «Ціна змінилася» шукається **всередині картки**, а не на всій
-    // сторінці: рівно той самий текст носить і активний чипс над списком, тож
-    // пошук по документу знайшов би два елементи й упав на strict mode.
+    // Значок «Ціна змінилася відтоді» шукається **всередині картки**, а не на
+    // всій сторінці: рівно той самий текст носить і активний чипс над списком
+    // (вони збігаються навмисно — див. `HISTORY_VIEWS`), тож пошук по документу
+    // знайшов би два елементи й упав на strict mode.
     const cheaper = items.filter({ has: page.getByRole("link", { name: "Подешевшало" }) });
-    await expect(cheaper.getByText("Ціна змінилася")).toBeVisible();
+    await expect(cheaper.getByText("Ціна змінилася відтоді")).toBeVisible();
 
     await page.getByRole("link", { name: "Усі", exact: true }).click();
     await expect(page).toHaveURL(/\/history$/);
@@ -585,7 +586,8 @@ test.describe("Історія: архівне оголошення", () => {
 
     // І за ним можна відфільтрувати — чипс теж новий. Шукається саме в навігації
     // чипсів: рівно той самий текст носить значок у картці, і пошук по
-    // документу знайшов би два елементи (те саме, що з «Ціна змінилася» вище).
+    // документу знайшов би два елементи (те саме, що з «Ціна змінилася
+    // відтоді» вище).
     await page
       .getByRole("navigation", { name: "Зрізи історії" })
       .getByRole("link", { name: "В архіві", exact: true })
