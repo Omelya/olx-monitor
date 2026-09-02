@@ -141,7 +141,13 @@ function EventBody({ item }: { item: HistoryItem }) {
     <div className="flex gap-3">
       <Thumbnail url={listing.photo_url} title={listing.title} />
 
-      <div className="min-w-0 flex-1 space-y-2">
+      {/*
+        Текст розкладається на всю висоту фото — так само, як у картці стрічки
+        (`components/filters/listing-card.tsx`). Мініатюра тут та сама, 144 px,
+        і на коротких рядках (заголовок в один рядок, без зміни ціни) під
+        текстом лишалася б порожня смуга праворуч від фото.
+      */}
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
         <h3 className="leading-snug font-medium">
           <a
             href={listing.url}
@@ -365,8 +371,8 @@ function movedSince(drop: NotificationPriceDrop, listing: HistoryItem["listing"]
 function Thumbnail({ url, title }: { url: string | null | undefined; title: string }) {
   if (!url) {
     return (
-      <div className="bg-muted text-muted-foreground flex size-20 shrink-0 items-center justify-center rounded-lg sm:size-24">
-        <ImageOffIcon aria-hidden className="size-5" />
+      <div className="bg-muted text-muted-foreground flex size-28 shrink-0 items-center justify-center rounded-lg sm:size-36">
+        <ImageOffIcon aria-hidden className="size-7" />
         <span className="sr-only">Без фото</span>
       </div>
     );
@@ -378,7 +384,7 @@ function Thumbnail({ url, title }: { url: string | null | undefined; title: stri
       alt={title}
       loading="lazy"
       decoding="async"
-      className="bg-muted size-20 shrink-0 rounded-lg object-cover sm:size-24"
+      className="bg-muted size-28 shrink-0 rounded-lg object-cover sm:size-36"
     />
   );
 }

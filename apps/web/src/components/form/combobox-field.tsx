@@ -85,8 +85,32 @@ export function ComboboxField({
   // Фільтрує сам `Combobox` — ми лише повторюємо його підрахунок, щоб знати,
   // чи є що ховати за межею `MAX_VISIBLE`. Інакше підказка «показано перші
   // 100 з 2202» світилася б і тоді, коли збігів насправді два.
+  //
+  // Текст інпута контрольований (`inputValue`), а не власний стан компонента,
+  // рівно заради поведінки при повторному відкритті — див. `openList` нижче.
   const [query, setQuery] = useState("");
   const matchedCount = options.filter((option) => matches(option, query)).length;
+
+  /**
+   * Повторне відкриття списку показує **весь** довідник, а не самі лише збіги
+   * з назвою вже обраного.
+   *
+   * Після вибору в інпуті лишається назва обраного варіанта — і поки вона там
+   * лежить, вона ж працює запитом. Тому людина, яка обрала «Ноутбуки» і клікнула
+   * в поле ще раз (щоб передумати), бачила список, відфільтрований по слову
+   * «Ноутбуки»: свого вибору серед сусідів у ньому немає, і виглядало це так,
+   * ніби комбобокс забув вибір і показує щось випадкове.
+   *
+   * Тож на відкриття чистимо запит, лишаючи `value` недоторканим: список повний,
+   * обране стоїть першим рядком і з галочкою (див. `items` нижче), а перша ж
+   * літера звужує пошук як раніше. На закриття текст повертає сам `Combobox` —
+   * із `value`, яке ми не чіпали.
+   */
+  const openList = (open: boolean) => {
+    if (open) {
+      setQuery("");
+    }
+  };
 
   return (
     <Field data-invalid={error ? true : undefined}>
@@ -97,9 +121,23 @@ export function ComboboxField({
         render={({ field }) => {
           const current = String(field.value ?? "");
           const selected = resolveSelected(options, current);
-          // Синтетичний варіант домішується до списку, щоб `Combobox` мав що
-          // показати в інпуті: без нього обране значення виглядало б порожнім.
-          const items = selected && !options.includes(selected) ? [selected, ...options] : options;
+          // Обране завжди йде першим рядком, а не там, де стоїть за абеткою.
+          //
+          // Причина — `limit={MAX_VISIBLE}`: із порожнім запитом малюється лише
+          // перша сотня з двох з половиною тисяч категорій, і обране, якщо воно
+          // десь на «Ф», у ці сто не потрапляло. Людина відкривала список,
+          // галочки не бачила й не мала як зрозуміти, що саме зараз обрано.
+          //
+          // Заразом це покриває випадок, коли обраного немає в `options` узагалі
+          // (категорію прибрали з довідника, а у фільтрі вона лишилася):
+          // `resolveSelected` віддає синтетичний `#42`, і без цього рядка
+          // `Combobox` не мав би що показати в інпуті.
+          //
+          // Дублікат прибираємо явно — інакше обране малювалося б двічі: зверху
+          // і на своєму місці за абеткою.
+          const items = selected
+            ? [selected, ...options.filter((option) => option.value !== selected.value)]
+            : options;
 
           return (
             <Combobox
@@ -109,7 +147,9 @@ export function ComboboxField({
               isItemEqualToValue={(a: ComboboxOption, b: ComboboxOption) => a.value === b.value}
               filter={matches}
               limit={MAX_VISIBLE}
+              inputValue={query}
               onInputValueChange={setQuery}
+              onOpenChange={openList}
               disabled={disabled || isLoading}
             >
               <ComboboxInput

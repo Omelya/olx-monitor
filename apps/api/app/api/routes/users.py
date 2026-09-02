@@ -25,7 +25,7 @@ from app.schemas.auth import (
     PasswordChangeRequest,
     TokenPair,
 )
-from app.schemas.user import UserRead
+from app.schemas.user import UserPreferencesUpdate, UserRead
 from app.services.email_verification import issue_verification
 
 router = APIRouter(tags=["users"])
@@ -42,6 +42,43 @@ router = APIRouter(tags=["users"])
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
 )
 async def read_me(user: CurrentUser) -> UserRead:
+    return UserRead.model_validate(user)
+
+
+@router.patch(
+    "/me/preferences",
+    response_model=UserRead,
+    summary="Змінити налаштування інтерфейсу",
+    description=(
+        "Міняє те, як застосунок виглядає для цієї людини, і **нічого більше**: "
+        "пароль, пошта й стан акаунта міняються своїми ендпоінтами.\n\n"
+        "Зараз налаштування одне — `list_view`: `list` показує оголошення рядками, "
+        "`grid` — плиткою. Невідоме значення відсіює валідація (`422`).\n\n"
+        "`PATCH` міняє лише передані поля: `{}` — коректний запит, який нічого не "
+        "робить і просто повертає профіль. Підтвердження пошти тут **не** потрібне: "
+        "вигляд списку — це не створення нової сутності, а те, як людина дивиться "
+        "на вже свої дані.\n\n"
+        "У відповіді — увесь профіль, той самий, що з `GET /me`: клієнту не треба "
+        "робити другий запит, щоб оновити свій стан."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ),
+)
+async def update_my_preferences(
+    payload: UserPreferencesUpdate,
+    user: CurrentUser,
+    session: SessionDep,
+) -> UserRead:
+    # `exclude_unset` відрізняє «не передали» від «передали null»: перше має
+    # лишити значення як є, і без цього прапорця `PATCH` з одним полем гасив би
+    # решту дефолтами схеми.
+    changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    for field, value in changes.items():
+        setattr(user, field, value)
+    await session.commit()
+    await session.refresh(user)
     return UserRead.model_validate(user)
 
 

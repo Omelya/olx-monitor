@@ -11,6 +11,18 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 from app.models.mixins import IdMixin, TimestampMixin
 
+#: Вигляд для тих, хто нічого не обирав. Рядки: у них більше місця під назву,
+#: і саме такий список тут був до появи вибору.
+#:
+#: Словник живе в моделі, а не в схемі, бо напрямок залежностей у проєкті
+#: односторонній — схеми імпортують з `app.models` (див. `schemas/channel.py`,
+#: `schemas/watch.py`), не навпаки. Тип для валідації — `ListView` у
+#: `app/schemas/user.py`, і він побудований з цього ж кортежу.
+DEFAULT_LIST_VIEW = "list"
+
+#: Обидва допустимі вигляди списку оголошень.
+LIST_VIEWS: tuple[str, ...] = ("list", "grid")
+
 if TYPE_CHECKING:
     from app.models.email_address import EmailAddress
     from app.models.filter import Filter
@@ -72,6 +84,24 @@ class User(IdMixin, TimestampMixin, Base):
     #: замикав би кнопку «надіслати ще раз» на хвилину даремно.
     email_verify_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+    #: Яким виглядом списку оголошень людина користується: `list` (рядки) або
+    #: `grid` (плитка). Налаштування інтерфейсу, але зберігається на сервері, а
+    #: не в `localStorage`: обіцянка звучить як «обрав плитку — завжди бачиш
+    #: плитку», а `localStorage` тримається одного браузера й гасне разом із
+    #: очищенням даних сайту. З колонкою вибір їде за людиною на телефон і на
+    #: чужий ноутбук.
+    #:
+    #: Окрема колонка, а не JSONB `preferences`: набір налаштувань зараз рівно
+    #: один і форма його відома — те саме міркування, що й для
+    #: `filters.exclude_words` (див. `app/models/filter.py`). Коли їх стане
+    #: більше, кожне так само отримає ім'я й тип, а не рядок у безтиповій мапі.
+    #:
+    #: Значення валідує рівень застосунку (`ListView` у `app/schemas/user.py`);
+    #: БД тримає лише `NOT NULL` і дефолт, щоб наявні рядки не стали `NULL`.
+    list_view: Mapped[str] = mapped_column(
+        String(16), server_default=DEFAULT_LIST_VIEW, nullable=False
     )
 
     #: Момент, коли людина видалила акаунт. `NULL` — живий обліковий запис.
