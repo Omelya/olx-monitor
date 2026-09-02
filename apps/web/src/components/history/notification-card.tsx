@@ -141,7 +141,13 @@ function EventBody({ item }: { item: HistoryItem }) {
     <div className="flex gap-3">
       <Thumbnail url={listing.photo_url} title={listing.title} />
 
-      <div className="min-w-0 flex-1 space-y-2">
+      {/*
+        Текст розкладається на всю висоту фото — так само, як у картці стрічки
+        (`components/filters/listing-card.tsx`). Мініатюра тут та сама, 144 px,
+        і на коротких рядках (заголовок в один рядок, без зміни ціни) під
+        текстом лишалася б порожня смуга праворуч від фото.
+      */}
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
         <h3 className="leading-snug font-medium">
           <a
             href={listing.url}

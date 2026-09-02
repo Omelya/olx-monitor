@@ -39,7 +39,20 @@ export function ListingCard({
       <div className={cn(isGrid ? "flex h-full flex-col gap-3" : "flex gap-3")}>
         <Thumbnail url={item.photo_url} title={item.title} view={view} />
 
-        <div className="min-w-0 flex-1 space-y-2">
+        {/*
+          У списку текст розкладається на всю висоту фото, а не тулиться до
+          його верху. Мініатюра (144 px) вища за заголовок із ціною й датою,
+          тож при звичайному потоці під текстом лишалася порожня смуга
+          праворуч від фото, і картка виглядала недоверстаною. `justify-center`
+          розподіляє блоки рівномірно відносно фото; у плитці фото зверху й
+          розтягувати нема чого, тому там лишається звичайний потік.
+        */}
+        <div
+          className={cn(
+            "min-w-0 flex-1",
+            isGrid ? "space-y-2" : "flex flex-col justify-center gap-2",
+          )}
+        >
           <h3 className="leading-snug font-medium">
             <a
               href={item.url}
