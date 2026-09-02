@@ -8,7 +8,12 @@ import { MultiSelectField } from "@/components/form/multi-select-field";
 import { SelectField } from "@/components/form/select-field";
 import { TextField } from "@/components/form/text-field";
 import { InfoNote } from "@/components/info-note";
-import { FieldGroup, FieldLegend, FieldSet } from "@/components/ui/field";
+import {
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import type { CategoryFilterRead, FilterParams, FilterWarning } from "@/lib/api/types";
 import {
@@ -159,13 +164,17 @@ export function CategoryFilterFields({
 
   if (isLoading) {
     return (
-      <FieldSet>
-        <FieldLegend>Додаткові фільтри</FieldLegend>
-        <p className="text-muted-foreground flex items-center gap-2 text-sm">
-          <Spinner aria-hidden />
-          Дивимося, які поля має ця категорія…
-        </p>
-      </FieldSet>
+      <AccordionItem value="category-extras">
+        <AccordionTrigger summary="дивимося, які поля має ця категорія…">
+          Фільтри категорії
+        </AccordionTrigger>
+        <AccordionContent>
+          <p className="text-muted-foreground flex items-center gap-2 text-sm">
+            <Spinner aria-hidden />
+            Дивимося, які поля має ця категорія…
+          </p>
+        </AccordionContent>
+      </AccordionItem>
     );
   }
 
@@ -188,20 +197,42 @@ export function CategoryFilterFields({
   }
 
   return (
-    <FieldSet>
-      <FieldLegend>Додаткові фільтри</FieldLegend>
-      <DroppedNote labels={dropped} />
-      <FieldGroup>
-        {filters.map((filter) => (
-          <CategoryFilterControl
-            key={filter.name}
-            filter={filter}
-            goneValues={goneValuesOf(warnings, filter.name)}
-          />
-        ))}
-      </FieldGroup>
-    </FieldSet>
+    <AccordionItem value="category-extras">
+      <AccordionTrigger
+        summary={`${filters.length} ${pluralFields(filters.length)} саме цієї категорії`}
+      >
+        Фільтри категорії
+      </AccordionTrigger>
+      <AccordionContent>
+        <DroppedNote labels={dropped} />
+        <FieldGroup>
+          {filters.map((filter) => (
+            <CategoryFilterControl
+              key={filter.name}
+              filter={filter}
+              goneValues={goneValuesOf(warnings, filter.name)}
+            />
+          ))}
+        </FieldGroup>
+      </AccordionContent>
+    </AccordionItem>
   );
+}
+
+/** «поле» / «поля» / «полів» — щоб підпис групи читався як речення. */
+function pluralFields(count: number): string {
+  const tens = count % 100;
+  const ones = count % 10;
+  if (tens >= 11 && tens <= 14) {
+    return "полів";
+  }
+  if (ones === 1) {
+    return "поле";
+  }
+  if (ones >= 2 && ones <= 4) {
+    return "поля";
+  }
+  return "полів";
 }
 
 function DroppedNote({ labels }: { labels: readonly string[] }) {

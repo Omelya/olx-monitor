@@ -6,6 +6,8 @@ import { ListingCard } from "@/components/filters/listing-card";
 import { Button } from "@/components/ui/button";
 import type { FilterListingRead } from "@/lib/api/types";
 import type { FilterListingsResult } from "@/lib/filters/listings-contract";
+import { DEFAULT_LIST_VIEW, type ListView } from "@/lib/listings/view";
+import { cn } from "@/lib/utils";
 
 /**
  * Стрічка оголошень фільтра з підвантаженням при гортанні.
@@ -31,11 +33,14 @@ export function ListingFeed({
   filterId,
   initialItems,
   initialCursor,
+  view = DEFAULT_LIST_VIEW,
 }: {
   filterId: number;
   initialItems: FilterListingRead[];
   /** Курсор на другу порцію. `null` — стрічка скінчилася на першій. */
   initialCursor: string | null;
+  /** Вигляд із профілю. Приходить із сервера, тож перший кадр уже правильний. */
+  view?: ListView;
 }) {
   const [items, setItems] = useState(initialItems);
   const [cursor, setCursor] = useState(initialCursor);
@@ -117,9 +122,16 @@ export function ListingFeed({
         внизу щось довантажується, але вже прочитані картки при цьому не мають
         зачитуватися заново.
       */}
-      <ul className="space-y-3" aria-busy={isLoading}>
+      <ul
+        className={cn(
+          view === "grid"
+            ? "grid grid-cols-2 gap-3 lg:grid-cols-3"
+            : "space-y-3",
+        )}
+        aria-busy={isLoading}
+      >
         {items.map((item) => (
-          <ListingCard key={item.id} item={item} />
+          <ListingCard key={item.id} item={item} view={view} />
         ))}
       </ul>
 

@@ -206,6 +206,32 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/me/preferences": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * Змінити налаштування інтерфейсу
+     * @description Міняє те, як застосунок виглядає для цієї людини, і **нічого більше**: пароль, пошта й стан акаунта міняються своїми ендпоінтами.
+     *
+     *     Зараз налаштування одне — `list_view`: `list` показує оголошення рядками, `grid` — плиткою. Невідоме значення відсіює валідація (`422`).
+     *
+     *     `PATCH` міняє лише передані поля: `{}` — коректний запит, який нічого не робить і просто повертає профіль. Підтвердження пошти тут **не** потрібне: вигляд списку — це не створення нової сутності, а те, як людина дивиться на вже свої дані.
+     *
+     *     У відповіді — увесь профіль, той самий, що з `GET /me`: клієнту не треба робити другий запит, щоб оновити свій стан.
+     */
+    patch: operations["update_my_preferences"];
+    trace?: never;
+  };
   "/me/password": {
     parameters: {
       query?: never;
@@ -3159,6 +3185,22 @@ export interface components {
       expires_in: number;
     };
     /**
+     * UserPreferencesUpdate
+     * @description Що саме міняємо в налаштуваннях інтерфейсу.
+     *
+     *     Поля необов'язкові: `PATCH` міняє те, що передали, і не чіпає решти. Зараз
+     *     налаштування одне, і схема виглядає надлишковою — але саме вона робить
+     *     додавання другого зміною на один рядок, а не новим ендпоінтом.
+     */
+    UserPreferencesUpdate: {
+      /**
+       * List View
+       * @description Новий вигляд списку. `null` або відсутнє поле — не міняти.
+       * @example grid
+       */
+      list_view?: ("list" | "grid") | null;
+    };
+    /**
      * UserRead
      * @description Профіль користувача.
      *
@@ -3191,6 +3233,14 @@ export interface components {
        * @example 2026-08-20T09:41:03.114000Z
        */
       email_verified_at?: string | null;
+      /**
+       * List View
+       * @description Яким виглядом показувати списки оголошень: `list` — рядками, `grid` — плиткою. Змінюється в `PATCH /me/preferences`.
+       * @default list
+       * @example grid
+       * @enum {string}
+       */
+      list_view: "list" | "grid";
       /**
        * Created At
        * Format: date-time
@@ -4286,6 +4336,70 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AccountDeletionResult"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  update_my_preferences: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UserPreferencesUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UserRead"];
         };
       };
       /** @description Токен відсутній, прострочений або відкликаний */

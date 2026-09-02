@@ -17,14 +17,18 @@ import { SelectField } from "@/components/form/select-field";
 import { TextField } from "@/components/form/text-field";
 import { TextareaField } from "@/components/form/textarea-field";
 import { InfoNote } from "@/components/info-note";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import {
   Field,
   FieldContent,
   FieldDescription,
   FieldGroup,
-  FieldLegend,
-  FieldSet,
   FieldTitle,
 } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
@@ -144,6 +148,32 @@ function toCategoryId(value: string): number | null {
 }
 
 /**
+ * Підпис під назвою згорнутої групи: що в ній зараз заповнено.
+ *
+ * Без нього акордеон коштував би дорожче, ніж дає: щоб дізнатися, чи є в групі
+ * умови, довелося б розгортати всі по черзі — тобто рівно та робота, від якої
+ * групування й мало позбавити. Порожня група каже про себе «будь-які».
+ */
+function summarize(parts: (string | false | null | undefined)[], empty: string): string {
+  const filled = parts.filter((part): part is string => typeof part === "string" && part !== "");
+  return filled.length > 0 ? filled.join(" · ") : empty;
+}
+
+/**
+ * Групи полів форми — і те, які з них розгорнуті на старті.
+ *
+ * Розгорнута рівно одна: «Що шукаємо». Це та група, без якої фільтр не має
+ * сенсу, і саме вона стоїть між людиною й кнопкою «Створити». Решта — уточнення
+ * (ціна, стан, пороги зниження, частота), і в переважної більшості фільтрів
+ * вони лишаються порожніми: людині, якій потрібен один запит по категорії, тепер
+ * не треба гортати повз чотири блоки полів, щоб дістатися до збереження.
+ *
+ * У режимі редагування набір теж не міняється: група, у якій щось заповнено,
+ * повідомляє про це підписом, тож розгортати її наперед не треба.
+ */
+const DEFAULT_OPEN_GROUPS = ["search"];
+
+/**
  * Форма створення й редагування фільтра.
  *
  * Один компонент на обидва режими: поля однакові, різниця лише в тому, яка
@@ -260,6 +290,49 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
 
   const { isSubmitting } = form.formState;
 
+  // Підписи згорнутих груп читають ті самі поля, що й самі групи, тож стежимо
+  // за ними тут. `useWatch` на весь об'єкт форми, а не по полю на хук: груп
+  // п'ять, і п'ятнадцять окремих підписок коштували б дорожче за один рендер.
+  const values = useWatch({ control: form.control });
+  const priceSummary = summarize(
+    [
+      values.price_from && values.price_to
+        ? `${values.price_from}–${values.price_to}`
+        : values.price_from
+          ? `від ${values.price_from}`
+          : values.price_to
+            ? `до ${values.price_to}`
+            : null,
+      values.currency,
+    ],
+    "будь-яка ціна",
+  );
+  const dropSummary = summarize(
+    [
+      values.price_drop_min_percent ? `від ${values.price_drop_min_percent} %` : null,
+      values.price_drop_min_amount ? `або від ${values.price_drop_min_amount}` : null,
+    ],
+    "як у всіх: 5 % або 500",
+  );
+  const conditionSummary = summarize(
+    [
+      values.state?.length
+        ? values.state.map((state) => STATE_LABELS[state as keyof typeof STATE_LABELS]).join(", ")
+        : null,
+      values.owner_type
+        ? OWNER_TYPE_LABELS[values.owner_type as keyof typeof OWNER_TYPE_LABELS]
+        : null,
+    ],
+    "будь-який стан, будь-хто",
+  );
+  const checkSummary = summarize(
+    [
+      INTERVAL_OPTIONS.find((option) => option.value === values.check_interval_seconds)?.label,
+      values.is_active ? null : "вимкнено",
+    ],
+    "",
+  );
+
   return (
     <FormProvider {...form}>
       <form onSubmit={form.handleSubmit(submit)} noValidate className="space-y-8">
@@ -275,142 +348,177 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
           />
         </FieldGroup>
 
-        <FieldSet>
-          <FieldLegend>Що шукаємо</FieldLegend>
-          <FieldGroup>
-            <TextField
-              name="query"
-              label="Пошуковий запит"
-              placeholder="iphone 15 pro"
-              description="Те саме, що ви вписали б у рядок пошуку на OLX."
-            />
-
-            <TextareaField
-              name="exclude_words"
-              label="Виключити оголошення зі словами"
-              placeholder={"на запчастини\nне робочий\nрозбитий"}
-              spellCheck={false}
-              description={
-                <>
-                  Одне слово або фраза на рядок, до {MAX_EXCLUDE_WORDS}. Оголошення, у назві чи
-                  описі якого зустрінеться будь-яке з них, ви не отримаєте. Збіг — за цілим словом:
-                  «ігри» не зачепить «тигри». Словоформи не розкриваються — «ігор» треба вписати
-                  окремим рядком.
-                </>
-              }
-            />
-
-            <CategoryField />
-            <LocationFields />
-          </FieldGroup>
-        </FieldSet>
-
-        <FieldSet>
-          <FieldLegend>Ціна</FieldLegend>
-          <FieldGroup>
-            <div className="grid gap-5 sm:grid-cols-2">
-              <TextField name="price_from" label="Від" inputMode="decimal" placeholder="5000" />
-              <TextField name="price_to" label="До" inputMode="decimal" placeholder="20000" />
-            </div>
-            <SelectField
-              name="currency"
-              label="Валюта"
-              options={CURRENCY_OPTIONS}
-              placeholder="будь-яка"
-            />
-          </FieldGroup>
-        </FieldSet>
-
-        <FieldSet>
-          <FieldLegend>Коли писати про зниження ціни</FieldLegend>
-          <FieldGroup>
-            <div className="grid gap-5 sm:grid-cols-2">
-              <TextField
-                name="price_drop_min_percent"
-                label="Від, %"
-                inputMode="decimal"
-                placeholder="5"
-                description="Порожнє — як у всіх (5 %)."
-              />
-              <TextField
-                name="price_drop_min_amount"
-                label="Або від, грошей"
-                inputMode="decimal"
-                placeholder="500"
-                description="Порожнє — як у всіх (500)."
-              />
-            </div>
-            <p className="text-muted-foreground text-xs leading-relaxed">
-              Спрацьовує <strong>будь-який</strong> із двох порогів: 5 % ловить дешеві товари, де
-              гривні мало важать, а 500 ₴ — дорогі, де мало важать відсотки. Щоб отримувати лише
-              великі знижки, підніміть обидва. Поріг у грошах рахується у валюті оголошення — курсів
-              ми не перераховуємо.
-            </p>
-          </FieldGroup>
-        </FieldSet>
-
-        <FieldSet>
-          <FieldLegend>Стан і продавець</FieldLegend>
-          <FieldGroup>
-            <MultiSelectField
-              name="state"
-              label="Стан товару"
-              options={STATE_OPTIONS}
-              placeholder="будь-який"
-              description="Нічого не обрано — без обмеження за станом."
-            />
-            <SelectField
-              name="owner_type"
-              label="Тип продавця"
-              options={OWNER_TYPE_OPTIONS}
-              placeholder="будь-хто"
-            />
-          </FieldGroup>
-        </FieldSet>
-
+        {/*
+          Попередження — над групами, а не в тій, якої вони стосуються: воно
+          говорить про умову, яку OLX більше не приймає, і всередині згорнутої
+          групи його не було б видно взагалі. Це якраз те, що людина має
+          побачити, не розгортаючи нічого.
+        */}
         <FilterWarnings warnings={warnings} filters={shownFilters} onClear={clearWarned} />
 
-        <CategoryFilterFields
-          categoryId={categoryValue}
-          filters={shownFilters}
-          isLoading={categoryFilters.isLoading}
-          error={categoryFilters.error}
-          initialParams={filter?.params}
-          warnings={warnings}
-        />
+        {/*
+          Групи згорнуті, крім першої. Кожна лишається в DOM і згорнутою (див.
+          `components/ui/accordion.tsx`), тож значення полів усередині живі: і
+          для `react-hook-form`, і для відправки.
 
-        <FieldSet>
-          <FieldLegend>Перевірка</FieldLegend>
-          <FieldGroup>
-            <SelectField
-              name="check_interval_seconds"
-              label="Як часто перевіряти"
-              options={INTERVAL_OPTIONS}
-              description="Частіше ніж раз на 3 хвилини не можна — в OLX ходимо консервативно."
-            />
+          `multiple` — щоб людина могла тримати відкритими дві групи одразу:
+          ціна й пороги зниження ціни правляться разом частіше, ніж окремо.
+        */}
+        <Accordion defaultValue={DEFAULT_OPEN_GROUPS} multiple>
+          <AccordionItem value="search">
+            <AccordionTrigger summary="запит, слова-виключення, категорія, місце">
+              Що шукаємо
+            </AccordionTrigger>
+            <AccordionContent>
+              <FieldGroup>
+                <TextField
+                  name="query"
+                  label="Пошуковий запит"
+                  placeholder="iphone 15 pro"
+                  description="Те саме, що ви вписали б у рядок пошуку на OLX."
+                />
 
-            <Controller
-              control={form.control}
-              name="is_active"
-              render={({ field }) => (
-                <Field orientation="horizontal">
-                  <FieldContent>
-                    <FieldTitle>Фільтр увімкнено</FieldTitle>
-                    <FieldDescription>
-                      Вимкнений фільтр зберігається, але воркер його не перевіряє.
-                    </FieldDescription>
-                  </FieldContent>
-                  <Switch
-                    checked={Boolean(field.value)}
-                    onCheckedChange={field.onChange}
-                    onBlur={field.onBlur}
-                    aria-label="Фільтр увімкнено"
+                <TextareaField
+                  name="exclude_words"
+                  label="Виключити оголошення зі словами"
+                  placeholder={"на запчастини\nне робочий\nрозбитий"}
+                  spellCheck={false}
+                  description={
+                    <>
+                      Одне слово або фраза на рядок, до {MAX_EXCLUDE_WORDS}. Оголошення, у назві чи
+                      описі якого зустрінеться будь-яке з них, ви не отримаєте. Збіг — за цілим
+                      словом: «ігри» не зачепить «тигри». Словоформи не розкриваються — «ігор» треба
+                      вписати окремим рядком.
+                    </>
+                  }
+                />
+
+                <CategoryField />
+                <LocationFields />
+              </FieldGroup>
+            </AccordionContent>
+          </AccordionItem>
+
+          <AccordionItem value="price">
+            <AccordionTrigger summary={priceSummary}>Ціна</AccordionTrigger>
+            <AccordionContent>
+              <FieldGroup>
+                <div className="grid gap-5 sm:grid-cols-2">
+                  <TextField name="price_from" label="Від" inputMode="decimal" placeholder="5000" />
+                  <TextField name="price_to" label="До" inputMode="decimal" placeholder="20000" />
+                </div>
+                <SelectField
+                  name="currency"
+                  label="Валюта"
+                  options={CURRENCY_OPTIONS}
+                  placeholder="будь-яка"
+                />
+              </FieldGroup>
+            </AccordionContent>
+          </AccordionItem>
+
+          <AccordionItem value="price-drop">
+            <AccordionTrigger summary={dropSummary}>Коли писати про зниження ціни</AccordionTrigger>
+            <AccordionContent>
+              <FieldGroup>
+                <div className="grid gap-5 sm:grid-cols-2">
+                  <TextField
+                    name="price_drop_min_percent"
+                    label="Від, %"
+                    inputMode="decimal"
+                    placeholder="5"
+                    description="Порожнє — як у всіх (5 %)."
                   />
-                </Field>
-              )}
-            />
-          </FieldGroup>
-        </FieldSet>
+                  <TextField
+                    name="price_drop_min_amount"
+                    label="Або від, грошей"
+                    inputMode="decimal"
+                    placeholder="500"
+                    description="Порожнє — як у всіх (500)."
+                  />
+                </div>
+                <p className="text-muted-foreground text-xs leading-relaxed">
+                  Спрацьовує <strong>будь-який</strong> із двох порогів: 5 % ловить дешеві товари,
+                  де гривні мало важать, а 500 ₴ — дорогі, де мало важать відсотки. Щоб отримувати
+                  лише великі знижки, підніміть обидва. Поріг у грошах рахується у валюті
+                  оголошення — курсів ми не перераховуємо.
+                </p>
+              </FieldGroup>
+            </AccordionContent>
+          </AccordionItem>
+
+          <AccordionItem value="condition">
+            <AccordionTrigger summary={conditionSummary}>Стан і продавець</AccordionTrigger>
+            <AccordionContent>
+              <FieldGroup>
+                <MultiSelectField
+                  name="state"
+                  label="Стан товару"
+                  options={STATE_OPTIONS}
+                  placeholder="будь-який"
+                  description="Нічого не обрано — без обмеження за станом."
+                />
+                <SelectField
+                  name="owner_type"
+                  label="Тип продавця"
+                  options={OWNER_TYPE_OPTIONS}
+                  placeholder="будь-хто"
+                />
+              </FieldGroup>
+            </AccordionContent>
+          </AccordionItem>
+
+          {/*
+            Додаткові фільтри категорії — власна група, і саме тому вона тут, а
+            не всередині «Що шукаємо»: набір полів у ній залежить від обраної
+            категорії, і в більшості категорій її немає взагалі. Секція сама
+            вирішує, чи їй бути (`category-filter-fields.tsx`), тож обгортка
+            з'являється й зникає разом із нею.
+          */}
+          <CategoryFilterFields
+            categoryId={categoryValue}
+            filters={shownFilters}
+            isLoading={categoryFilters.isLoading}
+            error={categoryFilters.error}
+            initialParams={filter?.params}
+            warnings={warnings}
+          />
+
+          <AccordionItem value="check">
+            <AccordionTrigger summary={checkSummary}>Перевірка</AccordionTrigger>
+            <AccordionContent>
+              <FieldGroup>
+                <SelectField
+                  name="check_interval_seconds"
+                  label="Як часто перевіряти"
+                  options={INTERVAL_OPTIONS}
+                  description="Частіше ніж раз на 3 хвилини не можна — в OLX ходимо консервативно."
+                />
+
+                <Controller
+                  control={form.control}
+                  name="is_active"
+                  render={({ field }) => (
+                    <Field orientation="horizontal">
+                      <FieldContent>
+                        <FieldTitle>Фільтр увімкнено</FieldTitle>
+                        <FieldDescription>
+                          Вимкнений фільтр зберігається, але воркер його не перевіряє.
+                        </FieldDescription>
+                      </FieldContent>
+                      <Switch
+                        checked={Boolean(field.value)}
+                        onCheckedChange={field.onChange}
+                        onBlur={field.onBlur}
+                        aria-label="Фільтр увімкнено"
+                      />
+                    </Field>
+                  )}
+                />
+              </FieldGroup>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
 
         {preservedParams.length > 0 ? (
           <InfoNote>

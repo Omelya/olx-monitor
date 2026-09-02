@@ -6,7 +6,9 @@ import { notFound } from "next/navigation";
 import { ApiErrorState } from "@/components/api-error-state";
 import { ListingFeed } from "@/components/filters/listing-feed";
 import { ListingsEmptyState } from "@/components/filters/listings-empty-state";
+import { ViewSwitch } from "@/components/listings/view-switch";
 import { Badge } from "@/components/ui/badge";
+import { readListView } from "@/lib/auth/me";
 import { hasCategoryParams } from "@/lib/filters/category-params";
 import {
   categoryFilterLabels,
@@ -44,9 +46,13 @@ export default async function FilterListingsPage({ params }: { params: Promise<{
 
   // Фільтр і перша порція — паралельно: стрічка не залежить від шапки, і
   // чекати одне на одне їм нема чого.
-  const [filterResult, pageResult] = await Promise.all([
+  // Вигляд їде в тій самій пачці, що й дані: `readMe` за ним кешований на запит
+  // (`lib/auth/me.ts`), тож окремого оберту до API це не коштує, зате перший же
+  // кадр приходить у тому вигляді, який людина обрала, без блимання.
+  const [filterResult, pageResult, listView] = await Promise.all([
     getFilter(filterId),
     listFilterListings(filterId),
+    readListView(),
   ]);
 
   if (!filterResult.ok) {
@@ -118,7 +124,22 @@ export default async function FilterListingsPage({ params }: { params: Promise<{
       {items.length === 0 ? (
         <ListingsEmptyState filterId={filter.id} isActive={filter.is_active} />
       ) : (
-        <ListingFeed filterId={filter.id} initialItems={items} initialCursor={nextCursor ?? null} />
+        <>
+          {/*
+            Перемикач стоїть над самою стрічкою, а не в налаштуваннях: вигляд
+            обирають, дивлячись на список, і йти за цим у інше місце ніхто не
+            піде. Вибір при цьому все одно їде в профіль, тож діє всюди.
+          */}
+          <div className="flex justify-end">
+            <ViewSwitch view={listView} />
+          </div>
+          <ListingFeed
+            filterId={filter.id}
+            initialItems={items}
+            initialCursor={nextCursor ?? null}
+            view={listView}
+          />
+        </>
       )}
     </div>
   );
