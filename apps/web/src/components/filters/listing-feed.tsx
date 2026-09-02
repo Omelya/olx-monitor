@@ -123,11 +123,7 @@ export function ListingFeed({
         зачитуватися заново.
       */}
       <ul
-        className={cn(
-          view === "grid"
-            ? "grid grid-cols-2 gap-3 lg:grid-cols-3"
-            : "space-y-3",
-        )}
+        className={cn(view === "grid" ? "grid grid-cols-2 gap-3 lg:grid-cols-3" : "space-y-3")}
         aria-busy={isLoading}
       >
         {items.map((item) => (

@@ -533,8 +533,29 @@ def test_the_json_report_carries_the_whole_trend() -> None:
 # ──────────────── падіння в OLX ≠ нездоровий API (`GET /health`) ────────────────
 
 
+@pytest.fixture
+def reachable_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """БД і Redis відповідають — щоб у відповіді лишилося саме те, що доводиться.
+
+    Ці два тести — про `polling`: вердикт сторожа має лежати ПОРУЧ із
+    `components` і не впливати на код відповіді. Справжня доступність БД і
+    Redis до цього твердження не належить: без заглушок обидва пробники
+    впали б, `GET /health` віддав би 503 — і тест «полагодили» б умови стенду,
+    а не поведінка ендпоінта. У джобі `test-api` Redis і зовсім не піднімають.
+
+    Патчиться простір імен маршруту, а не `app.core.*`: `health.py` тягне
+    обидві функції через `from … import`, тож імена там уже прив'язані.
+    """
+
+    async def ok() -> None:
+        return None
+
+    monkeypatch.setattr("app.api.routes.health.check_database", ok)
+    monkeypatch.setattr("app.api.routes.health.check_redis", ok)
+
+
 async def test_a_degraded_watchdog_never_makes_the_api_unhealthy(
-    client: AsyncClient, redis: FakeRedis
+    client: AsyncClient, redis: FakeRedis, reachable_dependencies: None
 ) -> None:
     """🔴 Головний запобіжник: 403 від чужого сервісу не перезапускає наш контейнер.
 
@@ -562,7 +583,7 @@ async def test_a_degraded_watchdog_never_makes_the_api_unhealthy(
 
 
 async def test_health_says_nothing_about_polling_until_the_watchdog_runs(
-    client: AsyncClient, redis: FakeRedis
+    client: AsyncClient, redis: FakeRedis, reachable_dependencies: None
 ) -> None:
     """Порожній стан — це `null`, а не вигаданий «ok»."""
     app.dependency_overrides[get_redis] = lambda: redis

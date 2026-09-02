@@ -8,11 +8,7 @@ import { MultiSelectField } from "@/components/form/multi-select-field";
 import { SelectField } from "@/components/form/select-field";
 import { TextField } from "@/components/form/text-field";
 import { InfoNote } from "@/components/info-note";
-import {
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
+import { AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import type { CategoryFilterRead, FilterParams, FilterWarning } from "@/lib/api/types";

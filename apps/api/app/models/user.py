@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import Boolean, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -18,7 +18,10 @@ from app.models.mixins import IdMixin, TimestampMixin
 #: односторонній — схеми імпортують з `app.models` (див. `schemas/channel.py`,
 #: `schemas/watch.py`), не навпаки. Тип для валідації — `ListView` у
 #: `app/schemas/user.py`, і він побудований з цього ж кортежу.
-DEFAULT_LIST_VIEW = "list"
+#: Анотація — `Literal`, а не `str`: значення їде дефолтом у поле схеми
+#: `list_view: ListView` (`app/schemas/user.py`), а туди звичайний `str`
+#: не підходить за типом.
+DEFAULT_LIST_VIEW: Literal["list"] = "list"
 
 #: Обидва допустимі вигляди списку оголошень.
 LIST_VIEWS: tuple[str, ...] = ("list", "grid")

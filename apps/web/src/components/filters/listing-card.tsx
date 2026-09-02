@@ -138,12 +138,7 @@ function Thumbnail({
 
   if (!url) {
     return (
-      <div
-        className={cn(
-          "bg-muted text-muted-foreground flex items-center justify-center",
-          shape,
-        )}
-      >
+      <div className={cn("bg-muted text-muted-foreground flex items-center justify-center", shape)}>
         <ImageOffIcon aria-hidden className="size-7" />
         <span className="sr-only">Без фото</span>
       </div>
