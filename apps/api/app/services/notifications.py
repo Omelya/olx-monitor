@@ -52,17 +52,6 @@ Scan` замість `Seq Scan` + сортування 4000 рядків), ал�
 само й `listing_history()`: оголошення, про яке цьому користувачеві не
 надсилали жодної події, — **404**, а не порожня сторінка.
 
-**Історія показує версії оголошення, а не двадцять копій сьогоднішнього.** До
-цього рядок брав заголовок і опис із `listings`, тобто з поточного стану, — і
-вся стрічка виглядала однаково, скільки б разів оголошення не правили: видно
-було, що зміна є, але не те, що змінилося. Тепер до кожної події чіпляються
-два зліпки: `snapshot_at_notification` — чим оголошення стало в цю подію, і
-`snapshot_before` — чим воно було безпосередньо перед нею. Це другий `LATERAL`
-на рядок сторінки, тобто ще один пошук по тому самому індексу
-`(listing_id, captured_at DESC)`, — і він свідомо стоїть тільки в `_rows()`,
-яке працює по двадцяти вже відібраних рядках, а не у `_winners()`, яке
-проходить по всіх кандидатах.
-
 **Головне тут — один запит на сторінку, а не один на рядок.** «Ціна на момент
 сповіщення» лежить не в `notifications`, а в найсвіжішому зліпку оголошення не
 пізніше `notifications.created_at`. Наївна реалізація питає цей зліпок для
@@ -106,8 +95,6 @@ LIMIT 1)`: Postgres виконує його як пошук по індексу
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
-from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -121,7 +108,6 @@ from sqlalchemy import (
     or_,
     select,
     true,
-    tuple_,
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -159,7 +145,6 @@ from app.schemas.notification import (
     NotificationPriceDrop,
     NotificationRead,
     NotificationSourceRef,
-    NotificationVersion,
 )
 from app.services.filters import FilterService
 from app.services.price_drop import PriceDrop
@@ -351,58 +336,17 @@ def _snapshot_at_notification() -> LateralFromClause:
     return (
         select(
             ListingSnapshot.id.label("id"),
-            ListingSnapshot.captured_at.label("captured_at"),
             ListingSnapshot.price.label("price"),
             ListingSnapshot.currency.label("currency"),
-            ListingSnapshot.title.label("title"),
             ListingSnapshot.description.label("description"),
         )
         .where(
             ListingSnapshot.listing_id == Notification.listing_id,
             ListingSnapshot.captured_at <= Notification.created_at,
         )
-        .order_by(ListingSnapshot.captured_at.desc(), ListingSnapshot.id.desc())
+        .order_by(ListingSnapshot.captured_at.desc())
         .limit(1)
         .lateral("snapshot_at_notification")
-    )
-
-
-def _snapshot_before(snapshot: LateralFromClause) -> LateralFromClause:
-    """Версія оголошення **до** тієї, що показує подія, — теж один рядок.
-
-    Це друга половина «до → після»: `snapshot` каже, чим оголошення стало в цю
-    подію, а цей `LATERAL` — чим воно було безпосередньо перед нею. Без нього
-    історія показувала б у кожному рядку сьогоднішні заголовок і опис, тобто
-    ту саму версію двадцять разів поспіль: зміну видно, а що саме змінилося —
-    ні.
-
-    Корелюємо з **самим зліпком події**, а не з `created_at`: зліпок і
-    сповіщення пишуться в одній транзакції, тож `captured_at < created_at`
-    відсікло б не попередню версію, а саму подію. `(captured_at, id)`
-    лексикографічно, бо в одному проході мітки збігаються до мікросекунди —
-    той самий ключ, що й у `ORDER BY` вище, лише в інший бік.
-
-    ⚠️ `snapshot` тут — **той самий** об'єкт, що стоїть у `FROM`: цей `LATERAL`
-    читає його колонки, і другий екземпляр дав би в запиті два однакові
-    підзапити, з яких кореляція взяла б не той.
-    """
-    return (
-        select(
-            ListingSnapshot.id.label("id"),
-            ListingSnapshot.captured_at.label("captured_at"),
-            ListingSnapshot.price.label("price"),
-            ListingSnapshot.currency.label("currency"),
-            ListingSnapshot.title.label("title"),
-            ListingSnapshot.description.label("description"),
-        )
-        .where(
-            ListingSnapshot.listing_id == Notification.listing_id,
-            tuple_(ListingSnapshot.captured_at, ListingSnapshot.id)
-            < tuple_(snapshot.c.captured_at, snapshot.c.id),
-        )
-        .order_by(ListingSnapshot.captured_at.desc(), ListingSnapshot.id.desc())
-        .limit(1)
-        .lateral("snapshot_before")
     )
 
 
@@ -476,39 +420,6 @@ def _description_changed(snapshot: LateralFromClause) -> ColumnElement[bool]:
     )
 
 
-def _changed_here(
-    snapshot: LateralFromClause, before: LateralFromClause, column: str
-) -> ColumnElement[bool]:
-    """Це поле правили саме в цій події — зріз події розійшовся з попереднім.
-
-    Не те саме, що `_price_changed()`/`_description_changed()`: ті порівнюють
-    подію з **сьогоднішнім** оголошенням («що з ним стало потім»), а це —
-    з тим, що було **до** неї («що саме тоді змінилося»). Обидва потрібні:
-    перше пояснює, чому рядок застарів, друге — за що подія взагалі була.
-
-    Попередньої версії немає — вважаємо, що не змінювалося: перша подія
-    оголошення нічого не замінює, і малювати на ній «заголовок змінився» з
-    порожнім «було» означало б показати зміну, якої не було.
-    """
-    return and_(
-        before.c.id.isnot(None),
-        snapshot.c[column].is_distinct_from(before.c[column]),
-    )
-
-
-def _price_changed_here(
-    snapshot: LateralFromClause, before: LateralFromClause
-) -> ColumnElement[bool]:
-    """Ціну правили саме в цій події — валюта так само частина ознаки."""
-    return and_(
-        before.c.id.isnot(None),
-        or_(
-            snapshot.c.price.is_distinct_from(before.c.price),
-            snapshot.c.currency.is_distinct_from(before.c.currency),
-        ),
-    )
-
-
 def _conditions(
     snapshot: LateralFromClause,
     *,
@@ -563,7 +474,6 @@ def _rows(
     """
     photo = _first_photo()
     deliveries = _deliveries()
-    before = _snapshot_before(snapshot)
     # Оголошення, за яким стежать, — окремий псевдонім `listings`: назви в
     # стеження своєї немає, і показуємо ми заголовок саме його оголошення, а не
     # того, якого стосується подія. Зараз це той самий рядок, але зв'язувати
@@ -590,24 +500,11 @@ def _rows(
         Listing.removed_at,
         Listing.price,
         Listing.currency,
-        snapshot.c.id.label("version_id"),
-        snapshot.c.captured_at.label("version_captured_at"),
-        snapshot.c.title.label("title_then"),
-        snapshot.c.description.label("description_then"),
         snapshot.c.price.label("price_then"),
         snapshot.c.currency.label("currency_then"),
-        before.c.id.label("previous_id"),
-        before.c.captured_at.label("previous_captured_at"),
-        before.c.title.label("previous_title"),
-        before.c.description.label("previous_description"),
-        before.c.price.label("previous_price"),
-        before.c.currency.label("previous_currency"),
         photo.c.url.label("photo_template"),
         _price_changed(snapshot).label("price_changed"),
         _description_changed(snapshot).label("description_changed"),
-        _changed_here(snapshot, before, "title").label("title_changed"),
-        _changed_here(snapshot, before, "description").label("description_changed_here"),
-        _price_changed_here(snapshot, before).label("price_changed_here"),
         *extra,
     )
     # Порядок з'єднань — не косметика: усе далі посилається на `notifications`,
@@ -625,9 +522,6 @@ def _rows(
         .outerjoin(ListingWatch, ListingWatch.id == Notification.watch_id)
         .outerjoin(watched, watched.id == ListingWatch.listing_id)
         .outerjoin(snapshot, true())
-        # Попередня версія читає колонки `snapshot`, тож приєднується строго
-        # після нього: `LATERAL` бачить лише те, що вже стоїть у `FROM` ліворуч.
-        .outerjoin(before, true())
         .outerjoin(photo, true())
         .outerjoin(deliveries, true())
         .where(*conditions)
@@ -823,27 +717,8 @@ def _to_read(row: Row[Any]) -> NotificationRead:
             price=row.price,
             currency=row.currency,
         ),
-        version=_version(
-            row.version_id,
-            row.version_captured_at,
-            row.title_then,
-            row.description_then,
-            row.price_then,
-            row.currency_then,
-        ),
-        previous=_version(
-            row.previous_id,
-            row.previous_captured_at,
-            row.previous_title,
-            row.previous_description,
-            row.previous_price,
-            row.previous_currency,
-        ),
         price_at_notification=row.price_then,
         currency_at_notification=row.currency_then,
-        title_changed=row.title_changed,
-        description_changed_here=row.description_changed_here,
-        price_changed_here=row.price_changed_here,
         price_changed=row.price_changed,
         description_changed=row.description_changed,
         price_drop=_price_drop(row.type, row.event_key),
@@ -851,32 +726,6 @@ def _to_read(row: Row[Any]) -> NotificationRead:
         removed_grace_period_seconds=(
             REMOVED_GRACE_PERIOD_SECONDS if row.type is NotificationType.LISTING_REMOVED else None
         ),
-    )
-
-
-def _version(
-    snapshot_id: int | None,
-    captured_at: datetime | None,
-    title: str | None,
-    description: str | None,
-    price: Decimal | None,
-    currency: str | None,
-) -> NotificationVersion | None:
-    """Зліпок у схему — або `None`, коли зліпка немає зовсім.
-
-    Питаємо `id`, а не котресь із показових полів: після `LEFT JOIN` «зліпка
-    немає» і «зліпок є, але порожній» виглядають однаково, а різниця між ними
-    для клієнта суттєва — у першому випадку показувати нема чого, у другому
-    оголошення справді було без ціни й опису.
-    """
-    if snapshot_id is None or captured_at is None:
-        return None
-    return NotificationVersion(
-        captured_at=captured_at,
-        title=title,
-        description=description,
-        price=price,
-        currency=currency,
     )
 
 
