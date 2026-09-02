@@ -40,19 +40,16 @@ export function ListingCard({
         <Thumbnail url={item.photo_url} title={item.title} view={view} />
 
         {/*
-          У списку текст розкладається на всю висоту фото, а не тулиться до
-          його верху. Мініатюра (144 px) вища за заголовок із ціною й датою,
-          тож при звичайному потоці під текстом лишалася порожня смуга
-          праворуч від фото, і картка виглядала недоверстаною. `justify-center`
-          розподіляє блоки рівномірно відносно фото; у плитці фото зверху й
-          розтягувати нема чого, тому там лишається звичайний потік.
+          У списку текст розтягується на всю висоту фото і ділиться на дві
+          групи: головне (заголовок, ціна, стан) притиснуте до верху, дати —
+          до низу. Мініатюра (144 px) вища за текст, і без цього поділу під
+          ним лишалася порожня смуга праворуч від фото.
+
+          Дати внизу тримає `mt-auto`, а не `justify-between` на контейнері:
+          так порядок працює однаково і в списку, і в плитці, де фото зверху
+          й розтягувати нема чого, тому лишається звичайний потік.
         */}
-        <div
-          className={cn(
-            "min-w-0 flex-1",
-            isGrid ? "space-y-2" : "flex flex-col justify-center gap-2",
-          )}
-        >
+        <div className={cn("min-w-0 flex-1", isGrid ? "space-y-2" : "flex flex-col gap-2")}>
           <h3 className="leading-snug font-medium">
             <a
               href={item.url}
@@ -80,7 +77,12 @@ export function ListingCard({
             </ul>
           )}
 
-          <p className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <p
+            className={cn(
+              "text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs",
+              isGrid ? null : "mt-auto",
+            )}
+          >
             <span className="inline-flex items-center gap-1">
               <ClockIcon aria-hidden className="size-3.5 shrink-0" />
               знайдено <RelativeTime iso={item.matched_at} />
