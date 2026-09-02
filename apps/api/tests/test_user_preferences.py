@@ -11,7 +11,6 @@ from httpx import AsyncClient
 
 from app.models.user import DEFAULT_LIST_VIEW, LIST_VIEWS
 from app.schemas.user import ListView
-
 from tests.conftest import auth_headers, create_user_with_tokens, login_user
 
 
@@ -83,7 +82,9 @@ async def test_unknown_view_is_rejected(client: AsyncClient) -> None:
     tokens = await create_user_with_tokens(client, "prefs-bogus@example.com")
     headers = auth_headers(tokens["access_token"])
 
-    response = await client.patch("/me/preferences", json={"list_view": "carousel"}, headers=headers)
+    response = await client.patch(
+        "/me/preferences", json={"list_view": "carousel"}, headers=headers
+    )
 
     assert response.status_code == 422, response.text
     # Вибір лишився тим, що був: невдалий запит нічого не записав.
