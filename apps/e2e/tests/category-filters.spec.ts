@@ -1,6 +1,8 @@
+import type { Locator, Page } from "@playwright/test";
+
 import { createFilter, listFilters } from "../src/backend";
 import { expect, test } from "../src/fixtures";
-import { pickCombobox, pickMultiSelect } from "../src/ui";
+import { expandSection, pickCombobox, pickMultiSelect } from "../src/ui";
 
 /**
  * Секція «Додаткові фільтри» — поля, які має саме обрана категорія.
@@ -37,11 +39,48 @@ const AREA_TO = "Загальна площа до, м²";
  */
 const BRAND = "Марка телефона";
 
+/**
+ * Заголовок згорнутої секції з категорійними полями.
+ *
+ * Форма — акордеон, і розгорнута на старті лише «Що шукаємо»
+ * (`DEFAULT_OPEN_GROUPS` у `components/filters/filter-form.tsx`). Категорійні
+ * поля лежать у власній секції, тож дорога до них у тесті така сама, як у
+ * людини: обрати категорію → розгорнути секцію.
+ */
+const CATEGORY_SECTION = "Фільтри категорії";
+
+/**
+ * Панель конкретної секції акордеона.
+ *
+ * Раніше секції були `<fieldset>` з легендою, і їх знаходили як
+ * `getByRole("group", { name: "Додаткові фільтри" })`. Після переходу на
+ * акордеон (форма — `<div>`-и Base UI) такої ролі більше немає, і той локатор
+ * не знаходив нічого: `toHaveCount(0)` на ньому справджувався б і тоді, коли
+ * поле насправді є. Тому область беремо від панелі акордеона — це вона
+ * містить рівно поля цієї секції.
+ *
+ * Скоупити варто не лише пошук полів: підпис під заголовком тригера повторює
+ * обрані значення («Стан і продавець · вживані · приватні»), тож пошук такого
+ * слова по всій сторінці знаходить і його, і сам чип.
+ */
+function section(page: Page, name: string): Locator {
+  return page
+    .locator('[data-slot="accordion-item"]')
+    .filter({ has: page.getByRole("button", { name: new RegExp(`^${name}`) }) })
+    .locator('[data-slot="accordion-content"]');
+}
+
+/** Панель секції категорійних полів — найчастіша область у цьому файлі. */
+function categorySection(page: Page): Locator {
+  return section(page, CATEGORY_SECTION);
+}
+
 test.describe("Додаткові фільтри категорії", () => {
   test("площа будинку зберігається й повертається у форму", async ({ signedIn: page, account }) => {
     await page.goto("/filters/new");
     await page.getByLabel("Назва фільтра").fill("Будинок від 120 м²");
     await pickCombobox(page, "Категорія", "Продаж будинків");
+    await expandSection(page, CATEGORY_SECTION);
 
     const areaFrom = page.getByLabel(AREA_FROM, { exact: true });
     await expect(areaFrom).toBeVisible();
@@ -68,6 +107,7 @@ test.describe("Додаткові фільтри категорії", () => {
 
     // І найголовніше: відкрили на редагування — значення на місці.
     await page.goto(`/filters/${saved?.id}`);
+    await expandSection(page, CATEGORY_SECTION);
     await expect(page.getByLabel(AREA_FROM, { exact: true })).toHaveValue("120");
     await expect(page.getByLabel(AREA_TO, { exact: true })).toHaveValue("300");
   });
@@ -75,9 +115,7 @@ test.describe("Додаткові фільтри категорії", () => {
   test("категорія авто дає свої поля — рік, пробіг і переліки", async ({ signedIn: page }) => {
     await page.goto("/filters/new");
     await pickCombobox(page, "Категорія", "Легкові автомобілі");
-
-    const section = page.getByRole("group", { name: "Додаткові фільтри" });
-    await expect(section).toBeVisible();
+    await expandSection(page, CATEGORY_SECTION);
 
     await page.getByLabel("Рік випуску від", { exact: true }).fill("2015");
     await page.getByLabel("Пробіг до, тис.км.", { exact: true }).fill("150");
@@ -98,6 +136,7 @@ test.describe("Додаткові фільтри категорії", () => {
     await page.goto("/filters/new");
     await page.getByLabel("Назва фільтра").fill("Apple або Samsung");
     await pickCombobox(page, "Категорія", "Смартфони / мобільні телефони");
+    await expandSection(page, CATEGORY_SECTION);
 
     // Мультивибором малюються саме `filter_enum_*` — попри `kind: "select"`
     // від OLX. Це головне правило задачі: арність із `kind` не виводиться.
@@ -110,7 +149,10 @@ test.describe("Додаткові фільтри категорії", () => {
     // А ось цих двох у секції бути не має: у форми для них власні поля, і
     // бекенд позначив їх `form_provided`. Дубль означав би поле, яке іноді
     // мовчки нічого не робить.
-    const section = page.getByRole("group", { name: "Додаткові фільтри" });
+    // Область пошуку — саме панель секції, а не вся сторінка: `Ціна` і `Стан`
+    // у формі є, але власними полями в інших секціях, і пошук по всій
+    // сторінці знаходив би їх завжди.
+    const section = categorySection(page);
     await expect(section.getByLabel(/Ціна/)).toHaveCount(0);
     await expect(section.getByLabel(/Стан/)).toHaveCount(0);
 
@@ -133,6 +175,7 @@ test.describe("Додаткові фільтри категорії", () => {
 
     // Відкрили на редагування — обидві марки на місці.
     await page.goto(`/filters/${saved?.id}`);
+    await expandSection(page, CATEGORY_SECTION);
     await expect(page.getByText("Apple", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Samsung", { exact: true }).first()).toBeVisible();
     await page.screenshot({ path: "screenshots/dynamic-filters-phones-edit.png", fullPage: true });
@@ -152,7 +195,11 @@ test.describe("Додаткові фільтри категорії", () => {
 
     // Порожня секція «нічого не знайдено» була б брехнею: у цієї категорії
     // додаткових фільтрів немає взагалі, і це нормальний стан.
-    await expect(page.getByRole("group", { name: "Додаткові фільтри" })).toBeHidden();
+    // Немає самого тригера секції — тобто її не намалювали взагалі. Перевіряти
+    // «поля не видно» тут не можна: у згорнутої секції вони теж не видні.
+    await expect(
+      page.getByRole("button", { name: new RegExp(`^${CATEGORY_SECTION}`) }),
+    ).toHaveCount(0);
     await expect(page.getByLabel("Назва фільтра")).toBeVisible();
 
     await page.screenshot({ path: "screenshots/dynamic-filters-none.png", fullPage: true });
@@ -165,6 +212,7 @@ test.describe("Додаткові фільтри категорії", () => {
     await page.goto("/filters/new");
     await page.getByLabel("Назва фільтра").fill("Спершу будинок, потім авто");
     await pickCombobox(page, "Категорія", "Продаж будинків");
+    await expandSection(page, CATEGORY_SECTION);
     await page.getByLabel(AREA_FROM, { exact: true }).fill("150");
 
     await pickCombobox(page, "Категорія", "Легкові автомобілі");
@@ -197,6 +245,8 @@ test.describe("Додаткові фільтри категорії", () => {
     });
 
     await page.goto(`/filters/${filter.id}`);
+    await expandSection(page, CATEGORY_SECTION);
+    await expandSection(page, "Стан і продавець");
     // Дочекатися, поки секція побудується: інакше зберегли б форму, яка ще не
     // знає про категорійні поля, і тест перевіряв би не те.
     await expect(page.getByLabel(AREA_FROM, { exact: true })).toHaveValue("90");
@@ -205,7 +255,12 @@ test.describe("Додаткові фільтри категорії", () => {
     await expect(page.getByText("Індивідуальне газове", { exact: true })).toBeVisible();
     // `state`/`owner_type` — уже власні поля форми (задача #475), і форма
     // мала прочитати збережені значення, а не тільки не стерти їх.
-    await expect(page.getByText("вживані")).toBeVisible();
+    // Шукаємо саме чип усередині секції, а не будь-де на сторінці: підпис
+    // згорнутого тригера («Стан і продавець · вживані · приватні») містить те
+    // саме слово, і нескопійований `getByText` ловив би обидва.
+    await expect(
+      section(page, "Стан і продавець").getByText("вживані", { exact: true }),
+    ).toBeVisible();
     await expect(page.getByLabel("Тип продавця", { exact: true })).toHaveText(/приватні/);
 
     await page.getByLabel("Назва фільтра").fill("Нове ім'я");
@@ -235,6 +290,7 @@ test.describe("Додаткові фільтри категорії", () => {
     });
 
     await page.goto(`/filters/${filter.id}`);
+    await expandSection(page, CATEGORY_SECTION);
     await expect(page.getByLabel(AREA_TO, { exact: true })).toHaveValue("300");
     await page.getByLabel(AREA_TO, { exact: true }).fill("");
     await page.getByRole("button", { name: "Зберегти зміни" }).click();
@@ -252,6 +308,7 @@ test.describe("Додаткові фільтри категорії", () => {
     });
 
     await page.goto(`/filters/${filter.id}`);
+    await expandSection(page, CATEGORY_SECTION);
     const checkbox = page.getByRole("checkbox", { name: "Без комісії" });
     await expect(checkbox).toBeChecked();
     await checkbox.click();

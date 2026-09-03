@@ -117,6 +117,35 @@ export function serverAction(page: Page): Promise<Response> {
   );
 }
 
+/**
+ * Розгорнути секцію форми фільтра (акордеон).
+ *
+ * 🔴 **Навіщо.** Форма ділиться на згортані групи, і за замовчуванням
+ * розгорнута рівно одна — «Що шукаємо» (`DEFAULT_OPEN_GROUPS` у
+ * `components/filters/filter-form.tsx`). Панель згорнутої групи лишається в
+ * DOM (так вимагає `react-hook-form`, див. `components/ui/accordion.tsx`),
+ * але з атрибутом `hidden` — тобто `getByLabel(...)` її знаходить, а
+ * `toBeVisible()` на ній падає. Саме на цьому падали тести, написані до
+ * появи акордеона: вони йшли до поля, якого людина ще не розгорнула.
+ *
+ * Ідемпотентно: вже розгорнуту секцію не згортає (інакше виклик у другому
+ * тесті поспіль ламав би перший). Стан читаємо з `aria-expanded` самого
+ * тригера — його ставить примітив Base UI, а не наші класи.
+ */
+export async function expandSection(page: Page, name: string): Promise<void> {
+  // Доступна назва тригера — заголовок **плюс** підпис під ним
+  // (`AccordionTrigger` кладе обидва рядки всередину кнопки), тож шукати
+  // можна лише за початком: `^Ціна` не зачепить «Коли писати про зниження
+  // ціни», а просте входження підрядка — зачепило б.
+  const trigger = page.getByRole("button", { name: new RegExp(`^${escapeRegExp(name)}`) });
+  await expect(trigger).toBeVisible();
+  if ((await trigger.getAttribute("aria-expanded")) === "true") {
+    return;
+  }
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+}
+
 /** Тост від sonner: перевірити, що з'явився саме потрібний. */
 export function toast(page: Page, text: string | RegExp): Locator {
   return page.getByText(text);

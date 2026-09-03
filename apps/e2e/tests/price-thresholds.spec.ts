@@ -1,6 +1,7 @@
 import { createFilter, listFilters, listWatches } from "../src/backend";
 import { seedWatch } from "../src/db";
 import { expect, test } from "../src/fixtures";
+import { expandSection } from "../src/ui";
 
 /**
  * Пороги ціни у формах: два пороги зниження у фільтра й цільова ціна у
@@ -29,6 +30,9 @@ import { expect, test } from "../src/fixtures";
 const PERCENT = "Від, %";
 const AMOUNT = "Або від, грошей";
 
+/** Заголовок згорнутої секції, у якій живуть обидва пороги. */
+const DROP_SECTION = "Коли писати про зниження ціни";
+
 test.describe("Пороги зниження ціни у фільтра", () => {
   /**
    * Round-trip: набране у формі → API → назад у форму → знову API.
@@ -46,6 +50,9 @@ test.describe("Пороги зниження ціни у фільтра", () => 
 
     await page.getByLabel("Назва фільтра").fill("iPhone із власним порогом");
     await page.getByLabel("Пошуковий запит").fill("iphone 15");
+
+    // Пороги зниження — власна згорнута секція форми.
+    await expandSection(page, DROP_SECTION);
     // Кома, а не крапка: на цифровому блоці це та сама клавіша, і саме так
     // число набирає більшість. Схема нормалізує її в крапку — але перевірити
     // варто не схему (це вже зробив юніт-тест), а що нормалізоване значення
@@ -65,6 +72,7 @@ test.describe("Пороги зниження ціни у фільтра", () => 
     expect(created?.params).not.toHaveProperty("price_drop_min_percent");
 
     await page.goto(`/filters/${created!.id}`);
+    await expandSection(page, DROP_SECTION);
 
     // Не `"7.50"`: `formatDecimal` зрізає хвостові нулі, бо людина набирала
     // «7,5», а не «7.50», і побачити в полі щось інше — означає не впізнати
@@ -102,6 +110,7 @@ test.describe("Пороги зниження ціни у фільтра", () => 
     );
 
     await page.goto(`/filters/${filter.id}`);
+    await expandSection(page, DROP_SECTION);
     await expect(page.getByLabel(PERCENT, { exact: true })).toHaveValue("10");
 
     await page.getByLabel(PERCENT, { exact: true }).fill("0");

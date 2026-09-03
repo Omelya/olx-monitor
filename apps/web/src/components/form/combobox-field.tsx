@@ -89,6 +89,10 @@ export function ComboboxField({
   // Текст інпута контрольований (`inputValue`), а не власний стан компонента,
   // рівно заради поведінки при повторному відкритті — див. `openList` нижче.
   const [query, setQuery] = useState("");
+  // Чи відкритий список. Потрібне не для вигляду, а щоб знати, чий текст зараз
+  // головний: поки список відкритий — те, що набирає людина (`query`); коли
+  // закритий — назва обраного, узята з самого значення поля.
+  const [open, setOpen] = useState(false);
   const matchedCount = options.filter((option) => matches(option, query)).length;
 
   /**
@@ -103,11 +107,18 @@ export function ComboboxField({
    *
    * Тож на відкриття чистимо запит, лишаючи `value` недоторканим: список повний,
    * обране стоїть першим рядком і з галочкою (див. `items` нижче), а перша ж
-   * літера звужує пошук як раніше. На закриття текст повертає сам `Combobox` —
-   * із `value`, яке ми не чіпали.
+   * літера звужує пошук як раніше.
+   *
+   * ⚠️ На закриття текст **не** повертає сам `Combobox`: поки `inputValue`
+   * контрольований, він показує рівно те, що ми передали. Тому закритий інпут
+   * малюємо з `selected`, а не з `query` (див. `inputValue` нижче). Інакше
+   * значення, скинуте ззовні — а саме так каскад чистить місто при зміні
+   * області (`filters/location-fields.tsx`), — лишалося б у полі текстом:
+   * форма вже без міста, а людина досі бачить «Київ».
    */
-  const openList = (open: boolean) => {
-    if (open) {
+  const openList = (next: boolean) => {
+    setOpen(next);
+    if (next) {
       setQuery("");
     }
   };
@@ -147,7 +158,7 @@ export function ComboboxField({
               isItemEqualToValue={(a: ComboboxOption, b: ComboboxOption) => a.value === b.value}
               filter={matches}
               limit={MAX_VISIBLE}
-              inputValue={query}
+              inputValue={open ? query : (selected?.label ?? "")}
               onInputValueChange={setQuery}
               onOpenChange={openList}
               disabled={disabled || isLoading}

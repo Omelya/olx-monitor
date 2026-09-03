@@ -1,6 +1,6 @@
 import { createFilter, listFilters } from "../src/backend";
 import { expect, test } from "../src/fixtures";
-import { pickCombobox, pickSelect, serverAction } from "../src/ui";
+import { expandSection, pickCombobox, pickSelect, serverAction } from "../src/ui";
 
 /**
  * Життєвий цикл фільтра в інтерфейсі: створення, редагування, вимикання,
@@ -33,11 +33,16 @@ test.describe("Фільтри", () => {
     await pickCombobox(page, "Область", "Київська область");
     await pickCombobox(page, "Місто", "Київ");
 
+    // Ціна й періодичність — у власних згорнутих секціях, тож дорога до них
+    // така сама, як у людини: розгорнути потрібну групу.
+    await expandSection(page, "Ціна");
     // `exact` тут обов'язковий: у категорії з додатковими фільтрами поруч
     // з'являються поля на кшталт «Загальна площа від, м²».
     await page.getByLabel("Від", { exact: true }).fill("5000");
     await page.getByLabel("До", { exact: true }).fill("20000");
     await pickSelect(page, "Валюта", "UAH");
+
+    await expandSection(page, "Перевірка");
     await pickSelect(page, "Як часто перевіряти", "кожні 10 хвилин");
 
     await page.getByRole("button", { name: "Створити фільтр" }).click();
@@ -76,6 +81,7 @@ test.describe("Фільтри", () => {
 
     await page.goto(`/filters/${filter.id}`);
     await page.getByLabel("Назва фільтра").fill("Нове ім'я");
+    await expandSection(page, "Перевірка");
     await pickSelect(page, "Як часто перевіряти", "щогодини");
     await page.getByRole("button", { name: "Зберегти зміни" }).click();
 

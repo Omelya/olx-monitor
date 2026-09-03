@@ -233,16 +233,29 @@ jobs:
   test-e2e:
     name: test-e2e
     runs-on: ubuntu-latest
+    # Стеля, а не очікуваний час: здоровий прогін укладається значно швидше.
+    # Без неї зависання (не піднявся `web`, завис Chromium) з'їдало б стандартні
+    # шість годин раннера, перш ніж хтось побачив би червоне.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: .env (потрібен для make env → JWT_SECRET_KEY)
         run: make env
 
-      - name: Підняти постгрес/redis/api/web
+      # ⚠️ `mailpit` у списку обов'язковий, хоч жоден тест і не читає листів.
+      # Dev-оверлей ставить усім сервісам `SMTP_HOST: ${SMTP_HOST:-mailpit}`, а
+      # в `.env` з `.env.example` змінна порожня — тобто `:-` підставляє саме
+      # `mailpit`. Без цього контейнера бекенд вважає пошту **налаштованою** й
+      # на кожній реєстрації йде на неіснуючий хост: `MailSender` робить три
+      # спроби з витримками 1+2+4, і `POST /auth/register` стабільно коштує
+      # 7 секунд. Реєстрація fail-open, тож тести від цього не червоніли — вони
+      # просто чекали, а фікстура `account` створює користувача **кожному** з
+      # 122 тестів, тобто ~14 хвилин прогону йшли в порожні ретраї SMTP.
+      - name: Підняти постгрес/redis/mailpit/api/web
         run: |
           docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
-            up -d --wait postgres redis api web
+            up -d --wait postgres redis mailpit api web
 
       - name: Застосувати міграції
         run: |
@@ -254,7 +267,21 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
             exec -T api python scripts/seed_e2e_dictionaries.py
 
+      # `E2E_WORKERS` — головний важіль часу прогону: 122 тести в один браузер
+      # ідуть послідовно. Дефолтна одиниця в `playwright.config.ts` лишається
+      # як є: вона заміряна на машині з 8 ГБ і там єдина безпечна.
+      #
+      # Чому саме 2, а не більше. На трьох воркерах прогін справді швидший, але
+      # вузьким місцем стає не Chromium, а `next dev`: він компілює маршрути на
+      # перший запит і під потрійним навантаженням починає відмовляти в
+      # з'єднанні — у заміряному прогоні три тести `dictionaries.spec.ts` впали
+      # з `socket hang up` і `ECONNREFUSED :3000`, а комбобокс довідника не
+      # встигав вийти зі стану «Завантажуємо…» до кліку. Усі троє зеленіли на
+      # ретраї, тобто це не зламані тести, а перевантажений dev-сервер: ціна
+      # третього воркера — червоні прогони на рівному місці.
       - name: Playwright
+        env:
+          E2E_WORKERS: 2
         run: |
           docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
             run --rm --build e2e

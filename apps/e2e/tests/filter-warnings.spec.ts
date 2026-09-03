@@ -1,6 +1,7 @@
 import { createFilter, listFilters } from "../src/backend";
 import { dropDictionaryValue, resetDictionary } from "../src/dictionary-cache";
 import { expect, test } from "../src/fixtures";
+import { expandSection } from "../src/ui";
 
 /**
  * «OLX прибрав значення, яке вже лежить у збереженому фільтрі».
@@ -34,6 +35,15 @@ const HEATING = "filter_enum_heating";
 const GONE_VALUE = "solid_fuel";
 
 test.describe("Попередження про зникле значення фільтра", () => {
+  // ⚠️ Тільки послідовно. Усі тести файлу підмінюють **один і той самий** ключ
+  // у Redis (довідник категорії 1602) і повертають його в `afterEach`. Поки
+  // воркер був один, це було безпечно за побудовою; з `E2E_WORKERS > 1` два
+  // таких тести їдуть паралельно, і `afterEach` одного відновлює довідник
+  // рівно тоді, коли інший розраховує на прибране значення, — падає той, що
+  // не винен. Решта файлів від цього не страждає, тож глушити паралельність
+  // глобально не треба.
+  test.describe.configure({ mode: "serial" });
+
   test.beforeEach(async ({ signedIn: page }) => {
     // Довідник має бути в кеші, перш ніж із нього щось прибирати: наповнює
     // його сама форма, коли показує поля категорії.
@@ -67,9 +77,17 @@ test.describe("Попередження про зникле значення ф�
     await expect(warning).not.toContainText(GONE_VALUE, { useInnerText: true });
 
     // І в самому полі теж: зникле значення не входить у `values` довідника, тож
-    // без окремого варіанта контрол показував би сире `solid_fuel`.
+    // без окремого варіанта контрол показував би сире `solid_fuel`. Поле живе
+    // у згорнутій секції категорійних фільтрів — розгортаємо, як зробила б
+    // людина, що прийшла полагодити фільтр за підказкою з попередження.
+    await expandSection(page, "Фільтри категорії");
     // Обране в мультиселекті — чип поруч з інпутом, а не текст самого інпута.
-    await expect(page.getByText(/Твердопаливне/).first()).toBeVisible();
+    // Шукаємо саме в секції: те саме слово стоїть і в попередженні вище, і
+    // пошук по всій сторінці влучав би в нього, а не в чип.
+    const heating = page
+      .locator('[data-slot="accordion-item"]')
+      .filter({ has: page.getByRole("button", { name: /^Фільтри категорії/ }) });
+    await expect(heating.getByText(/Твердопаливне/).first()).toBeVisible();
     await expect(page.getByLabel("Опалення", { exact: true })).not.toContainText(GONE_VALUE);
 
     await page.screenshot({ path: "screenshots/filter-warning-form.png", fullPage: true });
