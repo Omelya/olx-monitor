@@ -44,6 +44,7 @@ from app.core.config import settings
 from app.core.redis import get_redis
 from app.main import app
 from app.models import PollRun, PollRunStatus
+from app.services import poll_health as poll_health_module
 from app.services.poll_health import (
     POLL_HEALTH_KEY,
     PollHealth,
@@ -55,7 +56,9 @@ from app.services.poll_health import (
     evaluate_poll_health,
 )
 from app.services.telemetry import PollStats, TrendPoint, pick_bucket, poll_trend
+from app.telegram.errors import TelegramNotConfiguredError, TelegramPermanentError
 from tests.delivery_helpers import make_filter, make_user
+from tests.telegram_fakes import FakeTransport
 
 #: Момент, від якого рахуються всі вікна нижче. Рівна година — щоб межі
 #: годинних і денних відрізків збігалися з очікуваннями, виписаними в тестах.
@@ -592,3 +595,209 @@ async def test_health_says_nothing_about_polling_until_the_watchdog_runs(
 
     assert response.status_code == 200, response.text
     assert response.json()["polling"] is None
+
+
+# ────────────── сторож будить адміна в Telegram (розділ 7.18, 5В) ──────────────
+#
+# До цієї ланки третя умова критерію 3.2 («падіння частки 200-х видно раніше,
+# ніж перша скарга») трималася на припущенні, що хтось опитує `GET /health`.
+# О третій ночі не опитує ніхто, тому сторож тепер сам пише адміну — і рівно на
+# переході, тією самою логікою `became`, що вже вирішує, кричати чи нагадувати.
+
+
+class _FakeAdminTransport(FakeTransport):
+    """`FakeTransport`, який ще й уміє бути асинхронним контекстом.
+
+    `_open_admin_transport()` віддає саме контекст (`async with`), бо в бою це
+    `open_transport()` з живою сесією aiogram, яку треба закрити. Тест
+    підставляє цей клас і додатково перевіряє, що сесію закрили.
+    """
+
+    def __init__(self, *errors: Exception | None, always: Exception | None = None) -> None:
+        super().__init__(*errors, always=always)
+        self.closed = False
+
+    async def __aenter__(self) -> _FakeAdminTransport:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def admin_telegram(monkeypatch: pytest.MonkeyPatch) -> _FakeAdminTransport:
+    """Адміна налаштовано, транспорт підроблений — надсилання можна порахувати."""
+    transport = _FakeAdminTransport(always=None)
+    monkeypatch.setattr(settings, "telegram_admin_chat_id", 424242)
+    monkeypatch.setattr(poll_health_module, "_open_admin_transport", lambda: transport)
+    return transport
+
+
+async def _drive_to_degraded(
+    session: AsyncSession, store: PollHealthStore, *, windows: int = 2
+) -> PollHealth:
+    """Прогнати сторож по потоку, де OLX не відповідає, `windows` вікон поспіль."""
+    health = None
+    for step in range(windows):
+        health = await evaluate_poll_health(session, store, now=NOW + timedelta(minutes=5 * step))
+    assert health is not None
+    return health
+
+
+async def test_without_an_admin_chat_id_the_watchdog_stays_exactly_as_it_was(
+    db_session: AsyncSession, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Порожня змінна — штатний стан: вердикт є, у Telegram не пішло нічого.
+
+    Це головна гарантія сумісності: секрет у репозиторій не потрапляє, і стенд
+    без `TELEGRAM_ADMIN_CHAT_ID` поводиться рівно так, як до цієї ланки. Якби
+    транспорт усе-таки відкрили, `_boom` завалила б перевірку.
+    """
+
+    def _boom() -> None:
+        raise AssertionError("без chat_id адміна транспорт не має навіть відкриватися")
+
+    monkeypatch.setattr(settings, "telegram_admin_chat_id", None)
+    monkeypatch.setattr(poll_health_module, "_open_admin_transport", _boom)
+    store = PollHealthStore(redis)
+    await add_runs(db_session, at=NOW - timedelta(minutes=30), ok=1, failed=9)
+
+    health = await _drive_to_degraded(db_session, store)
+
+    assert health.state is PollHealthState.DEGRADED
+    assert await store.read() == health
+
+
+async def test_the_switch_into_degraded_sends_the_admin_exactly_one_message(
+    db_session: AsyncSession, redis: FakeRedis, admin_telegram: _FakeAdminTransport
+) -> None:
+    """Перехід `ok → degraded` — одне повідомлення, і в ньому є з чого почати."""
+    store = PollHealthStore(redis)
+    await add_runs(db_session, at=NOW - timedelta(minutes=30), ok=1, failed=9)
+
+    health = await _drive_to_degraded(db_session, store)
+
+    assert health.state is PollHealthState.DEGRADED
+    assert len(admin_telegram.sent) == 1, "перше вікно ще не вердикт — шле лише перехід"
+    message = admin_telegram.sent[0]
+    assert message.chat_id == 424242
+    assert message.photo is None, "службова довідка — це текст, а не оголошення"
+    # Довідка мусить відповідати на «наскільки погано» і «що робити далі», щоб
+    # адмін не мусив спершу йти в логи по ті самі числа.
+    assert "10.0%" in message.text
+    assert "1 з 10" in message.text
+    assert "60 хв" in message.text
+    assert "80%" in message.text
+    assert "telemetry_report.py --days 1" in message.text
+    assert admin_telegram.closed, "сесію транспорту треба закрити навіть на успіху"
+
+
+async def test_a_second_degraded_window_in_a_row_sends_nothing(
+    db_session: AsyncSession, redis: FakeRedis, admin_telegram: _FakeAdminTransport
+) -> None:
+    """Причина та сама, через яку в лозі один ERROR, а далі WARNING.
+
+    За добу простою тіків сторожа — 288. Стільки ж повідомлень у чаті означало
+    б, що адмін вимкне сповіщення від бота раніше, ніж полагодить причину.
+    """
+    store = PollHealthStore(redis)
+    await add_runs(db_session, at=NOW - timedelta(minutes=30), ok=1, failed=9)
+
+    await _drive_to_degraded(db_session, store, windows=5)
+
+    assert len(admin_telegram.sent) == 1
+
+
+async def test_coming_back_to_ok_is_worth_a_message_too(
+    db_session: AsyncSession, redis: FakeRedis, admin_telegram: _FakeAdminTransport
+) -> None:
+    """Якщо шлемо про поломку — мусимо слати й про одужання.
+
+    Без цього рядка після тривоги не дізнатися, чи ще горить, інакше як пішовши
+    дивитися самому — тобто рівно та проблема, яку ця ланка й знімає.
+    """
+    store = PollHealthStore(redis)
+    await add_runs(db_session, at=NOW - timedelta(minutes=30), ok=1, failed=9)
+    await _drive_to_degraded(db_session, store)
+    assert len(admin_telegram.sent) == 1
+
+    # Аварія закінчилася: свіже вікно повне успішних походів. Гістерезис вимагає
+    # двох добрих вікон поспіль, тому перевірок теж дві.
+    await add_runs(db_session, at=NOW + timedelta(minutes=61), ok=20)
+    recovered = None
+    for step in range(2):
+        recovered = await evaluate_poll_health(
+            db_session, store, now=NOW + timedelta(minutes=70 + 5 * step)
+        )
+
+    assert recovered is not None
+    assert recovered.state is PollHealthState.OK
+    assert len(admin_telegram.sent) == 2, "перехід назад — теж рівно одне повідомлення"
+    assert "відновилися" in admin_telegram.sent[1].text
+
+
+async def test_a_first_ever_ok_verdict_does_not_bother_the_admin(
+    db_session: AsyncSession, redis: FakeRedis, admin_telegram: _FakeAdminTransport
+) -> None:
+    """Свіжий стенд, який одразу здоровий, — не новина: нікому ще не боліло."""
+    store = PollHealthStore(redis)
+    await add_runs(db_session, at=NOW - timedelta(minutes=30), ok=20)
+
+    for step in range(4):
+        health = await evaluate_poll_health(
+            db_session, store, now=NOW + timedelta(minutes=5 * step)
+        )
+        assert health.state is not PollHealthState.DEGRADED
+
+    assert admin_telegram.sent == []
+
+
+async def test_a_broken_telegram_does_not_break_the_watchdog(
+    db_session: AsyncSession,
+    redis: FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """🔴 Недоступний Telegram не має права загубити вердикт.
+
+    Той самий запобіжник, що й у тесті про `GET /health`: сторож, який падає
+    через канал сповіщення, гірший за сторожа без каналу — бо забирає з собою
+    ще й запис у Redis, на який дивляться `/health` і звіт.
+    """
+    transport = _FakeAdminTransport(always=TelegramPermanentError("chat not found"))
+    monkeypatch.setattr(settings, "telegram_admin_chat_id", 424242)
+    monkeypatch.setattr(poll_health_module, "_open_admin_transport", lambda: transport)
+    store = PollHealthStore(redis)
+    await add_runs(db_session, at=NOW - timedelta(minutes=30), ok=1, failed=9)
+
+    with caplog.at_level("ERROR"):
+        health = await _drive_to_degraded(db_session, store)
+
+    assert health.state is PollHealthState.DEGRADED
+    assert await store.read() == health, "вердикт записаний, хоч сповіщення й не дійшло"
+    assert transport.closed, "сесію треба закрити й після помилки"
+    assert any("сповістити адміна" in record.message for record in caplog.records)
+
+
+async def test_the_admin_is_told_when_the_notification_itself_is_the_news(
+    db_session: AsyncSession, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Навіть якщо сам `open_transport` кинув (немає токена) — сторож живий.
+
+    Реальний випадок: `TELEGRAM_ADMIN_CHAT_ID` задали, а `TELEGRAM_BOT_TOKEN` —
+    ні. `open_transport()` кидає ще до першої відправки, і ловити це треба там
+    само, де й помилку самої відправки.
+    """
+
+    def _no_token() -> None:
+        raise TelegramNotConfiguredError
+
+    monkeypatch.setattr(settings, "telegram_admin_chat_id", 424242)
+    monkeypatch.setattr(poll_health_module, "_open_admin_transport", _no_token)
+    store = PollHealthStore(redis)
+    await add_runs(db_session, at=NOW - timedelta(minutes=30), ok=1, failed=9)
+
+    health = await _drive_to_degraded(db_session, store)
+
+    assert health.state is PollHealthState.DEGRADED
+    assert await store.read() == health

@@ -43,13 +43,20 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.services.telemetry import poll_stats, share
+
+# ⚠️ Тільки для типів — справжній імпорт `app.telegram` звідси замикає коло
+# (див. `_open_admin_transport` нижче й шапку `app/telegram/messages.py`).
+if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
+    from app.telegram import TelegramTransport
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +266,7 @@ async def evaluate_poll_health(
     health = decide(previous, ok=stats.ok, total=stats.total, now=now)
     await store.write(health)
     _announce(previous, health)
+    await _wake_the_admin(previous, health)
     return health
 
 
@@ -301,3 +309,102 @@ def _announce(previous: PollHealth | None, health: PollHealth) -> None:
             health.ok,
             health.total,
         )
+
+
+#: Як відкрити транспорт Telegram і чим відправити. Окремі імена модуля — щоб
+#: тест підставляв свій транспорт одним `monkeypatch.setattr`, не піднімаючи
+#: aiogram і не маючи токена.
+#:
+#: ⚠️ Імпорт відкладений навмисно, а не з ліні: `app.telegram` у своєму
+#: `__init__` тягне `app.telegram.messages`, той — `app.notifications`, а далі
+#: коло замикається на `app.services` (докладно — в шапці
+#: `app/telegram/messages.py`). Імпорт на рівні цього модуля ламав би процес,
+#: який починає саме з `app.telegram`, — тобто бота.
+def _open_admin_transport() -> AbstractAsyncContextManager[TelegramTransport]:
+    from app.telegram import open_transport
+
+    return open_transport()
+
+
+async def _send_admin_message(transport: TelegramTransport, chat_id: int, text: str) -> None:
+    from app.telegram import TelegramMessage, TelegramSender
+
+    await TelegramSender(transport).send(chat_id, TelegramMessage(text))
+
+
+async def _wake_the_admin(previous: PollHealth | None, health: PollHealth) -> None:
+    """Розбудити адміна в Telegram — рівно на переході, в обидва боки.
+
+    Лог бачить той, хто в логи ходить; о третій ночі туди не ходить ніхто, і
+    третя умова критерію 3.2 («видно раніше, ніж перша скарга») трималася рівно
+    на тому, що хтось опитує `GET /health`. Ця ланка знімає це припущення.
+
+    **Тільки на переході** — тією самою логікою `became`, що й у `_announce`:
+    за добу простою в чаті було б 288 однакових повідомлень, і адмін вимкнув би
+    сповіщення від бота раніше, ніж полагодив причину. Повернення в `ok` теж
+    вартує рядка: без нього після тривоги неможливо дізнатися, чи ще горить,
+    інакше як пішовши дивитися самому.
+
+    ⚠️ Виняток звідси не виходить. Вердикт уже записаний у Redis, і `/health`
+    зі звітом покажуть його незалежно від того, чи доступний Telegram. Сторож,
+    який падає через недоступність каналу сповіщення, — гірший за сторожа без
+    каналу.
+    """
+    chat_id = settings.telegram_admin_chat_id
+    if chat_id is None:
+        return
+
+    text = _admin_notice(previous, health)
+    if text is None:
+        return
+
+    try:
+        # Транспорт відкривається на одне повідомлення й одразу закривається:
+        # сторож прокидається раз на кілька хвилин, тримати сесію між тіками
+        # ні до чого, а перехід трапляється й того рідше.
+        async with _open_admin_transport() as transport:
+            await _send_admin_message(transport, chat_id, text)
+    # Ловимо все навмисно: канал сповіщення не має права ламати сторож.
+    except Exception:
+        logger.exception("Не вдалося сповістити адміна (%s) про стан сторожа", chat_id)
+    else:
+        logger.info("Адмін (%s) сповіщений про перехід у стан %s", chat_id, health.state)
+
+
+def _admin_notice(previous: PollHealth | None, health: PollHealth) -> str | None:
+    """Текст службової довідки або `None`, якщо цей вердикт не варто нікому слати.
+
+    Розмітка HTML — та сама, що й у продуктових повідомленнях
+    (`app/telegram/transport.py`), і з тієї ж причини. Числа тут свої, тож
+    екранувати нема чого, але `<b>` без `parse_mode=HTML` показався б як текст.
+    """
+    became = previous is None or previous.state != health.state
+    if not became:
+        return None
+
+    rate = "—" if health.success_rate is None else f"{health.success_rate * 100:.1f}%"
+
+    if health.state is PollHealthState.DEGRADED:
+        return (
+            "🔴 <b>Сторож: походи в OLX деградували</b>\n"
+            f"Частка успішних: <b>{rate}</b> ({health.ok} з {health.total}) "
+            f"за останні {health.window_minutes} хв\n"
+            f"Поріг тривоги: {settings.poll_health_min_success_rate * 100:.0f}%\n"
+            "Перевір WAF і бекоф:\n"
+            "<code>docker compose exec api python scripts/telemetry_report.py --days 1</code>"
+        )
+
+    # Перехід у `ok` вартий рядка лише як «відпустило» — тобто після тривоги.
+    # Перший в житті стенду вердикт `ok` не новина: нікому ще не боліло.
+    if (
+        health.state is PollHealthState.OK
+        and previous is not None
+        and (previous.state is PollHealthState.DEGRADED)
+    ):
+        return (
+            "🟢 <b>Сторож: походи в OLX відновилися</b>\n"
+            f"Частка успішних: <b>{rate}</b> ({health.ok} з {health.total}) "
+            f"за останні {health.window_minutes} хв"
+        )
+
+    return None
