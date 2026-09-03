@@ -118,7 +118,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   Telegram — `apps/api/app/telegram/messages.py:238` (`_price_lines`).
   Джерело обох чисел одне на три канали —
   `apps/api/app/channels/base.py:90` (поле `price_drop` у події).
-- **Перевірка:** `tests/test_email_messages.py:442`,
+- **Перевірка:** `tests/test_email_messages.py:450`,
   `tests/test_webpush_crypto.py:391`, `tests/test_telegram_messages.py:311`;
   наскрізно, від події до листа й push, —
   `tests/test_email_channel.py:405` і `tests/test_webpush_channel.py:702`.
