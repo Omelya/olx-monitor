@@ -72,11 +72,11 @@ jobs:
       - name: mypy
         run: uv run mypy
 
-      # Тести самого інструменту (`tests/test_check_doc_anchors.py`, 36 штук)
+      # Тести самого інструменту (`tests/test_check_doc_anchors.py`, 38 штук)
       # їдуть у джобі test-api — вони під `testpaths = ["tests"]` і збираються
       # звичайним `uv run pytest`. Перевірено: `pytest --collect-only -q` дає
-      # `tests/test_check_doc_anchors.py: 36`, скіпів нема (два `skipif` на
-      # рядках 521 і 547 умовні — по `shutil.which("git")`, а git на раннері є).
+      # `tests/test_check_doc_anchors.py: 38`, скіпів нема (два `skipif` на
+      # рядках 560 і 586 умовні — по `shutil.which("git")`, а git на раннері є).
       #
       # Але тести інструменту — це не звірка документації. Досі `docs/` не
       # перевіряв ніхто: скрипт існував, тести на нього йшли, а самі якорі
@@ -95,6 +95,88 @@ jobs:
       # існування цілі — вона детермінована й або зелена, або ні.
       - name: Якорі в docs/ ведуть у наявні рядки
         run: uv run python scripts/check_doc_anchors.py --dead-only
+
+  # ───────────────────────────── docs-drift ──────────────────────────────
+  # Друга половина перевірки якорів — та, що ловить ЗСУНУТІ, а не биті.
+  #
+  # Навіщо окремо від lint-api. Перевірка існування (`--dead-only`, крок вище)
+  # три хвилі поспіль давала «битих 0» на десятках зсунутих: 65, потім 6, потім
+  # 75. Файли не вкоротшали, тому жоден якір не помер — вони просто показують
+  # не той рядок. Ловить це лише `--since`, а він за побудовою лишає частину
+  # випадків людині (`ПЕРЕПИСАНО`, `НЕОДНОЗНАЧНО`) і тому гейтом бути не може.
+  #
+  # Звідси `continue-on-error: true`: джоба НЕ блокує мердж. Її єдина робота —
+  # щоб число зсунутих було видно в кожному PR, а не лишалось ритуалом, про
+  # який згадують раз на хвилю. Червоною вона теж не буває — жовтою.
+  #
+  # Чому не кроком у lint-api: `--since` потрібна вся історія (fetch-depth: 0),
+  # а тягнути її в джобу-гейт заради непроблокувального попередження — платити
+  # часом кожного PR. `continue-on-error` теж діє на джобу цілком: у lint-api
+  # він або зняв би гейт із ruff/mypy, або (на рівні кроку) сховав саме те, що
+  # має бути видно.
+  #
+  # База береться з події, а не зашита: PR у цьому репозиторії відкривають і в
+  # main, і в stage, і в dev. Під `workflow_call` (deploy.yml, push у main)
+  # події pull_request немає — порівнювати нема з чим, тому джоба пропускається
+  # цілком: там зсув уже змерджений, попереджати пізно.
+  docs-drift:
+    name: docs-drift (попередження)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Порівняння йде з merge-base, тобто потрібні обидві гілки цілком.
+          fetch-depth: 0
+
+      - name: Встановити uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Встановити Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      # Скрипт — сама стандартна бібліотека (див. його докстрінг), тож
+      # `uv sync` тут не потрібен: інтерпретатора досить.
+
+      - name: "Скільки якорів у docs/ зсунулось (не гейт)"
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+
+          # `actions/checkout` лишає базову гілку тільки як remote-ref.
+          base=$(git merge-base "origin/$BASE_REF" HEAD)
+          echo "▸ база порівняння: origin/$BASE_REF @ $base"
+
+          # Код виходу тут НЕ вирок: у `docs/` є самоцитування (роадмап 7.9,
+          # пп. 19/24 — проза ПРО якорі), через які `--since` по всій теці
+          # завжди повертає 1. Читають список, а не код. Гейтом лишається
+          # `--dead-only` у lint-api.
+          uv run --no-project python scripts/check_doc_anchors.py --dead-only --since "$base" \
+            | tee "$RUNNER_TEMP/drift.txt" || true
+
+          # Останній рядок — підсумок ("якорів: N, ..., зсунутих: M").
+          # Виносимо його в summary PR, щоб не доводилось розгортати лог.
+          {
+            echo "### Зсув якорів у \`docs/\` проти \`origin/$BASE_REF\`"
+            echo
+            echo '```'
+            tail -n 2 "$RUNNER_TEMP/drift.txt"
+            echo '```'
+            echo
+            echo "Це **попередження**, а не гейт: частину випадків (\`ПЕРЕПИСАНО\`," \
+                 "\`НЕОДНОЗНАЧНО\`, \`ДІАПАЗОН\`) скрипт свідомо лишає людині."
+            echo "Полагодити механічну частину:" \
+                 "\`python apps/api/scripts/check_doc_anchors.py --since \\\$(git merge-base origin/$BASE_REF HEAD) --fix\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   test-api:
     name: test-api

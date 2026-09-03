@@ -495,6 +495,45 @@ def test_fix_never_renumbers_a_range(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert (tree / "docs/doc.md").read_text(encoding="utf-8") == doc
 
 
+def test_a_moved_range_says_out_loud_that_it_stays_for_a_human(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Вирок той самий, що й був, — інакше про нього сказано.
+
+    `--fix` діапазон не чіпає (тест вище), і в підсумку «полагоджено N із M»
+    такий якір досі мовчки лежав в одній купі з ПЕРЕПИСАНО. Різниця істотна:
+    там потрібне око, тут — руки.
+    """
+    doc = "Схема (`filter.py:1-2`).\n"
+    tree = build(tmp_path, {"doc.md": doc}, {"apps/api/app/schemas/filter.py": "x\na\nb\n"})
+    use_revision(
+        monkeypatch, tree, {"docs/doc.md": doc, "apps/api/app/schemas/filter.py": "a\nb\n"}
+    )
+
+    assert checker.main(["docs/doc.md", "--dead-only", "--since", "старе"], root=tree) == 1
+
+    printed = capsys.readouterr().out
+    assert "ПЕРЕЇХАВ: 1 → 2" in printed
+    assert "ДІАПАЗОН" in printed
+
+
+def test_a_moved_single_line_is_not_marked_as_a_range(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Позначка стоїть рівно на діапазонах, а не на кожному переїзді."""
+    doc = "Схема (`filter.py:1`).\n"
+    tree = build(tmp_path, {"doc.md": doc}, {"apps/api/app/schemas/filter.py": "x\na\nb\n"})
+    use_revision(
+        monkeypatch, tree, {"docs/doc.md": doc, "apps/api/app/schemas/filter.py": "a\nb\n"}
+    )
+
+    assert checker.main(["docs/doc.md", "--dead-only", "--since", "старе"], root=tree) == 1
+
+    printed = capsys.readouterr().out
+    assert "ПЕРЕЇХАВ: 1 → 2" in printed
+    assert "ДІАПАЗОН" not in printed
+
+
 def test_fix_never_touches_a_link_outside_backticks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

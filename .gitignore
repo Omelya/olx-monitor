@@ -31,7 +31,14 @@ next-env.d.ts
 # Зразки, які треба зберегти, лежать у docs/olx-api/samples/ — вони в git.
 docs/olx-api/.cache/
 apps/api/.probe-cache/
-apps/e2e/screenshots/
+
+# ────────────────────────────── Скріншоти ────────────────────────────────
+# Кадри Playwright і NightWorker: їх перезнімає кожен прогін, у git їм нема
+# чого робити. Ігноруються саме PNG, а не тека: в `apps/e2e/screenshots/`
+# поруч із кадрами лежать `theme-shots.mjs` і `watch-shots.mjs` — це разові
+# скрипти зйомки (запускаються руками через `docker compose run --rm e2e node
+# screenshots/<файл>.mjs`), і вони мають лишатись під версією.
+apps/e2e/screenshots/*.png
 .nightworker-screenshots/
 
 # ───────────────────────────────── IDE ───────────────────────────────────
