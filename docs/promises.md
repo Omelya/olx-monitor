@@ -219,7 +219,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 Найменший інтервал, який можна поставити фільтру, — **180 секунд**.
 
-- **Код:** `apps/api/app/core/config.py:599`
+- **Код:** `apps/api/app/core/config.py:606`
   (`min_check_interval_seconds = 180`); межа заходить у схему як `ge` —
   `apps/api/app/schemas/filter.py:454` (`CheckInterval`), і в текст для
   користувача — `apps/api/app/api/routes/filters.py:115`. Значення за
@@ -253,18 +253,18 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 речення виду «ми повідомляємо за N хвилин» обіцяє чужу величину як свою.
 
 **Чому полицю варто називати вголос.** Інтервал перевірки — головна вісь
-тарифікації в цієї категорії сервісів (`docs/competitors.md:426`), і за
+тарифікації в цієї категорії сервісів (`docs/competitors.md:428`), і за
 п'ятихвилинну полицю там беруть $35–50: Distill $35
-(`docs/competitors.md:269`), Visualping $35 (`docs/competitors.md:270`),
-Wachete ~$50 (`docs/competitors.md:271`). У Sniping Tool наші 180 с лягають
+(`docs/competitors.md:271`), Visualping $35 (`docs/competitors.md:272`),
+Wachete ~$50 (`docs/competitors.md:273`). У Sniping Tool наші 180 с лягають
 між тарифами Starter €9 (15 хв) і Pro €19 (1 хв) —
-`docs/competitors.md:306`. Ми віддаємо цю полицю безкоштовно й ніде про це не
+`docs/competitors.md:308`. Ми віддаємо цю полицю безкоштовно й ніде про це не
 пишемо.
 
 ⚠️ **Це чужі цифри, не наш вимір**, і вони різної якості: прайс Sniping Tool
-перевірений першоджерелом (`docs/competitors.md:896`), а Wachete — ні,
+перевірений першоджерелом (`docs/competitors.md:898`), а Wachete — ні,
 офіційна таблиця рендериться JS і огляди розходяться на 5–10 %
-(`docs/competitors.md:914`). Тому в продуктовому тексті вони можуть стояти
+(`docs/competitors.md:916`). Тому в продуктовому тексті вони можуть стояти
 поруч із нашою полицею як орієнтир ринку, але не як наше твердження про
 конкурента.
 
@@ -346,8 +346,8 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 свідомо консервативний режим походу, і всі три числа — конфіг, а не тимчасове
 обмеження, яке колись «оптимізують»:
 
-- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:599`;
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:626`
+- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:606`;
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:633`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).
@@ -378,5 +378,5 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
   працює кожні 5 хвилин і кладе вердикт у `GET /health`
   (`apps/api/app/services/poll_health.py`), але **нікого не сповіщає**: на
   перехід у `degraded` є лише `logger.error`
-  (`apps/api/app/services/poll_health.py:277`). Тобто обіцянка трималася б на
+  (`apps/api/app/services/poll_health.py:285`). Тобто обіцянка трималася б на
   тому, що хтось опитує `/health` (`docs/roadmap.md`, розділ 7.9, п. 11).
