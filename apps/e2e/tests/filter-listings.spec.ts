@@ -200,3 +200,91 @@ test.describe("Стрічка фільтра: порожній стан", () => 
     await expect(page.getByText(/Фільтр вимкнено/)).toBeVisible();
   });
 });
+
+test.describe("Стрічка фільтра: вигляд списку", () => {
+  /**
+   * 🔴 **Регресія: вигляд переставав перемикатися після кількох кліків.**
+   *
+   * Вигляд жив у двох місцях одночасно: перемикач тримав його в
+   * `useOptimistic`, а сама стрічка малювалася з серверного пропса. Сходилися
+   * вони лише тоді, коли ререндер після `revalidatePath` встигав приїхати до
+   * кінця переходу. На третьому-п'ятому швидкому перемиканні не встигав:
+   * `PATCH /me/preferences` ішов, а список лишався в старому вигляді.
+   *
+   * Тому тест тисне **багато разів поспіль і без пауз** — одне-два перемикання
+   * проходили й до виправлення. Перевіряється саме розкладка стрічки, а не
+   * лише підсвічена кнопка: поламані були якраз не синхронні між собою.
+   */
+  test("вигляд перемикається скільки завгодно разів поспіль", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const filter = await createFilter(account, "Фільтр із виглядом", { query: "ноутбук" });
+    await seedFilterListing({ filterId: filter.id, title: "Оголошення у вигляді", price: 2500 });
+
+    await page.goto(`/filters/${filter.id}/listings`);
+
+    const list = page.getByRole("radio", { name: "Списком" });
+    const grid = page.getByRole("radio", { name: "Плиткою" });
+    // Плитка — єдине, що відрізняє розкладку стрічки в DOM (`listing-feed.tsx`).
+    const feed = page.getByRole("list").filter({ has: page.getByRole("heading") });
+
+    // Дефолт із профілю — рядками.
+    await expect(list).toHaveAttribute("aria-checked", "true");
+    await expect(feed).not.toHaveClass(/grid-cols-2/);
+
+    /**
+     * Розкладка стрічки **в тому ж кадрі**, що й підсвічена кнопка.
+     *
+     * ⚠️ Читається через `getAttribute`, а не через `expect(...).toHaveClass`,
+     * і це принципово: `expect` тут сам перечікує до 20 секунд, і поламана
+     * версія на ньому проходила — серверна ревалідація за цей час встигала
+     * приїхати й полагодити картинку заднім числом. Людина ж бачить рівно те,
+     * що на екрані одразу після кліку.
+     */
+    const layoutNow = async () => {
+      const [checkedGrid, className] = await Promise.all([
+        grid.getAttribute("aria-checked"),
+        feed.getAttribute("class"),
+      ]);
+      return {
+        button: checkedGrid === "true" ? "grid" : "list",
+        feed: (className ?? "").includes("grid-cols-2") ? "grid" : "list",
+      };
+    };
+
+    // Саме на третьому-п'ятому перемиканні вигляд і «залипав», тож кліків
+    // свідомо більше, і між ними немає жодної паузи.
+    for (let i = 0; i < 8; i += 1) {
+      await grid.click();
+      expect(await layoutNow(), `плитка, клік ${i}`).toEqual({ button: "grid", feed: "grid" });
+
+      await list.click();
+      expect(await layoutNow(), `список, клік ${i}`).toEqual({ button: "list", feed: "list" });
+    }
+  });
+
+  test("обраний вигляд лишається після перезавантаження", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Фільтр із памʼяттю", { query: "ноутбук" });
+    await seedFilterListing({ filterId: filter.id, title: "Оголошення в памʼяті", price: 3500 });
+
+    await page.goto(`/filters/${filter.id}/listings`);
+
+    await page.getByRole("radio", { name: "Плиткою" }).click();
+    await expect(page.getByRole("radio", { name: "Плиткою" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    // Вибір їде в профіль (`PATCH /me/preferences`), тож переживає не лише
+    // перезавантаження, а й будь-яку іншу сторінку зі списком.
+    await page.reload();
+    await expect(page.getByRole("radio", { name: "Плиткою" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await expect(page.getByRole("list").filter({ has: page.getByRole("heading") })).toHaveClass(
+      /grid-cols-2/,
+    );
+  });
+});

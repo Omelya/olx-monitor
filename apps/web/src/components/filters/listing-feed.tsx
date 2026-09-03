@@ -6,7 +6,7 @@ import { ListingCard } from "@/components/filters/listing-card";
 import { Button } from "@/components/ui/button";
 import type { FilterListingRead } from "@/lib/api/types";
 import type { FilterListingsResult } from "@/lib/filters/listings-contract";
-import { DEFAULT_LIST_VIEW, type ListView } from "@/lib/listings/view";
+import { useListView } from "@/lib/listings/view-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -33,15 +33,16 @@ export function ListingFeed({
   filterId,
   initialItems,
   initialCursor,
-  view = DEFAULT_LIST_VIEW,
 }: {
   filterId: number;
   initialItems: FilterListingRead[];
   /** Курсор на другу порцію. `null` — стрічка скінчилася на першій. */
   initialCursor: string | null;
-  /** Вигляд із профілю. Приходить із сервера, тож перший кадр уже правильний. */
-  view?: ListView;
 }) {
+  // Вигляд береться з контексту, а не з пропса, щоб стрічка й перемикач
+  // перемальовувалися з одного значення в одному кадрі
+  // (`lib/listings/view-context.tsx`).
+  const { view } = useListView();
   const [items, setItems] = useState(initialItems);
   const [cursor, setCursor] = useState(initialCursor);
   const [isLoading, setLoading] = useState(false);

@@ -17,6 +17,7 @@ import {
   listFilterListings,
 } from "@/lib/filters/data";
 import { summarizeParams } from "@/lib/filters/params";
+import { ListViewProvider } from "@/lib/listings/view-context";
 import { FILTERS_ROUTE, filterRoute } from "@/lib/routes";
 
 export const metadata: Metadata = { title: "Оголошення фільтра — OLX Monitor" };
@@ -124,22 +125,26 @@ export default async function FilterListingsPage({ params }: { params: Promise<{
       {items.length === 0 ? (
         <ListingsEmptyState filterId={filter.id} isActive={filter.is_active} />
       ) : (
-        <>
+        /*
+          Провайдер обіймає і перемикач, і стрічку: вигляд у них спільний, і
+          саме тому перемикання не залежить від того, чи встиг доїхати
+          серверний ререндер (`lib/listings/view-context.tsx`).
+        */
+        <ListViewProvider initialView={listView}>
           {/*
             Перемикач стоїть над самою стрічкою, а не в налаштуваннях: вигляд
             обирають, дивлячись на список, і йти за цим у інше місце ніхто не
             піде. Вибір при цьому все одно їде в профіль, тож діє всюди.
           */}
           <div className="flex justify-end">
-            <ViewSwitch view={listView} />
+            <ViewSwitch />
           </div>
           <ListingFeed
             filterId={filter.id}
             initialItems={items}
             initialCursor={nextCursor ?? null}
-            view={listView}
           />
-        </>
+        </ListViewProvider>
       )}
     </div>
   );

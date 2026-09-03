@@ -18,7 +18,7 @@ import { type ListView } from "@/lib/listings/view";
  * найдешевша можлива дія в застосунку: він уже перемалював список локально, і
  * якщо запис у профіль не доїхав, показувати екран помилки означало б зламати
  * взаємодію, яка з погляду людини щойно вдалася. Клієнт лише відкочує локальний
- * стан, коли `ok: false` (`components/listings/view-switch.tsx`).
+ * стан, коли `ok: false` (`lib/listings/view-context.tsx`).
  */
 export async function saveListViewAction(view: ListView): Promise<{ ok: boolean }> {
   const result = await apiMutate((client) =>
@@ -32,6 +32,12 @@ export async function saveListViewAction(view: ListView): Promise<{ ok: boolean 
   // Вигляд читає кожна сторінка зі списком оголошень, тож оновлюємо весь
   // авторизований каркас, а не один шлях: інакше стрічка фільтра лишалася б у
   // старому вигляді після перемикання в історії.
+  //
+  // ⚠️ Це відповідає лише за **наступні відкриття** сторінки — щоб клієнтський
+  // Router Cache не віддав старий вигляд на «назад»/«вперед». Поточний екран
+  // перемальовує клієнтський стан (`lib/listings/view-context.tsx`), і чекати
+  // на цю ревалідацію він не має права: саме така залежність і ламала
+  // перемикання на третьому-п'ятому кліку.
   revalidatePath("/", "layout");
   return { ok: true };
 }

@@ -1,11 +1,10 @@
 "use client";
 
 import { LayoutGridIcon, ListIcon } from "lucide-react";
-import { useOptimistic, useTransition } from "react";
 
 import { cn } from "@/lib/utils";
 import { LIST_VIEWS, type ListView } from "@/lib/listings/view";
-import { saveListViewAction } from "@/lib/listings/view-actions";
+import { useListView } from "@/lib/listings/view-context";
 
 const VIEW_LABELS: Record<ListView, string> = {
   list: "Списком",
@@ -24,35 +23,25 @@ const VIEW_ICONS: Record<ListView, typeof ListIcon> = {
  * `localStorage`: обіцянка звучить як «обрав плитку — завжди бачиш плитку», а
  * `localStorage` живе рівно в одному браузері.
  *
- * **Перемальовується одразу, зберігається потім.** `useOptimistic` показує
- * новий вигляд у тому ж кадрі, що й клік, а серверна дія їде слідом; поки вона
- * в дорозі, кнопки не блокуються. Чекати на відповідь тут не можна: людина
- * перемикає вигляд, щоб побачити список іншим, і затримка в пів секунди на
- * кожен клік перетворила б це на найповільнішу дію в застосунку.
+ * **Перемальовується одразу, зберігається потім.** І перемикач, і сама стрічка
+ * читають той самий вигляд із `ListViewProvider`
+ * (`lib/listings/view-context.tsx`), тож новий вигляд видно в тому ж кадрі, що
+ * й клік, а серверна дія їде слідом; поки вона в дорозі, кнопки не блокуються.
+ * Чекати на відповідь тут не можна: людина перемикає вигляд, щоб побачити
+ * список іншим, і затримка в пів секунди на кожен клік перетворила б це на
+ * найповільнішу дію в застосунку.
  *
- * Якщо запис не вдався, React сам відкотить оптимістичне значення до того, що
- * прийшло пропсом, — тобто перемикач повернеться в стан, який справді
- * збережений. Окремого повідомлення про помилку тут немає навмисно: вигляд
- * списку не варт того, щоб перебивати людині роботу тостом.
+ * ⚠️ Свого стану компонент **не тримає навмисно**. Коли вигляд жив тут у
+ * `useOptimistic`, а стрічка малювалася з серверного пропса, швидкі
+ * перемикання розсинхронізовували їх: оптимістичне значення React скидав по
+ * завершенні переходу, а новий пропс ще не приїхав із ревалідації. Одне
+ * джерело правди в контексті прибирає цю гонку як клас.
  *
  * Це `radiogroup`, а не дві кнопки: варіанти взаємовиключні, і саме так
  * скрінрідер прочитає «обрано 1 з 2», а стрілки перемкнуть вигляд з клавіатури.
  */
-export function ViewSwitch({ view }: { view: ListView }) {
-  const [optimisticView, setOptimisticView] = useOptimistic(view);
-  const [, startTransition] = useTransition();
-
-  const select = (next: ListView) => {
-    if (next === optimisticView) {
-      return;
-    }
-    // `useOptimistic` дозволено чіпати лише всередині переходу — інакше React
-    // не має до чого прив'язати відкат.
-    startTransition(async () => {
-      setOptimisticView(next);
-      await saveListViewAction(next);
-    });
-  };
+export function ViewSwitch() {
+  const { view, select } = useListView();
 
   return (
     <div
@@ -62,7 +51,7 @@ export function ViewSwitch({ view }: { view: ListView }) {
     >
       {LIST_VIEWS.map((value) => {
         const Icon = VIEW_ICONS[value];
-        const isActive = value === optimisticView;
+        const isActive = value === view;
         return (
           <button
             key={value}
