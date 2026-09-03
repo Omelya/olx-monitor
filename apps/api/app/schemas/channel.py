@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
-from app.models import EMAIL_MAX_LENGTH, ChannelType
+from app.models import EMAIL_MAX_LENGTH, ChannelType, DeliveryFailure, DeliveryStatus
 
 #: Стеля довжини endpoint-а підписки. У Chrome це ~200 символів, у Firefox
 #: менше; 2000 — з великим запасом і водночас захист від того, щоб у JSONB
@@ -20,6 +20,61 @@ _ENDPOINT_MAX_LENGTH = 2000
 Base64UrlKey = Annotated[
     str, StringConstraints(min_length=16, max_length=256, strip_whitespace=True)
 ]
+
+
+class ChannelDeliveryState(BaseModel):
+    """Остання спроба доставки в цей канал — «мій приймач живий?».
+
+    Зріз з `notification_deliveries`, а не колонки на самому каналі: денормалізовані
+    `last_*` довелося б підтримувати на кожному шляху відправки, а тут це один
+    індексний пошук за `ix_notification_deliveries_channel_id`. Копія стану в цьому
+    репозиторії вже ставала боргом (`docs/roadmap.md`, 7.26 п. 4).
+
+    ⚠️ **Тексту помилки тут немає — з тієї ж причини, що й у
+    `NotificationDeliveryRead`.** У `notification_deliveries.error` лежить сирий
+    рядок від чужого сервісу (відповідь приймача разом із її кодом, відмова релея),
+    і назовні він називав би провайдера й подробиці нашої конфігурації. Причина
+    віддається машиночитним `failure`; тексти живуть у логах.
+
+    **Спроби, яких тут не видно.** Коли приймач просить зачекати (429) або канал
+    упирається в стелю проходу, доставка лишається `pending` і сліду не залишає —
+    `app/services/delivery.py` відкочує транзакцію. Тому `status = "pending"` тут
+    читається як «в черзі, ще не пробували», а не як «пробували й не вийшло».
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "status": "sent",
+                    "failure": None,
+                    "attempted_at": "2026-08-13T18:30:00Z",
+                    "sent_at": "2026-08-13T18:30:04Z",
+                }
+            ]
+        }
+    )
+
+    status: DeliveryStatus = Field(
+        description="`pending` — у черзі, `sent` — доставлено, `failed` — не вдалося",
+        examples=[DeliveryStatus.SENT],
+    )
+    failure: DeliveryFailure | None = Field(
+        default=None,
+        description=("Причина невдачі, машиночитно. `null` — доставка вдалася або ще в черзі."),
+        examples=[DeliveryFailure.SEND_FAILED],
+    )
+    attempted_at: datetime = Field(
+        description=(
+            "Коли доставку поставили в чергу (UTC) — `created_at` рядка доставки. "
+            "Саме за ним обирається «остання», і саме він відповідає на «коли», "
+            "коли доставка впала: `sent_at` у невдалої завжди `null`."
+        )
+    )
+    sent_at: datetime | None = Field(
+        default=None,
+        description="Коли доставили (UTC). `null` — доставка ще в черзі або не вдалася.",
+    )
 
 
 class NotificationChannelRead(BaseModel):
@@ -43,6 +98,12 @@ class NotificationChannelRead(BaseModel):
                     "telegram_username": "vlad",
                     "linked_at": "2026-08-13T18:30:00Z",
                     "created_at": "2026-08-13T18:30:00Z",
+                    "last_delivery": {
+                        "status": "sent",
+                        "failure": None,
+                        "attempted_at": "2026-08-14T09:15:00Z",
+                        "sent_at": "2026-08-14T09:15:02Z",
+                    },
                 }
             ]
         }
@@ -92,6 +153,18 @@ class NotificationChannelRead(BaseModel):
         description="Коли прив'язку завершено (UTC): `/start` у Telegram або підтвердження пошти",
     )
     created_at: datetime = Field(description="Коли канал створено (UTC)")
+    last_delivery: ChannelDeliveryState | None = Field(
+        default=None,
+        description=(
+            "Остання спроба доставки в цей канал. `null` — у канал ще нічого не "
+            "надсилали (щойно підключений), і це **не** ознака поломки.\n\n"
+            "Разом з `is_active` відповідає на «мій приймач живий?»: `is_active` "
+            "каже, чи вимкнув сервіс канал остаточно, а це — чим скінчилася "
+            "остання спроба. Канал буває активним і з невдалою останньою "
+            "доставкою: вимикає його лише відмова «мене більше немає» (410 у "
+            "вебхука, блокування бота, протухла підписка)."
+        ),
+    )
 
 
 class TelegramLinkRead(BaseModel):

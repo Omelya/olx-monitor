@@ -1275,6 +1275,54 @@ export interface components {
       level: number;
     };
     /**
+     * ChannelDeliveryState
+     * @description Остання спроба доставки в цей канал — «мій приймач живий?».
+     *
+     *     Зріз з `notification_deliveries`, а не колонки на самому каналі: денормалізовані
+     *     `last_*` довелося б підтримувати на кожному шляху відправки, а тут це один
+     *     індексний пошук за `ix_notification_deliveries_channel_id`. Копія стану в цьому
+     *     репозиторії вже ставала боргом (`docs/roadmap.md`, 7.26 п. 4).
+     *
+     *     ⚠️ **Тексту помилки тут немає — з тієї ж причини, що й у
+     *     `NotificationDeliveryRead`.** У `notification_deliveries.error` лежить сирий
+     *     рядок від чужого сервісу (відповідь приймача разом із її кодом, відмова релея),
+     *     і назовні він називав би провайдера й подробиці нашої конфігурації. Причина
+     *     віддається машиночитним `failure`; тексти живуть у логах.
+     *
+     *     **Спроби, яких тут не видно.** Коли приймач просить зачекати (429) або канал
+     *     упирається в стелю проходу, доставка лишається `pending` і сліду не залишає —
+     *     `app/services/delivery.py` відкочує транзакцію. Тому `status = "pending"` тут
+     *     читається як «в черзі, ще не пробували», а не як «пробували й не вийшло».
+     * @example {
+     *       "attempted_at": "2026-08-13T18:30:00Z",
+     *       "sent_at": "2026-08-13T18:30:04Z",
+     *       "status": "sent"
+     *     }
+     */
+    ChannelDeliveryState: {
+      /**
+       * @description `pending` — у черзі, `sent` — доставлено, `failed` — не вдалося
+       * @example sent
+       */
+      status: components["schemas"]["DeliveryStatus"];
+      /**
+       * @description Причина невдачі, машиночитно. `null` — доставка вдалася або ще в черзі.
+       * @example send_failed
+       */
+      failure?: components["schemas"]["DeliveryFailure"] | null;
+      /**
+       * Attempted At
+       * Format: date-time
+       * @description Коли доставку поставили в чергу (UTC) — `created_at` рядка доставки. Саме за ним обирається «остання», і саме він відповідає на «коли», коли доставка впала: `sent_at` у невдалої завжди `null`.
+       */
+      attempted_at: string;
+      /**
+       * Sent At
+       * @description Коли доставили (UTC). `null` — доставка ще в черзі або не вдалася.
+       */
+      sent_at?: string | null;
+    };
+    /**
      * ChannelTestResult
      * @description Відповідь `POST /channels/{channel_id}/test`.
      * @example {
@@ -2271,6 +2319,11 @@ export interface components {
      *       "created_at": "2026-08-13T18:30:00Z",
      *       "id": 3,
      *       "is_active": true,
+     *       "last_delivery": {
+     *         "attempted_at": "2026-08-14T09:15:00Z",
+     *         "sent_at": "2026-08-14T09:15:02Z",
+     *         "status": "sent"
+     *       },
      *       "linked_at": "2026-08-13T18:30:00Z",
      *       "telegram_chat_id": 123456789,
      *       "telegram_username": "vlad",
@@ -2338,6 +2391,12 @@ export interface components {
        * @description Коли канал створено (UTC)
        */
       created_at: string;
+      /**
+       * @description Остання спроба доставки в цей канал. `null` — у канал ще нічого не надсилали (щойно підключений), і це **не** ознака поломки.
+       *
+       *     Разом з `is_active` відповідає на «мій приймач живий?»: `is_active` каже, чи вимкнув сервіс канал остаточно, а це — чим скінчилася остання спроба. Канал буває активним і з невдалою останньою доставкою: вимикає його лише відмова «мене більше немає» (410 у вебхука, блокування бота, протухла підписка).
+       */
+      last_delivery?: components["schemas"]["ChannelDeliveryState"] | null;
     };
     /**
      * NotificationDeliveryRead
@@ -4312,7 +4371,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Конфлікт стану ресурсу */
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
       409: {
         headers: {
           [name: string]: unknown;
@@ -4329,7 +4388,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Дані не пройшли валідацію */
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
       422: {
         headers: {
           [name: string]: unknown;
@@ -5200,6 +5259,91 @@ export interface operations {
       };
     };
   };
+  list_filter_listings: {
+    parameters: {
+      query?: {
+        /** @description Курсор із `next_cursor` попередньої відповіді. Без нього віддається початок стрічки. Непрозорий рядок — розбирати його на клієнті не можна. */
+        cursor?: string | null;
+        /** @description Скільки оголошень повернути */
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        /** @description Ідентифікатор фільтра */
+        filter_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FilterListingPage"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   list_watches: {
     parameters: {
       query?: never;
@@ -5604,91 +5748,6 @@ export interface operations {
         };
       };
       /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          /**
-           * @example {
-           *       "error": {
-           *         "code": "validation_error",
-           *         "message": "Дані не пройшли валідацію",
-           *         "details": [
-           *           {
-           *             "field": "params",
-           *             "message": "price_from не може бути більшим за price_to"
-           *           }
-           *         ]
-           *       }
-           *     }
-           */
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-    };
-  };
-  list_filter_listings: {
-    parameters: {
-      query?: {
-        /** @description Курсор із `next_cursor` попередньої відповіді. Без нього віддається початок стрічки. Непрозорий рядок — розбирати його на клієнті не можна. */
-        cursor?: string | null;
-        /** @description Скільки оголошень повернути */
-        limit?: number;
-      };
-      header?: never;
-      path: {
-        /** @description Ідентифікатор фільтра */
-        filter_id: number;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["FilterListingPage"];
-        };
-      };
-      /** @description Токен відсутній, прострочений або відкликаний */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          /**
-           * @example {
-           *       "error": {
-           *         "code": "unauthorized",
-           *         "message": "Токен недійсний або прострочений"
-           *       }
-           *     }
-           */
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Ресурс не знайдено */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          /**
-           * @example {
-           *       "error": {
-           *         "code": "filter_not_found",
-           *         "message": "Фільтр не знайдено"
-           *       }
-           *     }
-           */
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Дані не пройшли валідацію */
       422: {
         headers: {
           [name: string]: unknown;

@@ -39,6 +39,7 @@ from app.api.deps import (
 from app.core.config import settings
 from app.core.errors import error_responses
 from app.schemas.channel import (
+    ChannelDeliveryState,
     ChannelTestResult,
     EmailChannelCreate,
     EmailConfirmationRead,
@@ -58,6 +59,7 @@ from app.services.channels import (
     ChannelView,
     EmailConfirmationExpiredError,
     EmailConfirmationNotFoundError,
+    LastDelivery,
     WebhookUnavailableError,
     WebPushSubscription,
     WebPushSubscriptionInvalidError,
@@ -105,11 +107,19 @@ _VERIFIED_NOTE = (
     response_model=list[NotificationChannelRead],
     summary="Список своїх каналів сповіщень",
     description=(
-        "Тільки канали власника токена. Працюють усі три типи: `telegram`, "
-        "`email` і `webpush`.\n\n"
+        "Тільки канали власника токена. Працюють усі чотири типи: `telegram`, "
+        "`email`, `webpush` і `webhook`.\n\n"
         "Каналів `webpush` у людини стільки, скільки браузерів вона підписала: "
         "підписка прив'язана до конкретного браузера, і `endpoint` у відповіді "
-        "дозволяє впізнати серед них поточний."
+        "дозволяє впізнати серед них поточний.\n\n"
+        "**`last_delivery` відповідає на «мій приймач живий?»** — чим скінчилася "
+        "остання спроба доставки в цей канал. `is_active` на це не відповідає: "
+        "канал гасне лише на остаточній відмові (410 у вебхука, блокування бота, "
+        "протухла підписка), а приймач, який падає з 500, лишає канал активним і "
+        "мовчки нічого не доставляє. `null` — у канал ще нічого не слали.\n\n"
+        "Зріз коштує один індексний пошук на весь список "
+        "(`ix_notification_deliveries_channel_id`), тому окремого маршрута під "
+        "нього немає: сторінка каналів обходиться тим самим одним запитом."
     ),
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
 )
@@ -142,6 +152,24 @@ def _to_read(view: ChannelView) -> NotificationChannelRead:
         webhook_url=webhook.url if webhook else None,
         linked_at=view.linked_at,
         created_at=view.channel.created_at,
+        last_delivery=_to_delivery_state(view.last_delivery),
+    )
+
+
+def _to_delivery_state(last: LastDelivery | None) -> ChannelDeliveryState | None:
+    """Остання доставка → поле відповіді. `None` лишається `None`.
+
+    Окрема функція, а не `model_validate`, з тієї ж причини, що й `_to_read`
+    поруч: схема збирається полем за полем, тож нове поле в `LastDelivery` не
+    протікає в API само собою.
+    """
+    if last is None:
+        return None
+    return ChannelDeliveryState(
+        status=last.status,
+        failure=last.failure,
+        attempted_at=last.attempted_at,
+        sent_at=last.sent_at,
     )
 
 

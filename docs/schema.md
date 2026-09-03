@@ -654,6 +654,12 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 `ix_notifications_listing_id`, `ix_notifications_watch_id`,
 `ix_notification_deliveries_channel_id`.
 
+Останній із них — уже не тільки FK: `GET /channels` бере ним останню доставку
+кожного каналу (`last_delivery`), щоб картка каналу могла відповісти «мій
+приймач живий?». Тому денормалізованих `last_*` на `notification_channels`
+немає й не потрібно: зріз коштує один індексний пошук, а копія стану вимагала б
+підтримки на кожному шляху відправки.
+
 ---
 
 ## Обґрунтування рішень

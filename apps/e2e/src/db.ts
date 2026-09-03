@@ -114,6 +114,23 @@ export interface SeedNotification {
   description?: string | null;
   status?: ListingStatus;
   deliveryStatus?: DeliveryStatus;
+  /**
+   * Канал, у який «доставляли». Не задано — `NULL`, як і було: справжній канал
+   * більшості тестів історії не потрібен.
+   *
+   * Потрібен там, де перевіряється **стан каналу**, а не історія події:
+   * `GET /channels` бере останню доставку саме за `channel_id`, і рядок із
+   * `NULL` у цей зріз не потрапляє взагалі.
+   */
+  channelId?: number;
+  /**
+   * Чим «доставляли». Не задано — `telegram`, як і було.
+   *
+   * Разом із `channelId` має задаватися й він: `channel_type` — історичний
+   * факт («поїхало у вебхук»), і рядок, який називає вебхук телеграмом, брехав
+   * би саме там, де тест дивиться на канал.
+   */
+  channelType?: "telegram" | "email" | "webpush" | "webhook";
   /** Текст помилки доставки. `no_channel` UI показує окремою підказкою. */
   error?: string | null;
   /**
@@ -368,17 +385,18 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
       await client.query(
         `INSERT INTO notification_deliveries (notification_id, channel_id, channel_type, status,
                                               sent_at, error, failure, created_at)
-         VALUES ($1, NULL, $2::notification_channel_type, $3::notification_delivery_status,
+         VALUES ($1, $7, $2::notification_channel_type, $3::notification_delivery_status,
                  CASE WHEN $3::notification_delivery_status = 'sent'
                       THEN $4::timestamptz ELSE NULL END,
                  $5, $6::notification_delivery_failure, $4::timestamptz)`,
         [
           notificationId,
-          noChannel ? null : "telegram",
+          noChannel ? null : (seed.channelType ?? "telegram"),
           deliveryStatus,
           createdAt,
           seed.error ?? null,
           deliveryStatus === "failed" ? (noChannel ? "no_channel" : "send_failed") : null,
+          seed.channelId ?? null,
         ],
       );
     }

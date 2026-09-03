@@ -37,6 +37,7 @@ export type ListingChange = components["schemas"]["ListingChange"];
 export type ChannelType = components["schemas"]["ChannelType"];
 export type DeliveryStatus = components["schemas"]["DeliveryStatus"];
 export type DeliveryFailure = components["schemas"]["DeliveryFailure"];
+export type ChannelDeliveryState = components["schemas"]["ChannelDeliveryState"];
 export type TelegramLinkRead = components["schemas"]["TelegramLinkRead"];
 export type EmailConfirmationRead = components["schemas"]["EmailConfirmationRead"];
 export type EmailConfirmResult = components["schemas"]["EmailConfirmResult"];

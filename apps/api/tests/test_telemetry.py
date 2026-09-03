@@ -34,8 +34,6 @@ from app.models import (
     Filter,
     Listing,
     Notification,
-    NotificationChannel,
-    NotificationDelivery,
     NotificationType,
     PollRun,
     PollRunStatus,
@@ -51,7 +49,13 @@ from app.services.telemetry import (
     poll_stats,
     share,
 )
-from tests.delivery_helpers import make_filter, make_listing, make_notification, make_user
+from tests.delivery_helpers import (
+    make_delivery,
+    make_filter,
+    make_listing,
+    make_notification,
+    make_user,
+)
 
 #: Вікно звіту в усіх тестах нижче — дефолтне.
 WINDOW = timedelta(days=7)
@@ -160,29 +164,6 @@ def test_breakdown_keeps_only_the_components_it_actually_has() -> None:
 
 
 # ──────────────────────────── затримка з бази ────────────────────────────
-
-
-async def make_delivery(
-    session: AsyncSession,
-    notification: Notification,
-    *,
-    channel: NotificationChannel | None = None,
-    channel_type: ChannelType = ChannelType.TELEGRAM,
-    status: DeliveryStatus = DeliveryStatus.SENT,
-    **overrides: Any,
-) -> NotificationDelivery:
-    """Рядок доставки з явними мітками часу — заради різниць, які їх віднімають."""
-    values: dict[str, Any] = {
-        "notification_id": notification.id,
-        "channel_id": None if channel is None else channel.id,
-        "channel_type": channel_type,
-        "status": status,
-    }
-    values.update(overrides)
-    delivery = NotificationDelivery(**values)
-    session.add(delivery)
-    await session.commit()
-    return delivery
 
 
 async def make_run(
