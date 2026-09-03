@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import email
+import email.policy
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -648,6 +650,21 @@ GMAIL_CLIP_BYTES = 102 * 1024
 #: підписи DKIM/ARC), і вони теж рахуються в ті самі 102 КБ.
 GMAIL_CLIP_SAFETY_MARGIN_BYTES = 8 * 1024
 
+#: Бюджет на найповніший лист — вужчий за «стеля мінус запас на релеї».
+#:
+#: Різниця між цим числом і `GMAIL_CLIP_BYTES - GMAIL_CLIP_SAFETY_MARGIN_BYTES`
+#: (94 208 Б) не декоративна. Після переходу обох частин на base64
+#: (`build_mime`, `cte="base64"`) найповніший лист важить ≈68 КБ, і перевірка
+#: «менше 94 КБ» перестала б ловити те, заради чого написана: за таким порогом
+#: `EMAIL_MAX_EVENTS_PER_MESSAGE` можна було б підняти з 10 до 13, нічого не
+#: зламавши в тестах, — а виграш від кодування мовчки з'їла б нова константа.
+#:
+#: Тому поріг притиснутий до виміряного розміру плюс одна картка (≈6 КБ у
+#: base64): будь-який підйом межі, який додає подію в лист, робить цей тест
+#: червоним. Якщо ліміти піднімають **свідомо** — це число піднімають разом із
+#: ними, і тоді ж перевіряють, що воно не перетнуло 94 208 Б.
+SATURATED_LETTER_BUDGET_BYTES = 74 * 1024
+
 
 def saturated_digest() -> Any:
     """Найгірший лист, який доставка взагалі може скласти.
@@ -691,18 +708,34 @@ def test_the_fullest_possible_letter_fits_under_the_gmail_clip() -> None:
     частини в base64 (+⅓ до розміру кожної). Порівнювати тут `len(html)`
     означало б недорахувати більш ніж удвічі й отримати зелений тест там, де
     справжній лист уже обрізаний.
+
+    Порогів два, і вони ловлять різне. `SATURATED_LETTER_BUDGET_BYTES` —
+    робочий сторож: він притиснутий до виміряного розміру, тож червоніє від
+    підйому будь-якої з трьох констант. Перевірка проти стелі Gmail лишається
+    другою й нижчою за пріоритетом: вона фіксує, заради чого цей бюджет
+    узагалі існує, і не дасть колись «полагодити» тест, піднявши бюджет вище
+    за саму межу.
     """
     message = build_mime(saturated_digest(), sender="OLX Monitor <onboarding@resend.dev>")
 
     size = len(bytes(message))
 
-    assert size < GMAIL_CLIP_BYTES - GMAIL_CLIP_SAFETY_MARGIN_BYTES, (
+    assert size < SATURATED_LETTER_BUDGET_BYTES, (
         f"Найповніший згрупований лист важить {size} Б "
-        f"({size / 1024:.1f} КБ) — це вже небезпечно близько до стелі Gmail "
-        f"({GMAIL_CLIP_BYTES} Б). Підняли EMAIL_MAX_EVENTS_PER_MESSAGE, "
-        f"TITLE_LIMIT або EMAIL_DESCRIPTION_MAX_CHARS? Тоді знижуйте назад "
-        f"або міряйте наново: за межею Gmail ховає підвал листа з посиланням "
-        f"«відписатися»."
+        f"({size / 1024:.1f} КБ) і вийшов за бюджет "
+        f"{SATURATED_LETTER_BUDGET_BYTES} Б. Підняли EMAIL_MAX_EVENTS_PER_MESSAGE, "
+        f"TITLE_LIMIT або EMAIL_DESCRIPTION_MAX_CHARS? Або лист знову кодується "
+        f"не в base64 (`build_mime`, cte=): для кирилиці quoted-printable коштує "
+        f"×3 на байт замість ×4/3 і додає до цього листа ~27 КБ. Якщо межу "
+        f"піднімають свідомо — підніміть разом із нею й цей бюджет, звіривши, "
+        f"що він лишився нижче за стелю Gmail."
+    )
+
+    assert SATURATED_LETTER_BUDGET_BYTES <= GMAIL_CLIP_BYTES - GMAIL_CLIP_SAFETY_MARGIN_BYTES, (
+        f"Бюджет на лист ({SATURATED_LETTER_BUDGET_BYTES} Б) переріс стелю Gmail "
+        f"за вирахуванням запасу на заголовки релеїв "
+        f"({GMAIL_CLIP_BYTES - GMAIL_CLIP_SAFETY_MARGIN_BYTES} Б). За цією межею "
+        f"Gmail ховає підвал листа з посиланням «відписатися»."
     )
 
 
@@ -721,3 +754,54 @@ def test_the_html_part_alone_stays_a_third_of_the_gmail_clip() -> None:
         f"HTML-частина найповнішого листа — {html_bytes} Б "
         f"({html_bytes / 1024:.1f} КБ), тобто вже понад третину стелі Gmail."
     )
+
+
+# ──────────────────── кодування частин переживає зворотний шлях ────────────────────
+
+
+def test_both_parts_survive_decoding_byte_for_byte() -> None:
+    """Зібраний MIME розбирається назад у той самий текст і ту саму розмітку.
+
+    Це сторож при `cte="base64"` у `build_mime`. Кодування частин обране заради
+    розміру (для кирилиці base64 ×4/3 проти ×3 у quoted-printable), і поки воно
+    підбиралося, лист двічі був за крок від тихої поломки: у quoted-printable є
+    м'які переноси на 76 символах, крапка на початку рядка й пробіли в кінці —
+    усе це змінює байти так, що лист лишається валідним MIME й неправильним
+    листом. Тому перевіряється не «розібралося без помилки», а рівність вмісту.
+
+    Береться найповніший лист: у ньому і кирилиця, і довгі рядки, і рівно ті
+    межі, на яких кодування ламається, якщо взагалі ламається.
+    """
+    letter = saturated_digest()
+
+    raw = bytes(build_mime(letter, sender="OLX Monitor <onboarding@resend.dev>"))
+    parsed = email.message_from_bytes(raw, policy=email.policy.default)
+    decoded = {
+        part.get_content_type(): part.get_content()
+        for part in parsed.walk()
+        if part.get_content_maintype() != "multipart"
+    }
+
+    # `\n` у хвості дописує сам MIME: частина листа зобов'язана закінчуватися
+    # переносом рядка. Це єдина дозволена розбіжність — усе інше означало б,
+    # що кодування з'їло або підмінило байти.
+    assert decoded["text/plain"].rstrip("\n") == letter.text.rstrip("\n")
+    assert decoded["text/html"].rstrip("\n") == letter.html.rstrip("\n")
+    assert decoded.keys() == {"text/plain", "text/html"}
+
+
+def test_parts_are_base64_because_quoted_printable_is_worse_for_cyrillic() -> None:
+    """Кодування задане явно, і саме це тримає лист під стелею Gmail.
+
+    Без `cte` stdlib обирає кодування за першими десятьма рядками частини
+    (`email.contentmanager._encode_text`). У HTML перші рядки — `<!DOCTYPE>` і
+    `<head>`, тобто чистий ASCII, і вибір падає на quoted-printable — а нижче
+    йде кирилиця, де воно коштує ×3 на байт. Цей тест ловить мовчазне
+    повернення до автовибору: лист від нього не ламається, лише важчає на
+    ~27 КБ, і помітити це без виміру нізвідки.
+    """
+    payload = build_mime(listing_email(), sender="bot@example.com")
+
+    encodings = [part["Content-Transfer-Encoding"] for part in payload.iter_parts()]
+
+    assert encodings == ["base64", "base64"]

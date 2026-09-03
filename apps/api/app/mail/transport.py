@@ -140,6 +140,24 @@ def build_mime(message: OutgoingEmail, *, sender: str) -> EmailMessage:
     Порядок частин у `multipart/alternative` значущий: остання — та, яку
     покаже клієнт, якщо вміє. Тому текст іде першим, HTML другим, і саме так
     їх ставить `set_content` + `add_alternative`.
+
+    **Чому `cte="base64"` явно, а не автовибір.** Без `cte` stdlib обирає
+    кодування сама, і для кирилиці обирає неправильно. Її евристика
+    (`email.contentmanager._encode_text`) нюхає **перші десять рядків** частини
+    й порівнює на них quoted-printable із base64. У текстової частини перші
+    рядки — вже кирилиця, і вибір падає на base64 правильно. А в HTML перші
+    десять рядків — це `<!DOCTYPE html>`, `<head>`, `<meta>`: чистий ASCII, на
+    якому quoted-printable виглядає дешевшим. Далі під згином іде документ,
+    де кирилиці більшість, — але евристика туди вже не дивиться.
+
+    Ціна помилки рахується на байт UTF-8, а не на символ. У quoted-printable
+    кожен не-ASCII байт стає трьома символами (`=D0`), тобто кирилична
+    частина роздувається **×3**; у base64 будь-які байти дають ×4/3. На
+    найповнішому згрупованому листі це різниця між 92 КБ і 68 КБ — тобто
+    між «майже впритул до стелі Gmail» і «комфортний запас». Тому кодування
+    тут задається явно, а тест
+    `test_the_fullest_possible_letter_fits_under_the_gmail_clip` тримає це
+    число під наглядом.
     """
     payload = EmailMessage()
     payload["From"] = _normalize_sender(sender)
@@ -150,8 +168,8 @@ def build_mime(message: OutgoingEmail, *, sender: str) -> EmailMessage:
     payload["Message-ID"] = make_msgid(domain=_sender_domain(sender))
     for name, value in message.headers.items():
         payload[name] = value
-    payload.set_content(message.text)
-    payload.add_alternative(message.html, subtype="html")
+    payload.set_content(message.text, cte="base64")
+    payload.add_alternative(message.html, subtype="html", cte="base64")
     return payload
 
 
