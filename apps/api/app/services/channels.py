@@ -43,7 +43,16 @@ from app.mail import (
     confirm_url,
     unsubscribe_url,
 )
-from app.models import ChannelType, EmailAddress, NotificationChannel, TelegramAccount, User
+from app.models import (
+    ChannelType,
+    DeliveryFailure,
+    DeliveryStatus,
+    EmailAddress,
+    NotificationChannel,
+    NotificationDelivery,
+    TelegramAccount,
+    User,
+)
 from app.services.email_link import confirm_invitation
 from app.telegram import (
     TelegramAuthError,
@@ -266,6 +275,22 @@ class EmailConfirmationExpiredError(ConflictError):
 
 
 @dataclass(frozen=True, slots=True)
+class LastDelivery:
+    """Остання спроба доставки в один канал — зріз `notification_deliveries`.
+
+    Текст помилки сюди навмисно не їде: у колонці `error` лежить сира відповідь
+    чужого сервісу, і назовні вона стала б витоком подробиць нашої конфігурації.
+    Те саме рішення й з тієї ж причини — у `NotificationDeliveryRead`
+    (`app/schemas/notification.py`).
+    """
+
+    status: DeliveryStatus
+    failure: DeliveryFailure | None
+    attempted_at: datetime
+    sent_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class ChannelView:
     """Канал разом із прив'язаним акаунтом (якщо він є).
 
@@ -277,6 +302,8 @@ class ChannelView:
     channel: NotificationChannel
     telegram: TelegramAccount | None
     email: EmailAddress | None = None
+    #: Остання спроба доставки в цей канал; `None` — у канал ще нічого не слали.
+    last_delivery: LastDelivery | None = None
 
     @property
     def linked_at(self) -> datetime | None:
@@ -387,14 +414,54 @@ class ChannelService:
                 select(EmailAddress).where(EmailAddress.user_id == user_id)
             )
         }
+        last = await self._last_deliveries([channel.id for channel in channels])
         return [
             ChannelView(
                 channel=channel,
                 telegram=_matching(channel, "telegram_account_id", accounts),
                 email=_matching(channel, "email_address_id", addresses),
+                last_delivery=last.get(channel.id),
             )
             for channel in channels
         ]
+
+    async def _last_deliveries(self, channel_ids: Sequence[int]) -> dict[int, LastDelivery]:
+        """Остання спроба доставки в кожен із каналів — одним запитом.
+
+        `DISTINCT ON` замість підзапиту на канал: рядків на сторінці каналів
+        одиниці, а так це один прохід по `ix_notification_deliveries_channel_id`.
+
+        «Остання» — за `id DESC`, а не за `created_at DESC`: `created_at` у пачки
+        доставок один на всі (їх створює один `INSERT`), і сортування за ним
+        лишало б вибір рядка на розсуд планувальника. `id` монотонний, тож
+        «остання» завжди означає одне й те саме.
+
+        Каналів без жодної доставки в результаті просто немає — це не помилка, а
+        «щойно підключили, ще нічого не слали».
+        """
+        if not channel_ids:
+            return {}
+        rows = await self._session.execute(
+            select(
+                NotificationDelivery.channel_id,
+                NotificationDelivery.status,
+                NotificationDelivery.failure,
+                NotificationDelivery.created_at,
+                NotificationDelivery.sent_at,
+            )
+            .where(NotificationDelivery.channel_id.in_(channel_ids))
+            .distinct(NotificationDelivery.channel_id)
+            .order_by(NotificationDelivery.channel_id, NotificationDelivery.id.desc())
+        )
+        return {
+            channel_id: LastDelivery(
+                status=status,
+                failure=failure,
+                attempted_at=created_at,
+                sent_at=sent_at,
+            )
+            for channel_id, status, failure, created_at, sent_at in rows
+        }
 
     async def get_owned(self, user_id: int, channel_id: int) -> NotificationChannel:
         """Один канал користувача. Чужий або неіснуючий → `ChannelNotFoundError`."""

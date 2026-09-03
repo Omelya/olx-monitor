@@ -228,6 +228,18 @@ export interface ChannelRecord {
   email: string | null;
   webhook_url: string | null;
   created_at: string;
+  /**
+   * Чим скінчилася остання спроба доставки; `null` — доставок ще не було.
+   *
+   * `is_active` цього не заміняє: канал гасне лише на остаточній відмові, а
+   * приймач, який падає з 500, лишає його активним і нічого не доставляє.
+   */
+  last_delivery: {
+    status: "pending" | "sent" | "failed";
+    failure: "no_channel" | "send_failed" | null;
+    attempted_at: string;
+    sent_at: string | null;
+  } | null;
 }
 
 /** Список своїх каналів, найновіші згори. */

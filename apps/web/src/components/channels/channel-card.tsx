@@ -19,8 +19,10 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Spinner } from "@/components/ui/spinner";
-import type { ChannelType, NotificationChannelRead } from "@/lib/api/types";
+import { RelativeTime } from "@/components/relative-time";
+import type { ChannelDeliveryState, ChannelType, NotificationChannelRead } from "@/lib/api/types";
 import { disconnectChannelAction, sendChannelTestAction } from "@/lib/channels/actions";
+import { describeDelivery } from "@/lib/channels/delivery-state";
 import { LOGIN_ROUTE } from "@/lib/routes";
 
 /**
@@ -171,6 +173,8 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
         </p>
       ) : null}
 
+      <DeliveryState state={channel.last_delivery ?? null} />
+
       <div className="flex flex-wrap gap-2">
         <Button
           variant="outline"
@@ -212,6 +216,32 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
         </AlertDialog>
       </div>
     </div>
+  );
+}
+
+/**
+ * Чим скінчилася остання спроба доставки — «мій приймач живий?».
+ *
+ * Слова й вибір мітки часу — у `describeDelivery`
+ * (`@/lib/channels/delivery-state`), щоб їх можна було перевірити юніт-тестом:
+ * тут лишається сама розмітка.
+ *
+ * Порожньо, поки доставок не було: щойно підключений канал — не поломка, і
+ * рядок «стан невідомий» лякав би на порожньому місці.
+ */
+function DeliveryState({ state }: { state: ChannelDeliveryState | null }) {
+  const label = describeDelivery(state);
+  if (label === null) {
+    return null;
+  }
+  return (
+    <p
+      className={`text-xs leading-relaxed ${label.failed ? "text-destructive" : "text-muted-foreground"}`}
+      data-testid="channel-delivery-state"
+    >
+      {label.text} <RelativeTime iso={label.iso} />
+      {label.reason ? ` — ${label.reason}` : null}
+    </p>
   );
 }
 

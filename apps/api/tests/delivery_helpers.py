@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     ChannelType,
+    DeliveryStatus,
     EmailAddress,
     Filter,
     Listing,
@@ -223,6 +224,29 @@ async def make_watch_notification(
     session.add(notification)
     await session.commit()
     return notification
+
+
+async def make_delivery(
+    session: AsyncSession,
+    notification: Notification,
+    *,
+    channel: NotificationChannel | None = None,
+    channel_type: ChannelType = ChannelType.TELEGRAM,
+    status: DeliveryStatus = DeliveryStatus.SENT,
+    **overrides: Any,
+) -> NotificationDelivery:
+    """Рядок доставки з явними мітками часу — заради різниць, які їх віднімають."""
+    values: dict[str, Any] = {
+        "notification_id": notification.id,
+        "channel_id": None if channel is None else channel.id,
+        "channel_type": channel_type,
+        "status": status,
+    }
+    values.update(overrides)
+    delivery = NotificationDelivery(**values)
+    session.add(delivery)
+    await session.commit()
+    return delivery
 
 
 async def deliveries_of(

@@ -1,4 +1,5 @@
-import { listChannels } from "../src/backend";
+import { createFilter, listChannels } from "../src/backend";
+import { seedNotification } from "../src/db";
 import { expect, test } from "../src/fixtures";
 import { serverAction } from "../src/ui";
 
@@ -62,11 +63,17 @@ test.describe("Канал «вебхук»", () => {
     const webhook = channels.find((channel) => channel.type === "webhook");
     expect(webhook?.webhook_url).toBe(url);
     expect(webhook?.is_active).toBe(true);
+    // 🔴 Щойно підключений канал доставок не має, і `last_delivery` тут —
+    // `null`, а не напівпорожній об'єкт. Саме цей випадок картка показала б як
+    // помилку, якби API віддавав щось інше: «стану немає» це не «стан поганий».
+    expect(webhook?.last_delivery ?? null).toBeNull();
 
     // «Готово» ховає секрет і показує підключений канал карткою.
     await page.getByRole("button", { name: "Готово, я зберіг" }).click();
     await expect(page.getByRole("heading", { name: "Вебхук" })).toBeVisible();
     await expect(page.getByText(url)).toBeVisible();
+    // Рядка стану доставки немає — його й не має бути, поки доставок нема.
+    await expect(page.getByTestId("channel-delivery-state")).toHaveCount(0);
     // Секрет зник — і більше не з'явиться ніде.
     await expect(secret).toBeHidden();
     await page.screenshot({ path: "screenshots/webhook-card.png", fullPage: true });
@@ -133,6 +140,68 @@ test.describe("Канал «вебхук»", () => {
    * треба саме те, що людина щойно підключила, — і заразом видно, що після
    * «Готово» на сторінці справді жива картка з робочими кнопками.
    */
+  /**
+   * Стан доставки в картці: чим скінчилася остання спроба.
+   *
+   * 🔴 Заради чого тест існує. `is_active` на питання «мій приймач живий?» не
+   * відповідає: канал гасне лише на остаточній відмові (410), а приймач, який
+   * падає з 500, лишає канал **активним** і мовчки нічого не доставляє. До
+   * `last_delivery` про це не було де дізнатися, крім як піти в API руками, —
+   * саме це й було третьою, невиконаною претензією п. 15.
+   *
+   * Доставка сіється в базу, а не надсилається: тестовий запит
+   * (`POST /channels/{id}/test`) рядка в `notification_deliveries` не пише — він
+   * стукає в приймач напряму, — а справжню доставку створює воркер із живої
+   * видачі OLX, чекати на яку в тесті не можна.
+   */
+  test("невдала доставка видно в картці, і канал при цьому лишається активним", async ({
+    signedIn: page,
+    account,
+  }) => {
+    await page.goto("/channels");
+
+    const url = `https://webhook.example.com/hooks/state-${account.id}`;
+    await page.getByLabel(URL_FIELD).fill(url);
+    const connected = serverAction(page);
+    await page.getByRole("button", { name: "Підключити вебхук" }).click();
+    await connected;
+    await page.getByRole("button", { name: "Готово, я зберіг" }).click();
+
+    const webhook = (await listChannels(account)).find((channel) => channel.type === "webhook");
+    expect(webhook).toBeDefined();
+
+    const filter = await createFilter(account, "Фільтр під вебхук");
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Оголошення, яке не доїхало",
+      price: 4200,
+      currency: "UAH",
+      deliveryStatus: "failed",
+      channelId: webhook!.id,
+      channelType: "webhook",
+      error: "приймач не прийняв запит (503): upstream connect error",
+    });
+
+    await page.reload();
+
+    const state = page.getByTestId("channel-delivery-state");
+    await expect(state).toBeVisible();
+    await expect(state).toContainText("Останню спробу не доставлено");
+    await expect(state).toContainText("приймач не відповів або відмовив");
+    // Сирий текст помилки назовні не йде — його не віддає й API.
+    await expect(state).not.toContainText("503");
+    // Канал живий: 503 — це не «мене більше немає», і гасити його нема за що.
+    await expect(page.getByText("Активний")).toBeVisible();
+    await page.screenshot({ path: "screenshots/webhook-delivery-state.png", fullPage: true });
+
+    // Те саме видно й в API — картка не вигадує стану від себе.
+    const after = (await listChannels(account)).find((channel) => channel.type === "webhook");
+    expect(after?.last_delivery?.status).toBe("failed");
+    expect(after?.last_delivery?.failure).toBe("send_failed");
+    expect(after?.is_active).toBe(true);
+  });
+
   test("від'єднання прибирає канал зі сторінки й з API", async ({ signedIn: page, account }) => {
     await page.goto("/channels");
 
