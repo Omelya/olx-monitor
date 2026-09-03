@@ -118,7 +118,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   Telegram — `apps/api/app/telegram/messages.py:238` (`_price_lines`).
   Джерело обох чисел одне на три канали —
   `apps/api/app/channels/base.py:90` (поле `price_drop` у події).
-- **Перевірка:** `tests/test_email_messages.py:450`,
+- **Перевірка:** `tests/test_email_messages.py:452`,
   `tests/test_webpush_crypto.py:391`, `tests/test_telegram_messages.py:311`;
   наскрізно, від події до листа й push, —
   `tests/test_email_channel.py:405` і `tests/test_webpush_channel.py:702`.
@@ -219,7 +219,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 Найменший інтервал, який можна поставити фільтру, — **180 секунд**.
 
-- **Код:** `apps/api/app/core/config.py:584`
+- **Код:** `apps/api/app/core/config.py:599`
   (`min_check_interval_seconds = 180`); межа заходить у схему як `ge` —
   `apps/api/app/schemas/filter.py:454` (`CheckInterval`), і в текст для
   користувача — `apps/api/app/api/routes/filters.py:115`. Значення за
@@ -346,8 +346,8 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 свідомо консервативний режим походу, і всі три числа — конфіг, а не тимчасове
 обмеження, яке колись «оптимізують»:
 
-- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:584`;
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:611`
+- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:599`;
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:626`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).
