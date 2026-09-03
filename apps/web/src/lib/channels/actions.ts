@@ -8,6 +8,7 @@ import type {
   EmailConfirmationRead,
   NotificationChannelRead,
   TelegramLinkRead,
+  WebhookChannelCreated,
   WebPushSubscriptionCreate,
 } from "@/lib/api/types";
 import { CHANNELS_ROUTE } from "@/lib/routes";
@@ -35,6 +36,9 @@ export type EmailConfirmationResult =
 
 export type EmailAddressResult =
   { ok: true; email: string | null } | { ok: false; code: string; message: string };
+
+export type WebhookChannelResult =
+  { ok: true; created: WebhookChannelCreated } | { ok: false; code: string; message: string };
 
 export type WebPushChannelResult =
   { ok: true; channel: NotificationChannelRead } | { ok: false; code: string; message: string };
@@ -144,6 +148,34 @@ export async function unsubscribeWebPushAction(endpoint: string): Promise<VoidRe
   }
   revalidatePath(CHANNELS_ROUTE);
   return { ok: true };
+}
+
+/**
+ * Підключення вебхука.
+ *
+ * Повертає **всю** відповідь, а не сам канал: секрет підпису API віддає рівно
+ * тут і більше ніде (`WebhookChannelCreated`), тож викинути його з результату
+ * означало б назавжди позбавити людину єдиної можливості його побачити.
+ *
+ * Ідемпотентно за адресою: той самий URL не заводить другий канал, вмикає
+ * вимкнений назад — і **обертає секрет**. Саме тому це ще й штатний спосіб
+ * відновити загублений секрет, і саме тому форма мусить сказати, що старий
+ * після цього перестане підходити.
+ *
+ * 🔴 **`revalidatePath` тут немає навмисно** — на відміну від решти дій над
+ * каналами. Канал справді щойно з'явився, але оновлення сторінки перемалювало б
+ * дерево, зняло б із нього форму разом із її станом — і забрало б із екрана
+ * єдину копію секрету, якої вже ніде не взяти. Секрет показує сама форма, а
+ * список каналів оновлює вона ж, коли людина натисне «Готово, я зберіг».
+ * З тієї ж причини не ревалідує `createEmailChannelAction`.
+ */
+export async function createWebhookChannelAction(url: string): Promise<WebhookChannelResult> {
+  const result = await apiMutate((client) => client.POST("/channels/webhook", { body: { url } }));
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  return { ok: true, created: result.data };
 }
 
 export async function disconnectChannelAction(channelId: number): Promise<VoidResult> {
