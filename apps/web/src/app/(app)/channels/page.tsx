@@ -1,4 +1,4 @@
-import { MailIcon } from "lucide-react";
+import { MailIcon, WebhookIcon } from "lucide-react";
 import type { Metadata } from "next";
 
 import { ApiErrorState } from "@/components/api-error-state";
@@ -6,6 +6,7 @@ import { ChannelCard } from "@/components/channels/channel-card";
 import { ChannelsEmptyState } from "@/components/channels/channels-empty-state";
 import { ConnectEmail } from "@/components/channels/connect-email";
 import { ConnectTelegram } from "@/components/channels/connect-telegram";
+import { ConnectWebhook } from "@/components/channels/connect-webhook";
 import { PushChannel } from "@/components/channels/push-channel";
 import { InfoNote } from "@/components/info-note";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
@@ -112,6 +113,20 @@ export default async function ChannelsPage() {
             посилання, і доти на неї нічого не піде.
           </p>
           <ConnectEmail accountEmail={emailPrefill} accountEmailVerified={accountEmailVerified} />
+        </div>
+      ) : null}
+
+      {canConnect && !has("webhook") ? (
+        <div className="rounded-xl border border-dashed p-4">
+          <h2 className="mb-1 flex items-center gap-2 font-medium">
+            <WebhookIcon aria-hidden className="size-4" />
+            Додати вебхук
+          </h2>
+          <p className="text-muted-foreground mb-4 text-sm">
+            Для власного застосунку: на кожне нове оголошення ми шлемо POST із підписаним тілом.
+            Адреса має бути публічною — у внутрішню мережу ми не ходимо.
+          </p>
+          <ConnectWebhook />
         </div>
       ) : null}
 

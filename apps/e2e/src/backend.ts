@@ -212,3 +212,25 @@ export async function listFilters(account: Account): Promise<FilterRecord[]> {
 export async function listWatches(account: Account): Promise<WatchRecord[]> {
   return call<WatchRecord[]>("/watches", { token: account.tokens.access_token });
 }
+
+/**
+ * Канал сповіщень так, як його віддає `GET /channels`.
+ *
+ * ⚠️ Полів про **стан доставки тут немає** — і не через неповноту цього типу:
+ * їх немає в самій відповіді API (`NotificationChannelRead`). Єдиний сигнал
+ * про здоров'я приймача — булеве `is_active`, яке сервер гасить, коли приймач
+ * відповів 410.
+ */
+export interface ChannelRecord {
+  id: number;
+  type: "telegram" | "email" | "webpush" | "webhook";
+  is_active: boolean;
+  email: string | null;
+  webhook_url: string | null;
+  created_at: string;
+}
+
+/** Список своїх каналів, найновіші згори. */
+export async function listChannels(account: Account): Promise<ChannelRecord[]> {
+  return call<ChannelRecord[]>("/channels", { token: account.tokens.access_token });
+}

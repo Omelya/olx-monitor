@@ -1,6 +1,6 @@
 "use client";
 
-import { MailIcon, SendIcon, UnlinkIcon } from "lucide-react";
+import { MailIcon, SendIcon, UnlinkIcon, WebhookIcon, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -19,7 +19,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Spinner } from "@/components/ui/spinner";
-import type { NotificationChannelRead } from "@/lib/api/types";
+import type { ChannelType, NotificationChannelRead } from "@/lib/api/types";
 import { disconnectChannelAction, sendChannelTestAction } from "@/lib/channels/actions";
 import { LOGIN_ROUTE } from "@/lib/routes";
 
@@ -27,18 +27,40 @@ import { LOGIN_ROUTE } from "@/lib/routes";
  * Підключений канал: куди саме шле сервіс, чи він живий, перевірка й
  * від'єднання.
  *
- * Картка одна на обидва канали, бо дії над ними однакові: перевірити й
+ * Картка одна на всі три канали, бо дії над ними однакові: перевірити й
  * від'єднати. Різниця — у підписах і в поясненні, чому канал вимкнувся: у
- * Telegram це блокування бота, у пошті — остаточна відмова поштового сервера.
+ * Telegram це блокування бота, у пошті — остаточна відмова поштового сервера,
+ * у вебхука — відповідь приймача «мене більше немає» (410).
  *
  * Вимкнений канал показується так само помітно, як активний, і з поясненням:
  * сам він не гасне, тож про причину треба сказати словами, а не сірою галочкою.
  */
 
-/** Усе, чим канали різняться на цій картці, — в одному місці. */
-const LABELS = {
+/**
+ * Усе, чим канали різняться на цій картці, — в одному місці.
+ *
+ * Тип — `Record` за `ChannelType` **без** `webpush`, а не вільний об'єкт: новий
+ * канал у бекендовому переліку має зламати збірку саме тут. Інакше він мовчки
+ * поїхав би у фолбек і намалювався чужими підписами — рівно те, що вже сталося
+ * з вебхуком, коли підписи вибирав тернарник.
+ */
+interface ChannelLabels {
+  title: string;
+  /** Підпис на кнопці перевірки. Коротший за `testLabel` — той для скрінрідера. */
+  testButton: string;
+  icon: LucideIcon;
+  testLabel: string;
+  testSuccess: string;
+  disconnectTitle: string;
+  disconnectHint: string;
+  disconnected: string;
+  inactive: string;
+}
+
+const LABELS: Record<Exclude<ChannelType, "webpush">, ChannelLabels> = {
   telegram: {
     title: "Telegram",
+    testButton: "Тестове повідомлення",
     icon: SendIcon,
     testLabel: "Надіслати тестове повідомлення в Telegram",
     testSuccess: "Тестове повідомлення надіслано — перевірте Telegram",
@@ -51,6 +73,7 @@ const LABELS = {
   },
   email: {
     title: "Пошта",
+    testButton: "Тестовий лист",
     icon: MailIcon,
     testLabel: "Надіслати тестовий лист",
     testSuccess: "Тестовий лист надіслано — перевірте пошту",
@@ -61,7 +84,20 @@ const LABELS = {
     inactive:
       "Поштовий сервер остаточно відхилив цю адресу, тому канал вимкнено. Перевірте адресу й натисніть «Тестовий лист»: якщо лист дійде, канал увімкнеться сам.",
   },
-} as const;
+  webhook: {
+    title: "Вебхук",
+    testButton: "Тестовий запит",
+    icon: WebhookIcon,
+    testLabel: "Надіслати тестовий запит на вебхук",
+    testSuccess: "Тестовий запит надіслано — перевірте приймач",
+    disconnectTitle: "Від'єднати вебхук?",
+    disconnectHint:
+      "Запити про нові оголошення перестануть приходити на цю адресу, а секрет підпису ми забудемо. Підключити знову можна будь-коли — з новим секретом.",
+    disconnected: "Вебхук від'єднано",
+    inactive:
+      "Приймач відповів, що його більше немає (410), тому канал вимкнено. Перевірте адресу й натисніть «Тестовий запит»: якщо приймач відповість, канал увімкнеться сам.",
+  },
+};
 
 export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
   const router = useRouter();
@@ -69,7 +105,18 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
   const [disconnecting, startDisconnect] = useTransition();
   const [open, setOpen] = useState(false);
 
-  const labels = channel.type === "email" ? LABELS.email : LABELS.telegram;
+  // Пошук за типом, а не ланцюжок тернарників: саме тернарник колись і зробив
+  // би з вебхука «Telegram» — усе, що не `email`, малювалося як Telegram.
+  //
+  // `webpush` сюди не потрапляє: сторінка каналів віддає push окремому
+  // `PushChannel`, бо таких каналів у людини стільки, скільки браузерів, і
+  // впізнати серед них поточний уміє лише клієнт. Тому тут він не «канал із
+  // іншими підписами», а ознака, що канал приїхав не в ту картку, — і чесніше
+  // не намалювати нічого, ніж намалювати його чужими словами.
+  if (channel.type === "webpush") {
+    return null;
+  }
+  const labels = LABELS[channel.type];
   const Icon = labels.icon;
   const handleUnauthorized = () => router.replace(`${LOGIN_ROUTE}?reason=expired`);
 
@@ -133,11 +180,7 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
           aria-label={labels.testLabel}
         >
           {testing ? <Spinner aria-hidden /> : <Icon aria-hidden data-icon="inline-start" />}
-          {testing
-            ? "Надсилаємо…"
-            : channel.type === "email"
-              ? "Тестовий лист"
-              : "Тестове повідомлення"}
+          {testing ? "Надсилаємо…" : labels.testButton}
         </Button>
 
         <AlertDialog open={open} onOpenChange={setOpen}>
@@ -176,6 +219,9 @@ export function ChannelCard({ channel }: { channel: NotificationChannelRead }) {
 function describe(channel: NotificationChannelRead): string {
   if (channel.type === "email") {
     return channel.email ?? "Адреса невідома";
+  }
+  if (channel.type === "webhook") {
+    return channel.webhook_url ?? "Адреса невідома";
   }
   return channel.telegram_username
     ? `@${channel.telegram_username}`
