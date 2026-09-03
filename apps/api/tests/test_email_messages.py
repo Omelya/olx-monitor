@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from app.core.config import settings
 from app.mail import (
     PHOTO_SIZE,
     LetterEvent,
@@ -30,7 +31,14 @@ from app.mail import (
     build_test_email,
 )
 from app.models import Listing, NotificationSourceKind, NotificationType
-from app.notifications import NBSP, PriceShift, build_listing_view, format_grace_period
+from app.notifications import (
+    NBSP,
+    SOURCE_NAME_LIMIT,
+    TITLE_LIMIT,
+    PriceShift,
+    build_listing_view,
+    format_grace_period,
+)
 from app.services.price_drop import PriceDrop
 
 PHOTO_TEMPLATE = "https://ireland.apollo.olxcdn.com:443/v1/files/abc-UA/image;s={width}x{height}"
@@ -607,3 +615,109 @@ def test_a_letter_without_events_is_a_programming_error() -> None:
     """Порожня пачка — не «лист ні про що», а зламана доставка. Хай падає гучно."""
     with pytest.raises(ValueError):
         build_digest_email(ADDRESS, [], unsubscribe_url=UNSUBSCRIBE)
+
+
+# ─────────────────────── розмір згрупованого листа ───────────────────────
+#
+# `EMAIL_MAX_EVENTS_PER_MESSAGE = 10` обґрунтоване в конфізі тим, що Gmail
+# обрізає лист після ~102 КБ, а десять карток «лишаються помітно нижче цієї
+# межі». Досі це було міркування: жоден тест розміру не міряв.
+#
+# Тести нижче роблять із нього вимір. Важливо, що вони **не міряють типовий
+# лист** — вони збирають найгірший можливий: `email_max_events_per_message`
+# подій, у кожній усі текстові поля набиті до своєї межі, і набиті кирилицею
+# (два байти на символ в UTF-8 замість одного — і чотири на три в base64,
+# яким `build_mime` кодує обидві частини). Тобто число, яке тут перевіряється,
+# фізично недосяжне зверху, доки самі межі на місці.
+#
+# ⚠️ **І саме тому запас тримається не на цьому вимірі, а на межах.** Підняли
+# будь-яку з трьох констант — кількість подій, `TITLE_LIMIT` чи
+# `email_description_max_chars` — і лист росте разом із нею. Межі беруться з
+# коду, а не переписані сюди літералами, щоб такий підйом ці тести й спіймав.
+
+#: Стеля Gmail: лист, більший за ~102 КБ, показується обрізаним, а решта
+#: ховається за «показати повністю» — разом із підвалом, у якому лежить
+#: посилання «відписатися». Тобто це не питання краси: обрізаний лист
+#: перетворює відписку на кнопку «спам». Число — 102 КБ у визначенні Gmail
+#: (102 400 байт); джерело межі зовнішнє, тому воно тут константа з
+#: поясненням, а не літерал у `assert`.
+GMAIL_CLIP_BYTES = 102 * 1024
+
+#: Скільки байтів має лишатися в запасі до стелі. Не «аби менше»: між нашим
+#: листом і Gmail стоять релеї, які дописують свої заголовки (`Received`,
+#: підписи DKIM/ARC), і вони теж рахуються в ті самі 102 КБ.
+GMAIL_CLIP_SAFETY_MARGIN_BYTES = 8 * 1024
+
+
+def saturated_digest() -> Any:
+    """Найгірший лист, який доставка взагалі може скласти.
+
+    Усе, що обрізається по дорозі, — набите рівно до своєї межі, і набите
+    кирилицею: в UTF-8 це два байти на символ, тобто вдвічі дорожче за
+    латиницю. Довжини — з коду (`TITLE_LIMIT`, `SOURCE_NAME_LIMIT`,
+    `email_description_max_chars`), а не з літералів: тест має червоніти від
+    підйому межі, а не мовчки міряти стару.
+    """
+    filler = "Ю"
+    events = [
+        LetterEvent(
+            build_listing_view(
+                make_listing(
+                    id=index + 1,
+                    olx_id=930202700 + index,
+                    title=filler * TITLE_LIMIT,
+                    description=filler * settings.email_description_max_chars,
+                    city_name=filler * 40,
+                    district_name=filler * 40,
+                    region_name=filler * 40,
+                ),
+                source_name=filler * SOURCE_NAME_LIMIT,
+                source_kind=NotificationSourceKind.FILTER,
+                photo_url=PHOTO_TEMPLATE,
+                description_limit=settings.email_description_max_chars,
+                photo_size=PHOTO_SIZE,
+            )
+        )
+        for index in range(settings.email_max_events_per_message)
+    ]
+    return build_digest_email(ADDRESS, events, unsubscribe_url=UNSUBSCRIBE)
+
+
+def test_the_fullest_possible_letter_fits_under_the_gmail_clip() -> None:
+    """Повний лист із набитими полями не доїжджає до межі, за якою Gmail ріже.
+
+    Міряється **зібраний MIME**, а не сама HTML-частина: Gmail рахує лист
+    цілком, а `build_mime` кладе в нього ще й текстову копію та кодує обидві
+    частини в base64 (+⅓ до розміру кожної). Порівнювати тут `len(html)`
+    означало б недорахувати більш ніж удвічі й отримати зелений тест там, де
+    справжній лист уже обрізаний.
+    """
+    message = build_mime(saturated_digest(), sender="OLX Monitor <onboarding@resend.dev>")
+
+    size = len(bytes(message))
+
+    assert size < GMAIL_CLIP_BYTES - GMAIL_CLIP_SAFETY_MARGIN_BYTES, (
+        f"Найповніший згрупований лист важить {size} Б "
+        f"({size / 1024:.1f} КБ) — це вже небезпечно близько до стелі Gmail "
+        f"({GMAIL_CLIP_BYTES} Б). Підняли EMAIL_MAX_EVENTS_PER_MESSAGE, "
+        f"TITLE_LIMIT або EMAIL_DESCRIPTION_MAX_CHARS? Тоді знижуйте назад "
+        f"або міряйте наново: за межею Gmail ховає підвал листа з посиланням "
+        f"«відписатися»."
+    )
+
+
+def test_the_html_part_alone_stays_a_third_of_the_gmail_clip() -> None:
+    """Сама HTML-частина — та, за яку тримається обґрунтування в конфізі.
+
+    Байти, а не символи: лист іде UTF-8 (`build_mime` → `set_content`), і
+    кирилиця там коштує двох байтів на символ. Ця половина виміру окрема від
+    попередньої навмисно: конфіг обґрунтовує число саме розміром карток, і
+    якщо колись роздується сама розмітка (а не обгортка MIME), впаде саме цей
+    тест і скаже, де саме роздулося.
+    """
+    html_bytes = len(saturated_digest().html.encode("utf-8"))
+
+    assert html_bytes < GMAIL_CLIP_BYTES // 3, (
+        f"HTML-частина найповнішого листа — {html_bytes} Б "
+        f"({html_bytes / 1024:.1f} КБ), тобто вже понад третину стелі Gmail."
+    )
