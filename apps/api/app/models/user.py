@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import Boolean, DateTime, String
@@ -25,6 +26,36 @@ DEFAULT_LIST_VIEW: Literal["list"] = "list"
 
 #: Обидва допустимі вигляди списку оголошень.
 LIST_VIEWS: tuple[str, ...] = ("list", "grid")
+
+
+class Plan(StrEnum):
+    """Полиця, на якій сидить користувач.
+
+    Дві осі й два значення — рівно те, що описано в `app/services/plans.py`,
+    де живуть і самі числа. Тут — лише словник допустимих назв.
+
+    `StrEnum`, але колонка при цьому звичайний `String(16)`, а не `pg_enum`:
+    див. коментар до `User.plan`.
+    """
+
+    #: 3 фільтри, мінімальний інтервал — година.
+    FREE = "free"
+    #: 20 фільтрів, мінімальний інтервал — 3 хв. Тотожна тому, як продукт
+    #: поводився до появи тарифів, тому вона ж і дефолт.
+    PAID = "paid"
+
+
+#: Полиця для тих, кому її ніхто не виставляв, — і для **всіх, хто вже є**.
+#:
+#: 🔴 Дефолт саме `paid`, і це не щедрість, а відсутність зміни: ліміти цієї
+#: полиці — це буквально глобальні `max_active_filters_per_user` і
+#: `min_check_interval_seconds`, які досі діяли для всіх. Дефолт `free`
+#: означав би, що в мить деплою міграції людина з сімнадцятьма фільтрами
+#: втрачає чотирнадцять із них. Продавати треба нове, а не забирати наявне.
+DEFAULT_PLAN: Plan = Plan.PAID
+
+#: Усі полиці — для місць, яким потрібен перелік, а не одне значення.
+PLANS: tuple[Plan, ...] = tuple(Plan)
 
 if TYPE_CHECKING:
     from app.models.email_address import EmailAddress
@@ -106,6 +137,32 @@ class User(IdMixin, TimestampMixin, Base):
     list_view: Mapped[str] = mapped_column(
         String(16), server_default=DEFAULT_LIST_VIEW, nullable=False
     )
+
+    #: Полиця, на якій сидить людина: `free` чи `paid` (словник — `Plan`).
+    #: Самі числа полиць живуть в одному місці — `PlanLimits.resolve()`
+    #: (`app/services/plans.py`), і читати їх треба звідти, а не тлумачити цю
+    #: колонку на місці виклику.
+    #:
+    #: 🔴 `server_default` — `paid`, тобто всі наявні рядки отримують полицю,
+    #: тотожну тому, що в них уже було: її ліміти читаються з тих самих
+    #: глобальних `max_active_filters_per_user` і `min_check_interval_seconds`
+    #: (`app/core/config.py`), які досі діяли для всіх. Міграція нікому нічого
+    #: не забирає — це вимога сумісності, а не налаштування.
+    #:
+    #: `NOT NULL` з дефолтом, а не `NULL` = «як у всіх» (як зроблено в порогах
+    #: ціни, `app/models/filter.py`): там `NULL` означає «слідувати за
+    #: дефолтом сервісу, якщо він зміниться», і це правильно для порога, який
+    #: людина не налаштовувала. Тут значення протилежне за природою — полиця
+    #: не «не налаштована», вона в людини завжди рівно одна, і в неї є ім'я.
+    #: Порожня полиця не мала б сенсу ні в звіті, ні в майбутньому рахунку.
+    #:
+    #: `String(16)`, а не `pg_enum`, — за зразком `list_view` і з тієї ж
+    #: причини: у проєкті нативний enum тримають для станів сутності
+    #: (`watch_status`, `notification_type`), де перехід між значеннями і є
+    #: логікою. Полиця ж — словник, який продукт майже напевно ще двічі
+    #: перегляне, і третя полиця не має коштувати міграції типу. За словником
+    #: стежить рівень застосунку (`UserPlan` у `app/schemas/user.py`).
+    plan: Mapped[str] = mapped_column(String(16), server_default=DEFAULT_PLAN.value, nullable=False)
 
     #: Момент, коли людина видалила акаунт. `NULL` — живий обліковий запис.
     #:
