@@ -408,3 +408,35 @@ def test_buckets_of_two_days_add_up() -> None:
 def test_empty_distribution_has_no_median() -> None:
     """Порожній розподіл — `None`, а не нуль: «нуль гривень» тут неправда."""
     assert median_from_buckets({}) is None
+
+
+async def test_utc_range_hint_does_not_change_rows(db_session: AsyncSession) -> None:
+    """Надлишкові межі по `published_at` не відкидають нічого — навіть на краю доби.
+
+    🔴 Сторож підказки планувальнику. Вибірку визначає `cast(published_at,
+    Date)`, а межі по сирій колонці стоять поруч лише для того, щоб
+    планувальник узяв `ix_listings_price_aggregation` (по виразу
+    `timestamptz → date` індексу не збудувати: він STABLE). Запас там ±1 доба
+    саме тому, що `cast` рахується в часовому поясі сесії, а межі — в UTC, і
+    зійтися вони зобов'язані в будь-якому поясі.
+
+    Найнебезпечніше місце — не середина доби, а її край: оголошення о 00:00 і
+    о 23:59 першого й останнього дня вікна. Якби запас колись зрізали до нуля,
+    впало б саме тут, а не на рівних числах.
+    """
+    first_day = TODAY - timedelta(days=2)
+    edges = {
+        # Перша й остання мить першого дня вікна…
+        1: datetime.combine(first_day, time(0, 0), tzinfo=UTC),
+        2: datetime.combine(first_day, time(23, 59, 59), tzinfo=UTC),
+        # …і останнього.
+        3: datetime.combine(TODAY, time(0, 0), tzinfo=UTC),
+        4: datetime.combine(TODAY, time(23, 59, 59), tzinfo=UTC),
+    }
+    for olx_id, moment in edges.items():
+        await seed(db_session, olx_id, published_at=moment)
+
+    await build_price_aggregates(db_session, days=3, now=NOW)
+
+    # Усі чотири на місці: жодну крайню мить межі не з'їли.
+    assert sum((await counts(db_session)).values()) == len(edges)
