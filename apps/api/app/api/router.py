@@ -8,6 +8,7 @@ from app.api.routes import (
     dictionaries,
     filters,
     health,
+    listings,
     notifications,
     users,
     watches,
@@ -19,6 +20,7 @@ api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(filters.router)
 api_router.include_router(watches.router)
+api_router.include_router(listings.router)
 api_router.include_router(channels.router)
 api_router.include_router(notifications.router)
 api_router.include_router(dictionaries.router)

@@ -46,6 +46,7 @@ from app.services import (
     FilterListingService,
     FilterService,
     NotificationService,
+    PriceBenchmarkService,
     WatchService,
 )
 from app.services.auth import EmailNotVerifiedError
@@ -78,6 +79,10 @@ def get_auth_service(session: SessionDep, denylist: DenylistDep) -> AuthService:
 
 def get_filter_service(session: SessionDep) -> FilterService:
     return FilterService(session)
+
+
+def get_price_benchmark_service(session: SessionDep) -> PriceBenchmarkService:
+    return PriceBenchmarkService(session)
 
 
 def get_filter_listing_service(session: SessionDep) -> FilterListingService:
@@ -182,6 +187,7 @@ ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
 DictionaryServiceDep = Annotated[DictionaryService, Depends(get_dictionary_service)]
 WatchServiceDep = Annotated[WatchService, Depends(get_watch_service)]
+PriceBenchmarkServiceDep = Annotated[PriceBenchmarkService, Depends(get_price_benchmark_service)]
 
 
 def get_filter_value_validator(dictionaries: DictionaryServiceDep) -> FilterValueValidator:

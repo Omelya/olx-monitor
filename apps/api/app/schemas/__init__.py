@@ -51,6 +51,11 @@ from app.schemas.notification import (
     NotificationRead,
     NotificationSourceRef,
 )
+from app.schemas.price_benchmark import (
+    BenchmarkVerdict,
+    PriceBenchmarkRead,
+    SegmentScope,
+)
 from app.schemas.user import UserRead
 from app.schemas.watch import (
     CHECK_INTERVAL_PRESETS,
@@ -62,6 +67,7 @@ from app.schemas.watch import (
 
 __all__ = [
     "CHECK_INTERVAL_PRESETS",
+    "BenchmarkVerdict",
     "CategoryFilterKind",
     "CategoryFilterList",
     "CategoryFilterRead",
@@ -91,10 +97,12 @@ __all__ = [
     "NotificationRead",
     "NotificationSourceRef",
     "OwnerType",
+    "PriceBenchmarkRead",
     "RefreshRequest",
     "RegionList",
     "RegionRead",
     "RegisterRequest",
+    "SegmentScope",
     "SortBy",
     "TelegramLinkRead",
     "TokenPair",
