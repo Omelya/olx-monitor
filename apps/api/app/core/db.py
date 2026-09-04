@@ -14,12 +14,31 @@ from sqlalchemy.ext.asyncio import (
 
 from app.core.config import settings
 
+#: Параметри, які має бачити **кожне** з'єднання, ким би воно не було відкрите.
+#: Виділені в константу навмисно: у базу ходить не лише цей движок — свої
+#: з'єднання піднімають міграції (`alembic/env.py`) і тести (`tests/conftest.py`),
+#: і всі три мусять домовитися про одне й те саме.
+#:
+#: 🔴 `timezone=UTC` — не косметика. Без нього пояс сесії приходить із сервера
+#: (`postgresql.conf`, `ALTER DATABASE ... SET TimeZone`, змінна `PGTZ`), і будь-який
+#: вираз, що зводить `timestamptz` до доби, мовчки міняє відповідь разом із ним.
+#: Сьогодні це не видно тільки тому, що офіційний образ `postgres` дефолтиться в
+#: UTC і два пояси випадково збігаються; на керованій БД чи іншому образі — ні.
+#:
+#: ⚠️ Це **другий рубіж, а не єдиний**. Місця, де доба справді рахується, пояс
+#: закріплюють самі, у виразі (`app/services/price_aggregates.py:day_expression`,
+#: `app/services/telemetry.py:poll_trend`), бо вираз істинний і в `psql`, і в
+#: чужому скрипті, який про цю константу не знає. Тут — розумний дефолт для
+#: всього іншого.
+CONNECT_ARGS: dict[str, dict[str, str]] = {"server_settings": {"timezone": "UTC"}}
+
 engine: AsyncEngine = create_async_engine(
     settings.database_url,
     echo=settings.db_echo,
     pool_size=settings.db_pool_size,
     max_overflow=settings.db_max_overflow,
     pool_pre_ping=True,
+    connect_args=CONNECT_ARGS,
 )
 
 session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(

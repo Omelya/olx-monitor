@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
+from app.core.db import CONNECT_ARGS
 
 # Імпорт реєструє всі моделі в Base.metadata — без нього autogenerate порожній.
 from app.models import Base
@@ -63,10 +64,16 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     """Підняти async engine і прогнати міграції в ньому."""
+    # `connect_args` — той самий набір, що й у движка застосунку: міграція
+    # ходить у базу своїм з'єднанням, і без цього пояс сесії в ній приходив би
+    # з сервера. Для DDL це майже завжди байдуже, але не завжди: `DEFAULT`,
+    # який зводить `timestamptz` до доби, або перерахунок даних усередині
+    # міграції порахувалися б у чужому поясі — один раз і назавжди.
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=CONNECT_ARGS,
     )
 
     async with connectable.connect() as connection:

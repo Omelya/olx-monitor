@@ -67,7 +67,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from math import floor, log10
 
-from sqlalchemy import Date, Float, case, cast, delete, func, select
+from sqlalchemy import ColumnElement, Date, Float, case, cast, delete, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,6 +101,44 @@ def _utc_midnight(value: date) -> datetime:
     суть тих меж — не залежати від нього.
     """
     return datetime.combine(value, time.min, tzinfo=UTC)
+
+
+def day_expression() -> ColumnElement[date]:
+    """Доба публікації **в UTC**, а не в часовому поясі сесії Postgres.
+
+    🔴 Це головна межа всього модуля, і вона тут не з обережності.
+    `cast(published_at, Date)` — вираз, який мовчки бере пояс з'єднання: голий
+    `timestamptz → date` у Postgres STABLE саме тому, що залежить від
+    `TimeZone`. При цьому межі вікна (`today`, `first_day`) рахуються тут-таки
+    в Python із `datetime.now(UTC)`. Два пояси, одне вікно — і поки офіційний
+    образ `postgres` дефолтиться в UTC, вони випадково збігаються.
+
+    Вимір на живих даних (задача 780, однакове 30-денне вікно, міняли лише
+    `SET TIME ZONE` сесії) дав розкид до **+24%** рядків: 8920 в `UTC` проти
+    11060 в `Pacific/Kiritimati` і 7892 в `America/Los_Angeles`. Тобто одна
+    змінна середовища, зміна образу чи переїзд на керовану БД зсували б межі
+    доби — і, що гірше, зсували б їх тихо: числа лишаються правдоподібними.
+
+    Пояс закріплений **у самому виразі**, а не в налаштуваннях движка
+    (`connect_args={"server_settings": {"timezone": "UTC"}}`), із трьох причин:
+
+    1. **З'єднання тут не одне.** Крім движка застосунку (`app/core/db.py`) у
+       базу ходять своїми з'єднаннями міграції (`alembic/env.py`) і тести
+       (`tests/conftest.py`), а ще людина з `psql`. Настройка движка закрила б
+       лише перше; вираз істинний у будь-якому з них.
+    2. **У дереві вже є прецедент** — `app/services/telemetry.py`, де
+       `date_trunc` отримує `"UTC"` третім аргументом рівно з цієї причини.
+       Розходитися з ним без потреби не варто.
+    3. **`AT TIME ZONE 'UTC'` робить вираз IMMUTABLE**, а не STABLE (immutable
+       `timezone(text, timestamptz)` → immutable `date(timestamp)`), тобто
+       його, на відміну від голого касту, узагалі можна проіндексувати.
+
+    ⚠️ Настройка движка лишається доречною **на додачу** — як пояс за
+    замовчуванням для всього іншого. Вона тут свідомо не замінює вираз:
+    закріплення, яке видно в місці, де рахується доба, переживає рефакторинг
+    конфіга, а закріплення в конфізі — ні.
+    """
+    return cast(Listing.published_at.op("AT TIME ZONE")(literal("UTC")), Date)
 
 
 @dataclass(slots=True)
@@ -175,7 +213,9 @@ async def build_price_aggregates(
     today = (now or datetime.now(UTC)).date()
     first_day = today - timedelta(days=window - 1)
 
-    day = cast(Listing.published_at, Date).label("day")
+    # Пояс закріплений у виразі, а не взятий із з'єднання — див. `day_expression`.
+    day_utc = day_expression()
+    day = day_utc.label("day")
     # Номер кошика рахує та сама формула, що й `bucket_index`, але в SQL:
     # тягнути мільйони цін у Python заради арифметики немає сенсу. Дві
     # реалізації однієї формули — ціна цього рішення, тож їхній збіг на всій
@@ -204,20 +244,19 @@ async def build_price_aggregates(
                 Listing.price.is_not(None),
                 Listing.currency.is_not(None),
                 Listing.published_at.is_not(None),
-                cast(Listing.published_at, Date) >= first_day,
-                cast(Listing.published_at, Date) <= today,
+                day_utc >= first_day,
+                day_utc <= today,
                 # ⚠️ Надлишкові межі по САМІЙ колонці — підказка планувальнику,
-                # а не додатковий фільтр. Два рядки вище фільтрують за
-                # `cast(published_at, Date)`, тобто за виразом, а по виразу
-                # `timestamptz → date` індексу не збудувати взагалі (він
-                # STABLE, бо залежить від часового поясу сесії). Планувальник
-                # бере `ix_listings_price_aggregation` лише тоді, коли бачить
-                # діапазон по сирій колонці — ось він.
+                # а не додатковий фільтр. Два рядки вище фільтрують за виразом
+                # `day_expression()`, а індекс у дереві стоїть на сирій колонці
+                # (`ix_listings_price_aggregation`, див. `app/models/listing.py`):
+                # планувальник бере його лише тоді, коли бачить діапазон по
+                # самій колонці — ось він.
                 #
-                # Запас ±1 доба робить умову свідомо ширшою за ту, що вище,
-                # хоч би в якому поясі працювала сесія (крайні — UTC−12 і
-                # UTC+14). Тобто набір рядків визначають, як і раніше, рівно
-                # два `cast`-рядки, а ці два не відкидають нічого — перевірено
+                # Запас ±1 доба лишається, хоч після закріплення поясу вираз уже
+                # від сесії не залежить: він робить умову свідомо ширшою за ту,
+                # що вище, тож набір рядків визначають рівно два рядки з
+                # `day_utc`, а ці два не відкидають нічого — перевірено
                 # `test_utc_range_hint_does_not_change_rows`.
                 Listing.published_at >= _utc_midnight(first_day - timedelta(days=1)),
                 Listing.published_at < _utc_midnight(today + timedelta(days=2)),
