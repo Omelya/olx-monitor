@@ -37,7 +37,7 @@ import {
 } from "@/lib/validation/filter";
 
 /** Числа, які віддає `GET /me` на кожній полиці (`PlanLimits.resolve()`). */
-const FREE_MIN = 3600;
+const FREE_MIN = 21600;
 const PAID_MIN = 180;
 
 /** Мінімально осмислена форма — щоб у тесті було видно тільки інтервал. */
@@ -87,8 +87,12 @@ describe("інтервал перевірки: полиця free", () => {
     assert.notEqual(intervalError(FREE_MIN, "300"), undefined);
   });
 
-  test("година — мінімум полиці — приймається", () => {
-    assert.equal(intervalError(FREE_MIN, "3600"), undefined);
+  test("година більше не проходить: мінімум полиці переїхав на 6 годин", () => {
+    assert.notEqual(intervalError(FREE_MIN, "3600"), undefined);
+  });
+
+  test("6 годин — мінімум полиці — приймається", () => {
+    assert.equal(intervalError(FREE_MIN, String(FREE_MIN)), undefined);
   });
 
   test("рідше за мінімум — теж приймається", () => {
@@ -108,12 +112,19 @@ describe("інтервал перевірки: полиця free", () => {
     }
   });
 
-  test("хвилинних пресетів у випадайці немає взагалі", () => {
-    assert.deepEqual(optionValues(FREE_MIN), [3600, 10800, 43200, 86400]);
+  test("ні хвилинних, ні погодинних пресетів у випадайці немає", () => {
+    assert.deepEqual(optionValues(FREE_MIN), [21600, 43200, 86400]);
   });
 
-  test("текст помилки називає межу словами, а не «3600 секунд»", () => {
-    assert.match(String(intervalError(FREE_MIN, "300")), /раз на годину/);
+  test("поріг полиці сам є пресетом — інакше вона повільніша, ніж їй дозволено", () => {
+    assert.ok(
+      optionValues(FREE_MIN).includes(FREE_MIN),
+      "6 год мають бути у випадайці: це і є найшвидше, що дозволено на free",
+    );
+  });
+
+  test("текст помилки називає межу словами, а не «21600 секунд»", () => {
+    assert.match(String(intervalError(FREE_MIN, "300")), /раз на 6 год/);
   });
 });
 
@@ -124,7 +135,10 @@ describe("інтервал перевірки: полиця paid", () => {
   });
 
   test("платній полиці видно всі пресети", () => {
-    assert.deepEqual(optionValues(PAID_MIN), [180, 300, 600, 1800, 3600, 10800, 43200, 86400]);
+    assert.deepEqual(
+      optionValues(PAID_MIN),
+      [180, 300, 600, 1800, 3600, 10800, 21600, 43200, 86400],
+    );
   });
 
   test("частіше за 3 хвилини не можна й тут — стеля платної полиці лишається", () => {
@@ -160,8 +174,8 @@ describe("запасне число, коли /me не відповів", () => 
   /**
    * Fallback навмисно **ширший** за обидві полиці: форма не забороняє того, що
    * бекенд дозволяє. Помилитися в цей бік дешевше — зайве відсіє бекенд
-   * зрозумілим `422`, тоді як зворотний вибір (3600) тихо сховав би від платної
-   * полиці половину її пресетів без жодного пояснення.
+   * зрозумілим `422`, тоді як зворотний вибір (число free) тихо сховав би від
+   * платної полиці більшість її пресетів без жодного пояснення.
    */
   test("не вужчий за жодну з полиць", () => {
     assert.ok(FALLBACK_MIN_CHECK_INTERVAL_SECONDS <= FREE_MIN);
@@ -176,7 +190,7 @@ describe("запасне число, коли /me не відповів", () => 
 describe("formatInterval", () => {
   test("межі обох полиць читаються словами", () => {
     assert.equal(formatInterval(PAID_MIN), "раз на 3 хв");
-    assert.equal(formatInterval(FREE_MIN), "раз на годину");
+    assert.equal(formatInterval(FREE_MIN), "раз на 6 год");
     assert.equal(formatInterval(MAX_CHECK_INTERVAL_SECONDS), "раз на добу");
   });
 

@@ -335,7 +335,7 @@ _RESPONSE_SPECS: dict[int, tuple[str, dict[str, Any]]] = {
         "`watch_deleted`, `watch_no_notifications`",
         {
             "code": "active_filter_limit_reached",
-            "message": "Досягнуто ліміт активних фільтрів (20).",
+            "message": "Досягнуто ліміт активних фільтрів (10).",
             "details": None,
         },
     ),

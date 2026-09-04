@@ -521,27 +521,31 @@ async def test_paid_user_still_gets_fifty_watches(watch_client: AsyncClient) -> 
     (міграція `a2f6b91d7c48`, `server_default='paid'`), і жоден із них не
     просив змінити свій ліміт. Перевіряємо саме число, а не «більше за
     безкоштовне»: помилка тут була б найтихішою з можливих — усе зелене, а
-    людина з тридцятьма стеженнями наступного ранку впирається в сьоме.
+    людина зі сімнадцятьма стеженнями наступного ранку впирається в четверте.
+
+    ⚠️ Саме число після §7.9 п. 36 — 20, а не 50: сітку переглянув власник
+    продукту 04.09.2026. Наявні при цьому нічого не втратили — межа діє на
+    створення й увімкнення (`tests/test_plans.py`, розділ 7).
     """
     tokens = await create_user_with_tokens(watch_client, "watch-intact@example.com")
 
     body = (await watch_client.get("/me", headers=auth_headers(tokens["access_token"]))).json()
 
     assert body["plan"] == "paid"
-    assert body["max_active_watches"] == settings.max_active_watches_per_user == 50
+    assert body["max_active_watches"] == settings.max_active_watches_per_user == 20
 
 
-async def test_free_plan_stops_at_the_eighth_watch(
+async def test_free_plan_stops_at_the_fourth_watch(
     watch_client: AsyncClient,
     db_session: AsyncSession,
     olx: FakeOfferApi,
 ) -> None:
-    """Безкоштовна полиця — сім стежень, восьме впирається.
+    """Безкоштовна полиця — три стеження, четверте впирається.
 
     Число тут справжнє (`FREE_MAX_ACTIVE_WATCHES`), а не підставлене
     `monkeypatch`-ом, як у сусідніх тестах ліміту: сенс саме в тому, що
-    константа полиці діє сама по собі. Сім POST-ів вкладаються в ліміт
-    частоти (30 на годину), тож підміняти ще й його не треба.
+    константа полиці діє сама по собі. Кількість POST-ів вкладається в ліміт
+    частоти (30 на годину) із запасом, тож підміняти ще й його не треба.
     """
     email = "watch-free@example.com"
     tokens = await create_user_with_tokens(watch_client, email)
@@ -558,7 +562,9 @@ async def test_free_plan_stops_at_the_eighth_watch(
 
     assert response.status_code == 409
     assert error_code(response) == "watch_limit_reached"
-    assert "(7)" in response.json()["error"]["message"], "у тексті — число цієї полиці, не 50"
+    assert f"({FREE_MAX_ACTIVE_WATCHES})" in response.json()["error"]["message"], (
+        "у тексті — число цієї полиці, а не стеля"
+    )
     assert str(settings.max_active_watches_per_user) not in response.json()["error"]["message"]
 
 

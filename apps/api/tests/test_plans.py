@@ -114,11 +114,17 @@ def test_default_plan_is_the_paid_shelf() -> None:
 def test_paid_plan_is_exactly_todays_global_limits() -> None:
     """🔴 Платна полиця — це буквально глобальні числа, а не їх копія.
 
-    Найважливіший тест файлу. Він пінить не значення (20 і 180), а **зв'язок**:
-    ліміти верхньої полиці читаються з `settings`, тому глобальний конфіг
-    лишається стелею, яку проєкт вважає безпечною для OLX. Копія чисел у
+    Найважливіший **структурний** тест файлу. Він пінить не значення, а
+    **зв'язок**: ліміти верхньої полиці читаються з `settings`, тому глобальний
+    конфіг лишається стелею, яку проєкт вважає безпечною для OLX. Копія чисел у
     `plans.py` розійшлася б із конфігом при першій же зміні стелі — мовчки, і
     в бік частіших походів в OLX.
+
+    ⚠️ Назву лишено як є, попри те, що «сьогоднішні» ліміти вже не ті, що були
+    в кроці 1 (тоді 20/50/180, тепер 10/20/180). Це навмисно: тест ніколи й не
+    пінив конкретні числа — він пінить тотожність полиці й стелі, і саме тому
+    зміна сітки не змусила його переписувати. «Сьогоднішні» тут означає «які б
+    вони не були сьогодні», і властивість від зміни чисел не постраждала.
     """
     limits = PlanLimits.resolve(Plan.PAID)
 
@@ -127,6 +133,26 @@ def test_paid_plan_is_exactly_todays_global_limits() -> None:
         max_active_watches=settings.max_active_watches_per_user,
         min_check_interval_seconds=settings.min_check_interval_seconds,
     )
+
+
+def test_paid_min_check_interval_is_still_180_seconds() -> None:
+    """🔴 Сітку переглянули, але вісь швидкості не чіпали — 180 с лишилися 180 с.
+
+    Це найтихіша з можливих помилок задачі 793: три числа з чотирьох поїхали
+    вниз, і зсунути четверте «щоб було послідовно» коштувало б нічого — а
+    коштувало б продукту всім. Підстава не смакова, а вимірювана: телеметрія за
+    7 днів показала, що внутрішні доданки наскрізної затримки мізерні
+    (планувальник ~10 с, похід і розбір 0.3 с, черга доставки ~10.6 с,
+    відправка 0.7 с — разом ~21 с), а решта — очікування свого слота (p50 5 хв).
+    Періодичність **і є** швидкістю; опустивши її, платну полицю зрівняли б із
+    безкоштовною, лишивши по ній саму лише кількість.
+
+    180 с — ще й межа безпеки для чужого API (`docs/olx-api/README.md`, §10:
+    інтервал 3–5 хв), тож рух у другий бік — учащення — тим більше не «зміна
+    тарифу», а зміна домовленості з OLX.
+    """
+    assert settings.min_check_interval_seconds == 180
+    assert PlanLimits.resolve(Plan.PAID).min_check_interval_seconds == 180
 
 
 def test_paid_plan_follows_the_ceiling_when_it_moves(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -147,8 +173,14 @@ def test_paid_plan_follows_the_ceiling_when_it_moves(monkeypatch: pytest.MonkeyP
     assert limits.min_check_interval_seconds == 900
 
 
-def test_free_plan_is_three_filters_seven_watches_and_an_hour() -> None:
-    """Безкоштовна полиця — власні числа, не похідні від конфіга."""
+def test_free_plan_is_three_filters_three_watches_and_six_hours() -> None:
+    """Безкоштовна полиця — власні числа, не похідні від конфіга.
+
+    Числа названі тут літералами навмисно, а не лише через константи: інакше
+    тест звівся б до `X == X` і зелено пережив би будь-яку правку. Сітку задав
+    власник продукту (`docs/roadmap.md`, §7.9 п. 36), тож зміна кожної цифри
+    має бути рішенням, а не наслідком рефакторингу.
+    """
     limits = PlanLimits.resolve(Plan.FREE)
 
     assert limits == PlanLimits(
@@ -157,8 +189,23 @@ def test_free_plan_is_three_filters_seven_watches_and_an_hour() -> None:
         min_check_interval_seconds=FREE_MIN_CHECK_INTERVAL_SECONDS,
     )
     assert limits.max_active_filters == 3
-    assert limits.max_active_watches == 7
-    assert limits.min_check_interval_seconds == 3600
+    assert limits.max_active_watches == 3
+    assert limits.min_check_interval_seconds == 6 * 60 * 60
+
+
+def test_paid_plan_is_ten_filters_twenty_watches_and_three_minutes() -> None:
+    """Платна полиця — теж літерали, і теж не лише через константи.
+
+    Пара до попереднього. `test_paid_plan_is_exactly_todays_global_limits`
+    пінить саму лише **тотожність** полиці й стелі — а ця властивість чудово
+    виконується й тоді, коли стелю в конфігу хтось поставив у 500. Тут пінимо
+    комірки сітки, ухвалені власником продукту.
+    """
+    limits = PlanLimits.resolve(Plan.PAID)
+
+    assert limits.max_active_filters == 10
+    assert limits.max_active_watches == 20
+    assert limits.min_check_interval_seconds == 180
 
 
 def test_free_plan_ignores_the_global_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,8 +337,13 @@ async def test_existing_user_keeps_exactly_the_limits_they_had(
 
     `db_session` приходить із бази, прогнаної міграціями до head, тобто рядок,
     вставлений тут без згадки про тариф, — це рівно те, що станеться з наявним
-    користувачем у мить деплою. Він має опинитися на платній полиці, а її
-    числа — збігтися з тими, що діяли до появи колонки: 20 і 180.
+    користувачем у мить деплою. Він має опинитися на **платній** полиці — тій,
+    що ширша, — а не на безкоштовній: дефолт колонки і є вимогою сумісності.
+
+    ⚠️ Числа тут — сьогоднішні (10/20/180 після §7.9 п. 36), і вони вже не ті,
+    що діяли до появи колонки. Це не поламана обіцянка: перегляд сітки свідомо
+    опустив стелю, і те, що людина при цьому нічого не **втрачає**, пінить не
+    цей тест, а розділ 7.
     """
     plan = await db_session.scalar(
         text("INSERT INTO users (email, password_hash) VALUES (:email, 'x') RETURNING plan"),
@@ -301,8 +353,8 @@ async def test_existing_user_keeps_exactly_the_limits_they_had(
     assert plan == Plan.PAID.value, "наявний користувач має прокинутись на платній полиці"
 
     limits = PlanLimits.resolve(plan)
-    assert limits.max_active_filters == settings.max_active_filters_per_user == 20
-    assert limits.max_active_watches == settings.max_active_watches_per_user == 50
+    assert limits.max_active_filters == settings.max_active_filters_per_user == 10
+    assert limits.max_active_watches == settings.max_active_watches_per_user == 20
     assert limits.min_check_interval_seconds == settings.min_check_interval_seconds == 180
 
 
@@ -482,17 +534,22 @@ async def test_free_plan_cannot_switch_on_a_fourth_filter(
 # ═══ 5. Наявні (платні) не втратили нічого ═══════════════════════════
 
 
-async def test_paid_user_still_gets_twenty_filters_and_three_minutes(
+async def test_paid_user_gets_the_whole_paid_shelf_over_http(
     client: AsyncClient,
 ) -> None:
-    """🔴 Найдорожчий тест кроку 2: полиці **застосовані**, а платний не помітив.
+    """🔴 Полиця **застосована**, і застосована саме та — крізь HTTP, а не в числах.
 
-    Крок 1 доводив те саме на рівні чисел (`PlanLimits.resolve()`); тут те
-    саме доводиться на рівні поведінки, крізь HTTP: двадцять активних
-    фільтрів створюються, двадцять перший упирається, а інтервал 180 с
-    приймається — рівно як до місії. Дефолт колонки — `paid`, тож новий
-    акаунт тут не відрізняється від наявного (це пінить
+    `PlanLimits.resolve()` довів би те саме на рівні значень; тут перевіряється
+    поведінка: десять активних фільтрів створюються, одинадцятий упирається, а
+    інтервал 180 с приймається. Дефолт колонки — `paid`, тож новий акаунт тут
+    не відрізняється від наявного (це пінить
     `test_existing_user_keeps_exactly_the_limits_they_had`).
+
+    ⚠️ Тест перейменований із `…_still_gets_twenty_filters_and_three_minutes`:
+    двадцяти більше немає, стеля опущена власником продукту до десяти
+    (§7.9 п. 36). Слово «still» у назві після цього брехало б — а вартість
+    тесту й так була не в ньому, а в тому, що ліміт справді діє крізь HTTP,
+    обома шляхами (створення й `PATCH …/active`).
     """
     tokens = await create_user_with_tokens(client, "plan-intact@example.com")
     headers = auth_headers(tokens["access_token"])
@@ -507,11 +564,13 @@ async def test_paid_user_still_gets_twenty_filters_and_three_minutes(
         for n in range(settings.max_active_filters_per_user)
     ]
 
-    assert [response.status_code for response in created] == [201] * 20
+    assert [response.status_code for response in created] == [201] * 10
     assert {response.json()["check_interval_seconds"] for response in created} == {180}
 
-    over = await client.post("/filters", headers=headers, json=filter_payload("Двадцять перший"))
-    assert over.status_code == 409, "стеля платної полиці лишилася на тому ж місці"
+    over = await client.post("/filters", headers=headers, json=filter_payload("Одинадцятий"))
+    assert over.status_code == 409, "стеля платної полиці діє й на ній самій"
+    assert error_code(over) == "active_filter_limit_reached"
+    assert "10" in over.json()["error"]["message"], "у тексті — число цієї полиці"
 
 
 # ═══ 6. Правда про свою полицю — у профілі ═══════════════════════════
@@ -568,7 +627,7 @@ async def test_profile_limits_follow_the_ceiling_when_it_moves(
     """Платна полиця в профілі — не копія чисел, а те саме число, що в конфігу.
 
     Пара до `test_paid_plan_follows_the_ceiling_when_it_moves`, тільки крізь
-    HTTP: якби `UserRead` десь захардкодив 20 і 180, тест став би червоним.
+    HTTP: якби `UserRead` десь захардкодив числа полиці, тест став би червоним.
     """
     tokens = await create_user_with_tokens(client, "plan-ceiling@example.com")
     monkeypatch.setattr(settings, "max_active_filters_per_user", 7)
@@ -579,3 +638,101 @@ async def test_profile_limits_follow_the_ceiling_when_it_moves(
 
     assert (body["max_active_filters"], body["min_check_interval_seconds"]) == (7, 42)
     assert body["max_active_watches"] == 11
+
+
+# ═══ 7. Сітку опустили — наявні нічого не втратили ═══════════════════
+
+
+async def test_user_over_the_new_cap_keeps_everything_they_had(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """🔴 Найдорожчий тест задачі 793: межа діє вперед, а не заднім числом.
+
+    Сітку §7.9 п. 36 опустили (`paid` з 20 фільтрів на 10), і в базі вже лежать
+    люди, у яких активних більше за нову стелю. Вони **не мають втратити
+    нічого**: усе наявне лишається на місці, читається й продовжує
+    перевірятися — межа стосується лише **створення й увімкнення**.
+
+    Помилка тут була б найтихішою з можливих. Ні коду, ні тесту, який щось
+    вимикає, у задачі немає — цей тест якраз і пінить їхню відсутність: якби
+    хтось колись додав міграцію «привести наявних до нової стелі», він упав би
+    рівно на `len(before) == 15`.
+
+    ⚠️ П'ятнадцять фільтрів заводиться під **піднятою** стелею — це і є
+    «до зміни сітки», відтворене єдиним доступним способом: історії в тесті
+    немає, є лише поточний конфіг. `monkeypatch` тут спрацьовує, бо
+    `_limits_for()` кличе `PlanLimits.resolve()` на кожну мутацію; словник
+    `PLAN_LIMITS` він **не** зрушив би — той обчислений на імпорті.
+    """
+    tokens = await create_user_with_tokens(client, "plan-over-cap@example.com")
+    headers = auth_headers(tokens["access_token"])
+
+    monkeypatch.setattr(settings, "max_active_filters_per_user", 15)
+    for n in range(15):
+        assert (
+            await client.post("/filters", headers=headers, json=filter_payload(f"Старий {n}"))
+        ).status_code == 201
+    monkeypatch.setattr(settings, "max_active_filters_per_user", 10)
+
+    listed = await client.get("/filters", headers=headers)
+
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert len(body) == 15, "нова стеля не має нічого забирати в наявних"
+    assert all(item["is_active"] for item in body), "і не має нічого вимикати"
+
+
+async def test_user_over_the_new_cap_still_cannot_create_a_new_one(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Друга половина попереднього: наявне лишилось, але зростати вже нікуди.
+
+    Без цього тесту «нічого не втратили» можна було б задовольнити й тим, що
+    ліміт узагалі перестав діяти для тих, хто вже над ним. Межа має тримати
+    саме створення — і текст відмови має називати **нову** стелю, а не ту, під
+    якою ці п'ятнадцять колись завелися.
+    """
+    tokens = await create_user_with_tokens(client, "plan-over-cap-grow@example.com")
+    headers = auth_headers(tokens["access_token"])
+
+    monkeypatch.setattr(settings, "max_active_filters_per_user", 15)
+    for n in range(15):
+        await client.post("/filters", headers=headers, json=filter_payload(f"Старий {n}"))
+    monkeypatch.setattr(settings, "max_active_filters_per_user", 10)
+
+    response = await client.post("/filters", headers=headers, json=filter_payload("Шістнадцятий"))
+
+    assert response.status_code == 409, response.text
+    assert error_code(response) == "active_filter_limit_reached"
+    assert "10" in response.json()["error"]["message"]
+    assert "15" not in response.json()["error"]["message"]
+
+
+async def test_downgraded_user_keeps_a_filter_faster_than_their_new_shelf(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Переїзд на `free` не переписує інтервал уже наявного фільтра.
+
+    Та сама властивість на другій осі: людина завела фільтр на 180 с, поки
+    сиділа на платній полиці, і опинилася на безкоштовній з порогом 6 год.
+    Фільтр лишається читним і зі своїм інтервалом — його ніхто не «підтягує»
+    до нової межі й не вимикає. Впертися вона має лише в спробу **зберегти**
+    його заново, і це вже пінить
+    `test_free_plan_cannot_speed_up_an_existing_filter`.
+    """
+    tokens = await create_user_with_tokens(client, "plan-fast-legacy@example.com")
+    headers = auth_headers(tokens["access_token"])
+    created = await client.post(
+        "/filters",
+        headers=headers,
+        json=filter_payload(check_interval_seconds=settings.min_check_interval_seconds),
+    )
+    assert created.status_code == 201, created.text
+
+    await set_plan(db_session, "plan-fast-legacy@example.com", Plan.FREE)
+
+    listed = (await client.get("/filters", headers=headers)).json()
+
+    assert len(listed) == 1
+    assert listed[0]["check_interval_seconds"] == settings.min_check_interval_seconds
+    assert listed[0]["is_active"] is True
