@@ -89,6 +89,7 @@ class TelegramChannelSender:
             price_drop=payload.price_drop,
             event_type=payload.type,
             price_shift=payload.price_shift,
+            cheap_price=payload.cheap_price,
         )
         try:
             await self._sender.send(chat_id, message)

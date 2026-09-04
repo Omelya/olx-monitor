@@ -36,6 +36,7 @@ from app.notifications import (
     ListingView,
     Price,
     PriceShift,
+    cheap_price_notice,
     event_title,
     format_amount,
     format_percent,
@@ -51,6 +52,7 @@ from app.webpush.crypto import MAX_PLAINTEXT_BYTES
 # знати сервісів. Той самий капкан і те саме рішення, що в
 # `app/telegram/messages.py` і `app/mail/messages.py`.
 if TYPE_CHECKING:
+    from app.services.cheap_price import CheapPrice
     from app.services.price_drop import PriceDrop
 
 #: Розмір фото з CDN OLX. Менший за поштовий (600): у шторці картинка
@@ -96,6 +98,7 @@ def build_listing_push(
     event_type: NotificationType = NotificationType.NEW_LISTING,
     price_drop: PriceDrop | None = None,
     price_shift: PriceShift | None = None,
+    cheap_price: CheapPrice | None = None,
 ) -> PushMessage:
     """Сповіщення про одне оголошення — знайдене або те, з яким щось сталося.
 
@@ -111,7 +114,8 @@ def build_listing_push(
     `price_drop` — падіння у фільтра, `price_shift` — зміна у стеження (там
     напрямок буває будь-який). Це **різні події**, тому й поля різні
     (`app/channels/base.py`), а ціни обидва несуть з події, а не з оголошення:
-    воно могло змінитися ще раз, поки подія стояла в черзі.
+    воно могло змінитися ще раз, поки подія стояла в черзі. `cheap_price` —
+    третє таке поле: «дешевше за типову для сегмента», теж із самої події.
     """
     title = event_title(event_type, price_shift)
     facts = [
@@ -120,7 +124,7 @@ def build_listing_push(
         if value
     ]
     body = " · ".join([*facts, _source_fact(view)])
-    notice = removal_notice() if event_type is NotificationType.LISTING_REMOVED else None
+    notice = _notice(event_type, cheap_price)
     if notice is not None:
         # Окремим реченням, а не ще одним фактом через «·»: це не властивість
         # оголошення, а обіцянка сервісу, і читатися вона має як речення.
@@ -198,6 +202,27 @@ def _amount(price: Price) -> str:
     if price.amount is None:
         return "ціни не було"
     return format_amount(price.amount, price.currency)
+
+
+def _notice(event_type: NotificationType, cheap: CheapPrice | None) -> str | None:
+    """Рядок, який людина не вгадає сама: відстрочка або порівняння з ринком.
+
+    Твердження «дешевше за типову» складається спільним `cheap_price_notice()`,
+    а не тут: три канали мусять сказати про це однаково — зі зрізом і **обома**
+    межами кошика, які зводити в одне число не можна.
+    """
+    if event_type is NotificationType.LISTING_REMOVED:
+        return removal_notice()
+    if cheap is not None:
+        return cheap_price_notice(
+            cheap.price,
+            median_low=cheap.median_low,
+            median_high=cheap.median_high,
+            currency=cheap.currency,
+            scope=cheap.scope.value,
+            percent=cheap.percent,
+        )
+    return None
 
 
 def build_test_push() -> PushMessage:

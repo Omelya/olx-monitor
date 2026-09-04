@@ -113,6 +113,7 @@ class WebPushChannelSender:
             event_type=payload.type,
             price_drop=payload.price_drop,
             price_shift=payload.price_shift,
+            cheap_price=payload.cheap_price,
         )
         try:
             await self._sender.send(subscription, message.payload)

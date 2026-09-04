@@ -46,6 +46,7 @@ from app.notifications import (
     ListingView,
     Price,
     PriceShift,
+    cheap_price_notice,
     event_title,
     format_amount,
     format_percent,
@@ -59,6 +60,7 @@ from app.notifications import (
 # напрямок залежності тут зворотний: складання листа не має знати сервісів.
 # Той самий капкан і те саме рішення, що в `app/telegram/messages.py`.
 if TYPE_CHECKING:
+    from app.services.cheap_price import CheapPrice
     from app.services.price_drop import PriceDrop
 
 #: Ширина «паперу» листа. 600 px — межа, за якою Outlook починає різати макет.
@@ -107,13 +109,15 @@ class LetterEvent:
     `price_drop` — падіння у фільтра, `price_shift` — зміна у стеження (там
     напрямок буває будь-який). Це **різні події**, тому й поля різні
     (`app/channels/base.py`), а спільне в них одне: обидва несуть ціни **з
-    події**, а не поточні — подія могла постояти в черзі.
+    події**, а не поточні — подія могла постояти в черзі. `cheap_price` —
+    третє таке поле й третя подія: «дешевше за типову для сегмента».
     """
 
     view: ListingView
     event_type: NotificationType = NotificationType.NEW_LISTING
     price_drop: PriceDrop | None = None
     price_shift: PriceShift | None = None
+    cheap_price: CheapPrice | None = None
 
 
 def build_listing_email(
@@ -124,6 +128,7 @@ def build_listing_email(
     event_type: NotificationType = NotificationType.NEW_LISTING,
     price_drop: PriceDrop | None = None,
     price_shift: PriceShift | None = None,
+    cheap_price: CheapPrice | None = None,
 ) -> OutgoingEmail:
     """Лист про одне оголошення — знайдене або те, з яким щось сталося.
 
@@ -133,7 +138,7 @@ def build_listing_email(
     """
     return build_digest_email(
         address,
-        [LetterEvent(view, event_type, price_drop, price_shift)],
+        [LetterEvent(view, event_type, price_drop, price_shift, cheap_price)],
         unsubscribe_url=unsubscribe_url,
     )
 
@@ -411,10 +416,25 @@ def _head(event: LetterEvent) -> str | None:
 
 
 def _notice_of(event: LetterEvent) -> str | None:
-    """Рядок про відстрочку перевірки — лише для знятого оголошення."""
-    if event.event_type is not NotificationType.LISTING_REMOVED:
-        return None
-    return removal_notice()
+    """Рядок, який людина не вгадає сама: відстрочка або порівняння з ринком.
+
+    Обидва — те, чого в самій картці оголошення немає. Твердження «дешевше за
+    типову» складається спільним `cheap_price_notice()`, а не тут: три канали
+    мусять сказати про це однаково, зі зрізом і обома межами кошика.
+    """
+    if event.event_type is NotificationType.LISTING_REMOVED:
+        return removal_notice()
+    if event.cheap_price is not None:
+        cheap = event.cheap_price
+        return cheap_price_notice(
+            cheap.price,
+            median_low=cheap.median_low,
+            median_high=cheap.median_high,
+            currency=cheap.currency,
+            scope=cheap.scope.value,
+            percent=cheap.percent,
+        )
+    return None
 
 
 def _digest_heading(heading: str) -> str:

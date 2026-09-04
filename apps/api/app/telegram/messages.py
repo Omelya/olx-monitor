@@ -47,6 +47,7 @@ from app.notifications import (
     Price,
     PriceShift,
     build_listing_view,
+    cheap_price_notice,
     event_mark,
     event_title,
     format_amount,
@@ -62,6 +63,7 @@ from app.notifications import (
 # починає саме з `app.telegram` — тобто на боті (`python -m app.bot`), а не на
 # API. Та й напрямок залежності тут зворотний: транспорт не має знати сервіси.
 if TYPE_CHECKING:
+    from app.services.cheap_price import CheapPrice
     from app.services.price_drop import PriceDrop
 
 #: Ліміти Telegram (Bot API, `sendPhoto.caption` і `sendMessage.text`).
@@ -86,6 +88,7 @@ def build_listing_message(
     price_drop: PriceDrop | None = None,
     event_type: NotificationType = NotificationType.NEW_LISTING,
     price_shift: PriceShift | None = None,
+    cheap_price: CheapPrice | None = None,
 ) -> TelegramMessage:
     """Сповіщення про одне оголошення.
 
@@ -96,7 +99,8 @@ def build_listing_message(
 
     `price_drop` — падіння у фільтра, `price_shift` — зміна у стеження (там
     напрямок буває будь-який). Обидва несуть ціни **з події**, а не поточні:
-    подія могла постояти в черзі.
+    подія могла постояти в черзі. `cheap_price` — третє твердження, «дешевше за
+    типову для сегмента», і воно теж із події: межі кошика пливуть із часом.
     """
     view = build_listing_view(
         listing,
@@ -106,7 +110,7 @@ def build_listing_message(
         description_limit=settings.telegram_description_max_chars,
     )
     photo = view.photo_url
-    event = _Event(type=event_type, drop=price_drop, shift=price_shift)
+    event = _Event(type=event_type, drop=price_drop, shift=price_shift, cheap=cheap_price)
 
     text = _render(view, with_description=True, event=event)
     if photo is not None and len(text) > CAPTION_LIMIT:
@@ -210,6 +214,7 @@ class _Event:
     type: NotificationType
     drop: PriceDrop | None = None
     shift: PriceShift | None = None
+    cheap: CheapPrice | None = None
 
     @property
     def mark(self) -> str:
@@ -229,9 +234,24 @@ class _Event:
 
     @property
     def notice(self) -> str | None:
-        """Рядок, який людина не вгадає сама, — поки що лише про відстрочку."""
+        """Рядок, який людина не вгадає сама: відстрочка або порівняння з ринком.
+
+        Обидва — саме те, чого в самій картці оголошення немає й вивести
+        звідти неможливо. Твердження «дешевше за типову» складається спільним
+        `cheap_price_notice()`, а не тут: три канали мусять сказати про це
+        однаково, включно зі зрізом і обома межами кошика.
+        """
         if self.type is NotificationType.LISTING_REMOVED:
             return removal_notice()
+        if self.cheap is not None:
+            return cheap_price_notice(
+                self.cheap.price,
+                median_low=self.cheap.median_low,
+                median_high=self.cheap.median_high,
+                currency=self.cheap.currency,
+                scope=self.cheap.scope.value,
+                percent=self.cheap.percent,
+            )
         return None
 
 
