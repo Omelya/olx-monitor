@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { FilterForm } from "@/components/filters/filter-form";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
-import { isEmailVerified } from "@/lib/auth/me";
+import { isEmailVerified, readMinCheckInterval } from "@/lib/auth/me";
 import { FILTERS_ROUTE } from "@/lib/routes";
 
 export const metadata: Metadata = { title: "Новий фільтр — OLX Monitor" };
@@ -22,7 +22,11 @@ export const dynamic = "force-dynamic";
  * впруться в `403`, — найгірший із можливих способів про це повідомити.
  */
 export default async function NewFilterPage() {
-  const canCreate = await isEmailVerified();
+  // Обидва числа з того самого `/me`, який `readMe` кешує на час запиту.
+  const [canCreate, minCheckIntervalSeconds] = await Promise.all([
+    isEmailVerified(),
+    readMinCheckInterval(),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -38,7 +42,7 @@ export default async function NewFilterPage() {
       </div>
 
       {canCreate ? (
-        <FilterForm />
+        <FilterForm minCheckIntervalSeconds={minCheckIntervalSeconds} />
       ) : (
         <VerifyEmailNotice>
           Щоб створити фільтр, підтвердіть пошту акаунта — ми надішлемо посилання на адресу, якою ви

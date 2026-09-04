@@ -47,18 +47,37 @@ import { paramsToFormFields, readOnlyParamLabels } from "@/lib/filters/params";
 import { FILTERS_ROUTE, LOGIN_ROUTE } from "@/lib/routes";
 import { formatDecimal } from "@/lib/validation/decimal";
 import {
-  CHECK_INTERVAL_OPTIONS,
+  checkIntervalOptions,
   CURRENCIES,
-  filterFormSchema,
+  FALLBACK_MIN_CHECK_INTERVAL_SECONDS,
   formatExcludeWords,
+  formatInterval,
   ITEM_STATES,
+  makeFilterFormSchema,
   MAX_EXCLUDE_WORDS,
   OWNER_TYPES,
   type FilterFormInput,
   type FilterFormValues,
 } from "@/lib/validation/filter";
 
-const DEFAULT_CHECK_INTERVAL = "300";
+/** Інтервал нового фільтра «за замовчуванням», поки людина не обрала свій. */
+const PREFERRED_CHECK_INTERVAL = 300;
+
+/**
+ * Дефолт для нового фільтра: звичні 5 хвилин, а якщо полиця їх не дозволяє —
+ * найчастіший із дозволених пресетів (на `free` це година).
+ *
+ * Береться саме з переліку пресетів, а не `Math.max(...)`: значення дефолту
+ * має бути одним із пунктів випадайки, інакше `<select>` відкриється порожнім.
+ */
+function defaultCheckInterval(minCheckIntervalSeconds: number): number {
+  const allowed = checkIntervalOptions(minCheckIntervalSeconds);
+  return (
+    allowed.find(({ value }) => value === PREFERRED_CHECK_INTERVAL)?.value ??
+    allowed[0]?.value ??
+    PREFERRED_CHECK_INTERVAL
+  );
+}
 
 const CURRENCY_OPTIONS = [
   { value: "", label: "будь-яка" },
@@ -80,10 +99,18 @@ const OWNER_TYPE_OPTIONS = [
   ...OWNER_TYPES.map((ownerType) => ({ value: ownerType, label: OWNER_TYPE_LABELS[ownerType] })),
 ];
 
-const INTERVAL_OPTIONS = CHECK_INTERVAL_OPTIONS.map(({ value, label }) => ({
-  value: String(value),
-  label,
-}));
+/**
+ * Пресети інтервалу для цієї людини — рядками, бо поле форми рядкове.
+ *
+ * Не на рівні модуля, як решта переліків: доступні варіанти залежать від
+ * полиці (`min_check_interval_seconds` з `GET /me`), а не від коду.
+ */
+function intervalOptions(minCheckIntervalSeconds: number) {
+  return checkIntervalOptions(minCheckIntervalSeconds).map(({ value, label }) => ({
+    value: String(value),
+    label,
+  }));
+}
 
 const FORM_FIELDS = [
   "name",
@@ -194,13 +221,35 @@ const DEFAULT_OPEN_GROUPS = ["search"];
  * нього залежить не лише рендер: ключі, які секція редагує, більше не
  * потрапляють у примітку «параметри, яких немає у формі».
  */
-export function FilterForm({ filter }: { filter?: FilterRead }) {
+export function FilterForm({
+  filter,
+  minCheckIntervalSeconds = FALLBACK_MIN_CHECK_INTERVAL_SECONDS,
+}: {
+  filter?: FilterRead;
+  /**
+   * Мінімальний інтервал перевірки цієї людини — `min_check_interval_seconds`
+   * із `GET /me`, який сторінка читає на сервері й передає сюди пропом.
+   *
+   * Дефолт — запасне число, а не «нормальне»: воно спрацьовує лише коли
+   * профіль не прочитався (див. `FALLBACK_MIN_CHECK_INTERVAL_SECONDS`).
+   */
+  minCheckIntervalSeconds?: number;
+}) {
   const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
   const isEdit = filter !== undefined;
 
+  const intervals = useMemo(
+    () => intervalOptions(minCheckIntervalSeconds),
+    [minCheckIntervalSeconds],
+  );
+  const schema = useMemo(
+    () => makeFilterFormSchema(minCheckIntervalSeconds),
+    [minCheckIntervalSeconds],
+  );
+
   const form = useForm<FilterFormInput, unknown, FilterFormValues>({
-    resolver: zodResolver(filterFormSchema),
+    resolver: zodResolver(schema),
     defaultValues: {
       name: filter?.name ?? "",
       ...paramsToFormFields(filter?.params),
@@ -211,7 +260,11 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
       // наше налаштування сповіщення. Порожнє поле означає «як у всіх».
       price_drop_min_percent: formatDecimal(filter?.price_drop_min_percent),
       price_drop_min_amount: formatDecimal(filter?.price_drop_min_amount),
-      check_interval_seconds: String(filter?.check_interval_seconds ?? DEFAULT_CHECK_INTERVAL),
+      // Дефолт нового фільтра мусить бути з дозволених цій людині: 5 хвилин на
+      // free — це готова помилка ще до того, як людина щось обрала.
+      check_interval_seconds: String(
+        filter?.check_interval_seconds ?? defaultCheckInterval(minCheckIntervalSeconds),
+      ),
       is_active: filter?.is_active ?? true,
       // Заповнює секція додаткових фільтрів, коли приїде довідник категорії.
       extras: {},
@@ -327,7 +380,7 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
   );
   const checkSummary = summarize(
     [
-      INTERVAL_OPTIONS.find((option) => option.value === values.check_interval_seconds)?.label,
+      intervals.find((option) => option.value === values.check_interval_seconds)?.label,
       values.is_active ? null : "вимкнено",
     ],
     "",
@@ -491,8 +544,8 @@ export function FilterForm({ filter }: { filter?: FilterRead }) {
                 <SelectField
                   name="check_interval_seconds"
                   label="Як часто перевіряти"
-                  options={INTERVAL_OPTIONS}
-                  description="Частіше ніж раз на 3 хвилини не можна — в OLX ходимо консервативно."
+                  options={intervals}
+                  description={`Частіше ніж ${formatInterval(minCheckIntervalSeconds)} не можна — в OLX ходимо консервативно.`}
                 />
 
                 <Controller

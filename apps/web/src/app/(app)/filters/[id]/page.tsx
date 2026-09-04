@@ -7,6 +7,7 @@ import { ApiErrorState } from "@/components/api-error-state";
 import { DeleteFilterDialog } from "@/components/filters/delete-filter-dialog";
 import { FilterForm } from "@/components/filters/filter-form";
 import { Button } from "@/components/ui/button";
+import { readMinCheckInterval } from "@/lib/auth/me";
 import { getFilter } from "@/lib/filters/data";
 import { FILTERS_ROUTE } from "@/lib/routes";
 
@@ -21,7 +22,13 @@ export default async function EditFilterPage({ params }: { params: Promise<{ id:
     notFound();
   }
 
-  const result = await getFilter(filterId);
+  // Паралельно: сам фільтр і число полиці, від якого залежать пресети
+  // інтервалу у формі. Запити незалежні, і `/me` тут майже завжди безкоштовний
+  // — його вже прочитав каркас цієї ж сторінки (`readMe` обгорнутий у `cache`).
+  const [result, minCheckIntervalSeconds] = await Promise.all([
+    getFilter(filterId),
+    readMinCheckInterval(),
+  ]);
   if (!result.ok) {
     // Чужий фільтр бекенд віддає як 404 — так само, як неіснуючий.
     if (result.failure.status === 404) {
@@ -60,7 +67,7 @@ export default async function EditFilterPage({ params }: { params: Promise<{ id:
         </div>
       </div>
 
-      <FilterForm filter={filter} />
+      <FilterForm filter={filter} minCheckIntervalSeconds={minCheckIntervalSeconds} />
     </div>
   );
 }
