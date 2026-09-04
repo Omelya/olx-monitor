@@ -53,7 +53,9 @@ from app.models import (
     TelegramAccount,
     User,
 )
+from app.models.user import DEFAULT_PLAN
 from app.services.email_link import confirm_invitation
+from app.services.plans import PlanLimits
 from app.telegram import (
     TelegramAuthError,
     TelegramBlockedError,
@@ -234,6 +236,30 @@ class WebhookUnavailableError(APIError):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     code = "webhook_not_configured"
     message = "Канал «вебхук» вимкнений на цьому сервері"
+
+
+class WebhookPlanRequiredError(APIError):
+    """Полиця користувача не дає каналу «вебхук».
+
+    **403, а не 409** — на відміну від `ActiveFilterLimitError` поруч. Ліміт
+    фільтрів — це конфлікт із поточним станом («вимкни якийсь інший, і
+    вийде»), і 409 там читається правильно. Тут стан не конфліктує ні з чим:
+    скільки каналів людина не видали, вебхук на `free` не з'явиться. Це те
+    саме за формою, що й `EmailNotVerifiedError` (`app/services/auth.py`) —
+    властивість **власного** акаунта, яка ні від кого не секрет і яку людина
+    може змінити сама. 404 тут теж не підходить: маршрут існує, і ховати його
+    означало б лишити людину без єдиної підказки, що робити далі.
+
+    Текст називає полицю, а не звинувачує: людина нічого не зробила
+    неправильно — вона просто ще не на тій полиці.
+    """
+
+    status_code = status.HTTP_403_FORBIDDEN
+    code = "webhook_requires_paid_plan"
+    message = (
+        "Вебхук доступний на платній полиці. На безкоштовній працюють "
+        "Telegram, пошта й сповіщення в браузері."
+    )
 
 
 class WebhookSendFailedError(APIError):
@@ -463,6 +489,39 @@ class ChannelService:
             for channel_id, status, failure, created_at, sent_at in rows
         }
 
+    async def _limits_for(self, user_id: int) -> PlanLimits:
+        """Числа й дозволи полиці, на якій сидить власник.
+
+        Копія `FilterService._limits_for()` за формою й за причинами: окремий
+        запит саме за колонкою `plan`, а не `select(User)`, щоб не класти
+        користувача в identity map сесії заради одного поля. `None`
+        (користувача не існує) розбирати окремо не треба — `resolve()`
+        fail-open віддає `paid`, тобто «як досі».
+        """
+        plan = await self._session.scalar(select(User.plan).where(User.id == user_id))
+        return PlanLimits.resolve(plan or DEFAULT_PLAN)
+
+    async def _ensure_webhook_allowed(self, user_id: int) -> None:
+        """Полиця мусить давати вебхук — інакше 403 із людською причиною.
+
+        🔴 **Перевірка стоїть тут, на межі мутації, і ніде більше.** Її два
+        місця виклику — створення каналу (`connect_webhook()`) і перевірка
+        **вимкненого** каналу (`send_test()`, яка вмикає його назад), тобто
+        рівно ті дві точки, де вебхук у людини з'являється або оживає. Це та сама межа, що в
+        фільтрів і стежень (`app/services/plans.py`): полиця відбирає
+        майбутнє, а не наявне.
+
+        ⚠️ **Чого тут свідомо немає — перевірки в шляху доставки.**
+        `app/services/delivery.py` і `app/tasks/delivery.py` про полицю не
+        знають і знати не мають: хто вже налаштував вебхук на `free`,
+        продовжує його отримувати. Перенести цей рядок туди означало б мовчки
+        забрати канал, який працював, — а це рівно те, чого рішення уникає.
+        Тест `test_free_plan_keeps_delivering_to_existing_webhook`
+        (`tests/test_channel_plan_limits.py`) падає, щойно хтось це зробить.
+        """
+        if not (await self._limits_for(user_id)).webhook_allowed:
+            raise WebhookPlanRequiredError
+
     async def get_owned(self, user_id: int, channel_id: int) -> NotificationChannel:
         """Один канал користувача. Чужий або неіснуючий → `ChannelNotFoundError`."""
         instance = await self._session.scalar(
@@ -687,7 +746,14 @@ class ChannelService:
 
         Адресу перевіряє `validate_url` (`app/webhook/url.py`) ще до запису:
         канал, що падає на кожній доставці, гірший за відмову при створенні.
+
+        **Полиця перевіряється першою** — раніше за адресу. Людині, якій
+        вебхук не належить за тарифом, безглуздо спершу розповідати, що в неї
+        `localhost` у полі: причина відмови одна, і вона не в адресі.
+        Ідемпотентне повернення на ту саму адресу теж проходить крізь гейт —
+        воно **вмикає** канал назад, а це і є друга половина межі.
         """
+        await self._ensure_webhook_allowed(user_id)
         target = WebhookConfig(
             url=validate_url(url, allow_http=settings.webhook_allow_http),
             secret=generate_secret(),
@@ -776,8 +842,18 @@ class ChannelService:
         Успішна перевірка **вмикає** канал назад: типовий шлях сюди — «бот був
         заблокований, канал вимкнувся, користувач розблокував і перевіряє».
         Змушувати його після цього перепідключати канал було б знущанням.
+
+        ⚠️ **Саме тому вимкнений вебхук проходить крізь межу полиці, а
+        ввімкнений — ні.** Перевірка активного каналу нічого не створює й
+        нічого не оживляє, тож на `free` вона лишається дозволеною: людина з
+        успадкованим вебхуком має могти переконатися, що він живий. А от
+        перевірка **вимкненого** вебхука — це заявка на ввімкнення, і полиця
+        питається до відправки, а не після: інакше сервіс постукав би в чужий
+        приймач, щоб потім усе одно відповісти 403.
         """
         channel = await self.get_owned(user_id, channel_id)
+        if channel.type is ChannelType.WEBHOOK and not channel.is_active:
+            await self._ensure_webhook_allowed(user_id)
         if channel.type is ChannelType.EMAIL:
             await self._send_email_test(channel, mail)
         elif channel.type is ChannelType.WEBPUSH:

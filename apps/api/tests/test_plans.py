@@ -35,6 +35,7 @@ from app.services.plans import (
     FREE_MAX_ACTIVE_FILTERS,
     FREE_MAX_ACTIVE_WATCHES,
     FREE_MIN_CHECK_INTERVAL_SECONDS,
+    FREE_WEBHOOK_ALLOWED,
     PLAN_LIMITS,
     PlanLimits,
 )
@@ -132,6 +133,11 @@ def test_paid_plan_is_exactly_todays_global_limits() -> None:
         max_active_filters=settings.max_active_filters_per_user,
         max_active_watches=settings.max_active_watches_per_user,
         min_check_interval_seconds=settings.min_check_interval_seconds,
+        # Четверта вісь свідомо **не** читається з `settings`: три числа вище —
+        # стеля експлуатації, яку адміністратор має право крутити, а
+        # доступність каналу — продуктова межа полиці. Рядок у `.env`, яким
+        # можна віддати вебхук безкоштовно, був би тихою зміною тарифу.
+        webhook_allowed=True,
     )
 
 
@@ -187,10 +193,12 @@ def test_free_plan_is_three_filters_three_watches_and_six_hours() -> None:
         max_active_filters=FREE_MAX_ACTIVE_FILTERS,
         max_active_watches=FREE_MAX_ACTIVE_WATCHES,
         min_check_interval_seconds=FREE_MIN_CHECK_INTERVAL_SECONDS,
+        webhook_allowed=FREE_WEBHOOK_ALLOWED,
     )
     assert limits.max_active_filters == 3
     assert limits.max_active_watches == 3
     assert limits.min_check_interval_seconds == 6 * 60 * 60
+    assert limits.webhook_allowed is False
 
 
 def test_paid_plan_is_ten_filters_twenty_watches_and_three_minutes() -> None:
@@ -206,6 +214,7 @@ def test_paid_plan_is_ten_filters_twenty_watches_and_three_minutes() -> None:
     assert limits.max_active_filters == 10
     assert limits.max_active_watches == 20
     assert limits.min_check_interval_seconds == 180
+    assert limits.webhook_allowed is True
 
 
 def test_free_plan_ignores_the_global_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -224,16 +233,19 @@ def test_free_plan_ignores_the_global_ceiling(monkeypatch: pytest.MonkeyPatch) -
     assert limits.max_active_filters == FREE_MAX_ACTIVE_FILTERS
     assert limits.max_active_watches == FREE_MAX_ACTIVE_WATCHES
     assert limits.min_check_interval_seconds == FREE_MIN_CHECK_INTERVAL_SECONDS
+    assert limits.webhook_allowed is FREE_WEBHOOK_ALLOWED
 
 
 def test_free_is_slower_and_smaller_than_paid() -> None:
-    """Полиці справді різні по обох осях — і в той бік, у який задумано."""
+    """Полиці справді різні по всіх чотирьох осях — і в той бік, у який задумано."""
     free = PlanLimits.resolve(Plan.FREE)
     paid = PlanLimits.resolve(Plan.PAID)
 
     assert free.max_active_filters < paid.max_active_filters
     assert free.max_active_watches < paid.max_active_watches
     assert free.min_check_interval_seconds > paid.min_check_interval_seconds
+    assert free.webhook_allowed is False
+    assert paid.webhook_allowed is True
 
 
 def test_unknown_plan_falls_back_to_paid() -> None:
@@ -619,6 +631,10 @@ async def test_profile_tells_the_truth_about_your_own_shelf(
     assert body["max_active_filters"] == expected_filters
     assert body["max_active_watches"] == expected_watches
     assert body["min_check_interval_seconds"] == expected_interval
+    # Четверта вісь тут же, а не окремим тестом: профіль — єдине місце, де
+    # людина дізнається межу полиці **до** відмови, і читається вона так само,
+    # як три числа поруч.
+    assert body["webhook_allowed"] is (plan is Plan.PAID)
 
 
 async def test_profile_limits_follow_the_ceiling_when_it_moves(
