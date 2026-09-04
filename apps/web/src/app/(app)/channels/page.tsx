@@ -12,6 +12,12 @@ import { InfoNote } from "@/components/info-note";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
 import { readMe } from "@/lib/auth/me";
 import { listChannels, readWebPushKey } from "@/lib/channels/data";
+import {
+  showsWebhookPlanNotice,
+  WEBHOOK_PLAN_GRANDFATHERED,
+  WEBHOOK_PLAN_REASON,
+  WEBHOOK_PLAN_TITLE,
+} from "@/lib/channels/webhook-plan";
 
 export const metadata: Metadata = { title: "Сповіщення — OLX Monitor" };
 
@@ -61,6 +67,10 @@ export default async function ChannelsPage() {
   // Підтверджена пошта акаунта підключається **без листа** (бекенд бачить, що
   // доступ до цієї скриньки вже доведено), і форма має обіцяти саме це.
   const accountEmailVerified = canConnect && Boolean(profile?.emailVerifiedAt);
+  // Межа полиці на вебхуку. Непрочитаний профіль — форма, а не врізка: полицю
+  // все одно перевіряє бекенд, тож fail-open тут нікому нічого не забирає
+  // (`showsWebhookPlanNotice`).
+  const webhookOnPaidPlan = showsWebhookPlanNotice(profile?.webhookAllowed);
 
   return (
     <div className="space-y-6">
@@ -120,13 +130,26 @@ export default async function ChannelsPage() {
         <div className="rounded-xl border border-dashed p-4">
           <h2 className="mb-1 flex items-center gap-2 font-medium">
             <WebhookIcon aria-hidden className="size-4" />
-            Додати вебхук
+            {webhookOnPaidPlan ? WEBHOOK_PLAN_TITLE : "Додати вебхук"}
           </h2>
-          <p className="text-muted-foreground mb-4 text-sm">
-            Для власного застосунку: на кожне нове оголошення ми шлемо POST із підписаним тілом.
-            Адреса має бути публічною — у внутрішню мережу ми не ходимо.
-          </p>
-          <ConnectWebhook />
+          {webhookOnPaidPlan ? (
+            // Врізка **замість** форми, а не поверх неї: кнопка, яка
+            // гарантовано впреться в `403`, гірша за відсутність кнопки — та
+            // сама причина, з якої пошта акаунта не підставляється у форму,
+            // коли її вже підключено.
+            <div className="text-muted-foreground space-y-2 text-sm" data-testid="webhook-plan">
+              <p>{WEBHOOK_PLAN_REASON}</p>
+              <p>{WEBHOOK_PLAN_GRANDFATHERED}</p>
+            </div>
+          ) : (
+            <>
+              <p className="text-muted-foreground mb-4 text-sm">
+                Для власного застосунку: на кожне нове оголошення ми шлемо POST із підписаним тілом.
+                Адреса має бути публічною — у внутрішню мережу ми не ходимо.
+              </p>
+              <ConnectWebhook />
+            </>
+          )}
         </div>
       ) : null}
 

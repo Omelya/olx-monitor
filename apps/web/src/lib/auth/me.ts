@@ -24,6 +24,17 @@ export interface AccountProfile {
   minCheckIntervalSeconds: number;
   /** Скільки фільтрів цій людині дозволено тримати увімкненими одночасно. */
   maxActiveFilters: number;
+  /**
+   * Чи дає полиця цієї людини канал «вебхук» (`free` — ні, `paid` — так).
+   *
+   * Береться з поля відповіді, а не тлумаченням `plan` на клієнті, з тієї ж
+   * причини, що й `minCheckIntervalSeconds` вище: сітку полиць міняє бекенд.
+   *
+   * ⚠️ Прапорець про **створення**, а не про доставку: у людини з `false`
+   * цілком може бути живий вебхук, налаштований раніше, і він продовжує
+   * працювати. Що є — каже список каналів; що можна завести — це поле.
+   */
+  webhookAllowed: boolean;
 }
 
 /**
@@ -45,6 +56,7 @@ export const readMe = cache(async (): Promise<AccountProfile | null> => {
         listView: toListView(result.data.list_view),
         minCheckIntervalSeconds: result.data.min_check_interval_seconds,
         maxActiveFilters: result.data.max_active_filters,
+        webhookAllowed: result.data.webhook_allowed,
       }
     : null;
 });

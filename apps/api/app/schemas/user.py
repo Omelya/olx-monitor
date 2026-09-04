@@ -77,7 +77,8 @@ class UserRead(BaseModel):
         default=DEFAULT_PLAN.value,
         description=(
             "Полиця: `free` — 3 фільтри, 3 стеження, перевірка не частіше ніж раз на "
-            "6 годин; `paid` — 10 фільтрів, 20 стежень і 3 хвилини. Змінюється поки що "
+            "6 годин і без вебхука; `paid` — 10 фільтрів, 20 стежень, 3 хвилини і "
+            "вебхук. Змінюється поки що "
             "лише вручну в БД: "
             "оплати в сервісі ще немає. Самі числа — в полях нижче, і брати "
             "їх треба звідти, а не тлумачити назву полиці на клієнті."
@@ -106,6 +107,18 @@ class UserRead(BaseModel):
         ),
         examples=[180],
     )
+    webhook_allowed: bool = Field(
+        description=(
+            "Чи дає полиця **цієї людини** канал «вебхук». `false` — `POST "
+            "/channels/webhook` відповість `403 webhook_requires_paid_plan`; клієнту "
+            "варто показати межу полиці **до** спроби, а не після відмови.\n\n"
+            "⚠️ Прапорець про **створення й ввімкнення**, а не про доставку: у людини "
+            "з `false` цілком може бути живий вебхук, налаштований раніше, і він "
+            "продовжує отримувати сповіщення. Список каналів (`GET /channels`) — "
+            "правда про те, що є; це поле — правда про те, що можна завести."
+        ),
+        examples=[True],
+    )
     created_at: datetime = Field(
         description="Коли зареєструвався (UTC)", examples=["2026-08-13T18:24:11.482913Z"]
     )
@@ -115,9 +128,9 @@ class UserRead(BaseModel):
         """Профіль разом із числами полиці.
 
         🔴 Обов'язковий шлях побудови `UserRead`: `model_validate(user)` тут не
-        спрацює — `max_active_filters`, `max_active_watches` і
-        `min_check_interval_seconds` не є колонками, вони **обчислюються** з
-        `plan` (`PlanLimits.resolve()`), і модель їх не має.
+        спрацює — `max_active_filters`, `max_active_watches`,
+        `min_check_interval_seconds` і `webhook_allowed` не є колонками, вони
+        **обчислюються** з `plan` (`PlanLimits.resolve()`), і модель їх не має.
 
         Числа лежать у профілі, а не в окремому `GET /me/limits`, з тієї ж
         причини, з якої `plan` лежить тут: клієнт і так тягне профіль на
@@ -147,6 +160,7 @@ class UserRead(BaseModel):
             max_active_filters=limits.max_active_filters,
             max_active_watches=limits.max_active_watches,
             min_check_interval_seconds=limits.min_check_interval_seconds,
+            webhook_allowed=limits.webhook_allowed,
             created_at=user.created_at,
         )
 
