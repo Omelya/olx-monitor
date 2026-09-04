@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_watch_service
@@ -42,6 +42,7 @@ from app.models import (
 )
 from app.olx.links import encode_offer_id
 from app.schemas.watch import CHECK_INTERVAL_PRESETS, DEFAULT_CHECK_INTERVAL
+from app.services.plans import FREE_MAX_ACTIVE_WATCHES
 from app.services.watches import WatchService
 from tests.conftest import auth_headers, create_user_with_tokens, error_code
 from tests.delivery_helpers import make_listing, make_user
@@ -101,6 +102,22 @@ async def create_watch(
     response = await watch_client.post("/watches", json=watch_payload(**overrides), headers=headers)
     assert response.status_code == 201, response.text
     return dict(response.json())
+
+
+async def set_watch_plan(session: AsyncSession, email: str, plan: str) -> None:
+    """Переставити полицю повз HTTP — «адміністратор зробив `UPDATE` руками».
+
+    Копія `tests/test_plans.py::set_plan` разом з її головним рядком:
+    `expire_all()` наприкінці не косметика. Тест ділить одну сесію із
+    застосунком, тож користувач, прочитаний під час реєстрації, лишається в
+    identity map, і сервіс узяв би стару полицю з пам'яті, не сходивши в базу.
+    """
+    await session.execute(
+        text("UPDATE users SET plan = :plan WHERE email = :email"),
+        {"plan": plan, "email": email},
+    )
+    await session.commit()
+    session.expire_all()
 
 
 # ────────────────────────────── доступ ──────────────────────────────
@@ -472,6 +489,130 @@ async def test_active_watch_limit(
     assert response.status_code == 409
     assert error_code(response) == "watch_limit_reached"
     assert olx.asked == asked_before, "відмова за лімітом не має коштувати запиту в OLX"
+
+
+async def test_watch_limit_is_the_paid_ceiling_not_a_copy_of_it(
+    watch_client: AsyncClient, olx: FakeOfferApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """🔴 Платна полиця **читає** стелю з конфіга, а не тримає власної копії 50.
+
+    Пара до `test_paid_plan_follows_the_ceiling_when_it_moves`, тільки крізь
+    HTTP. Зсунули стелю — зсунувся й ліміт наявного (платного) користувача.
+    Копія числа в `plans.py` розійшлася б зі стелею при першій же її зміні —
+    мовчки, і в бік частіших походів в OLX.
+    """
+    monkeypatch.setattr(settings, "max_active_watches_per_user", 1)
+    tokens = await create_user_with_tokens(watch_client, "watch-ceiling@example.com")
+    headers = auth_headers(tokens["access_token"])
+    await create_watch(watch_client, headers, olx_id=OLX_ID)
+
+    olx.set_active(OLX_ID + 1, offer_payload(OLX_ID + 1))
+    response = await watch_client.post("/watches", json=watch_payload(OLX_ID + 1), headers=headers)
+
+    assert response.status_code == 409
+    assert error_code(response) == "watch_limit_reached"
+    assert "(1)" in response.json()["error"]["message"], "у тексті — число цієї людини"
+
+
+async def test_paid_user_still_gets_fifty_watches(watch_client: AsyncClient) -> None:
+    """🔴 Наявні нічого не втратили: полиця за замовчуванням — платна, ліміт — 50.
+
+    Найдорожчий тест цієї пари. Усі наявні користувачі мають `plan='paid'`
+    (міграція `a2f6b91d7c48`, `server_default='paid'`), і жоден із них не
+    просив змінити свій ліміт. Перевіряємо саме число, а не «більше за
+    безкоштовне»: помилка тут була б найтихішою з можливих — усе зелене, а
+    людина з тридцятьма стеженнями наступного ранку впирається в сьоме.
+    """
+    tokens = await create_user_with_tokens(watch_client, "watch-intact@example.com")
+
+    body = (await watch_client.get("/me", headers=auth_headers(tokens["access_token"]))).json()
+
+    assert body["plan"] == "paid"
+    assert body["max_active_watches"] == settings.max_active_watches_per_user == 50
+
+
+async def test_free_plan_stops_at_the_eighth_watch(
+    watch_client: AsyncClient,
+    db_session: AsyncSession,
+    olx: FakeOfferApi,
+) -> None:
+    """Безкоштовна полиця — сім стежень, восьме впирається.
+
+    Число тут справжнє (`FREE_MAX_ACTIVE_WATCHES`), а не підставлене
+    `monkeypatch`-ом, як у сусідніх тестах ліміту: сенс саме в тому, що
+    константа полиці діє сама по собі. Сім POST-ів вкладаються в ліміт
+    частоти (30 на годину), тож підміняти ще й його не треба.
+    """
+    email = "watch-free@example.com"
+    tokens = await create_user_with_tokens(watch_client, email)
+    headers = auth_headers(tokens["access_token"])
+    await set_watch_plan(db_session, email, "free")
+
+    for offset in range(FREE_MAX_ACTIVE_WATCHES):
+        olx.set_active(OLX_ID + offset, offer_payload(OLX_ID + offset))
+        await create_watch(watch_client, headers, olx_id=OLX_ID + offset)
+
+    extra = OLX_ID + FREE_MAX_ACTIVE_WATCHES
+    olx.set_active(extra, offer_payload(extra))
+    response = await watch_client.post("/watches", json=watch_payload(extra), headers=headers)
+
+    assert response.status_code == 409
+    assert error_code(response) == "watch_limit_reached"
+    assert "(7)" in response.json()["error"]["message"], "у тексті — число цієї полиці, не 50"
+    assert str(settings.max_active_watches_per_user) not in response.json()["error"]["message"]
+
+
+async def test_pausing_does_not_free_a_slot_forever(
+    watch_client: AsyncClient, olx: FakeOfferApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ввімкнення призупиненого займає слот — інакше ліміт обходиться в три кроки.
+
+    «Призупинити → створити нове → ввімкнути назад» дало б на одне активне
+    стеження більше, ніж дозволяє полиця, і повторюваним. Той самий доказ, що
+    у фільтрів (`FilterService.update()`), і саме тому перевірка стоїть в
+    `update()`, а не лише в `create()`.
+    """
+    monkeypatch.setattr(settings, "max_active_watches_per_user", 1)
+    tokens = await create_user_with_tokens(watch_client, "watch-reactivate@example.com")
+    headers = auth_headers(tokens["access_token"])
+    first = await create_watch(watch_client, headers, olx_id=OLX_ID)
+
+    paused = await watch_client.patch(
+        f"/watches/{first['id']}", json={"is_active": False}, headers=headers
+    )
+    assert paused.status_code == 200, paused.text
+
+    olx.set_active(OLX_ID + 1, offer_payload(OLX_ID + 1))
+    await create_watch(watch_client, headers, olx_id=OLX_ID + 1)
+
+    back = await watch_client.patch(
+        f"/watches/{first['id']}", json={"is_active": True}, headers=headers
+    )
+
+    assert back.status_code == 409, "слот уже зайнятий новим стеженням"
+    assert error_code(back) == "watch_limit_reached"
+
+
+async def test_editing_an_active_watch_does_not_hit_its_own_slot(
+    watch_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Зворотний бік попереднього: редагування активного не впирається в себе.
+
+    Умова перевірки — «було вимкнене → стає ввімкненим», а не просто
+    `is_active`. Інакше `PATCH {"is_active": true}` на вже активному стеженні
+    єдиного користувача з лімітом 1 давав би 409 на порожньому місці.
+    """
+    monkeypatch.setattr(settings, "max_active_watches_per_user", 1)
+    tokens = await create_user_with_tokens(watch_client, "watch-self-slot@example.com")
+    headers = auth_headers(tokens["access_token"])
+    watch = await create_watch(watch_client, headers, olx_id=OLX_ID)
+
+    response = await watch_client.patch(
+        f"/watches/{watch['id']}", json={"is_active": True}, headers=headers
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["is_active"] is True
 
 
 async def test_paused_watch_does_not_use_a_slot(

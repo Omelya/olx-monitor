@@ -26,6 +26,7 @@ from app.api.deps import CurrentUser, VerifiedUser, WatchServiceDep, limit_watch
 from app.core.config import settings
 from app.core.errors import error_responses
 from app.schemas.watch import CHECK_INTERVAL_PRESETS, WatchCreate, WatchRead, WatchUpdate
+from app.services.plans import FREE_MAX_ACTIVE_WATCHES
 
 router = APIRouter(prefix="/watches", tags=["watches"])
 
@@ -48,6 +49,32 @@ _PRESETS_NOTE = (
 )
 
 
+#: Ліміт стежень **потарифний**, а цей опис — статичний: OpenAPI-схема одна на
+#: всіх і не знає, хто її читає. Тому тут названі обидві полиці, а не одне
+#: число: опис із «50» брехав би кожному, хто сидить на `free`. Те саме
+#: рішення й з тієї ж причини, що `_PLAN_LIMITS_NOTE` у фільтрів
+#: (`app/api/routes/filters.py`).
+#:
+#: Правду про **свою** полицю людина дізнається там, де відповідь персональна:
+#: у `GET /me` (поле `max_active_watches`) і в тексті помилки —
+#: `watch_limit_reached` називає число саме цієї людини.
+_PLAN_LIMITS_NOTE = (
+    "Кількість активних стежень залежить від полиці (`plan` у `GET /me`):\n\n"
+    f"* `free` — до **{FREE_MAX_ACTIVE_WATCHES}** одночасно активних;\n"
+    f"* `paid` — до **{settings.max_active_watches_per_user}**.\n\n"
+    "Призупинені (`is_active: false`) не рахуються: вони не коштують запитів в OLX. "
+    "Число своєї полиці віддає `GET /me`; перевищення дає `409 watch_limit_reached` — "
+    "з числом саме цієї полиці."
+)
+
+#: Те саме для маршрутів, де ліміт — не головна тема опису, а наслідок.
+_PLAN_LIMITS_NOTE_SHORT = (
+    f"\n\nСам ліміт залежить від полиці: **{FREE_MAX_ACTIVE_WATCHES}** активних на "
+    f"`free`, **{settings.max_active_watches_per_user}** на `paid`; своє число — "
+    "у `GET /me`."
+)
+
+
 @router.get(
     "",
     response_model=list[WatchRead],
@@ -58,8 +85,8 @@ _PRESETS_NOTE = (
         "Сторінка малюється без другого запиту, і сам список — теж один запит, а не "
         "один на рядок.\n\n"
         "Пагінації немає навмисно, як і в `GET /filters`: кількість обмежена лімітом "
-        f"({settings.max_active_watches_per_user} активних), тож повний список — це "
-        "один невеликий запит."
+        f"активних стежень (на найширшій полиці це {settings.max_active_watches_per_user}), "
+        "тож повний список — це один невеликий запит."
     ),
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
 )
@@ -95,11 +122,9 @@ async def list_watches(user: CurrentUser, watches: WatchServiceDep) -> list[Watc
         "id-простори країн не пов'язані, тому мовчки декодувати таке посилання не "
         "можна), `olx_link_not_an_offer` (сторінка пошуку чи категорії замість "
         "оголошення), `olx_link_bad_code`.\n\n"
-        "**Обмеження:** не більше "
-        f"**{settings.max_active_watches_per_user}** активних стежень (**409**, "
-        "`watch_limit_reached`) і не двічі за одне оголошення (**409**, "
-        "`watch_already_exists`; id наявного стеження — у `details`, щоб можна було "
-        "запропонувати відкрити його).\n\n"
+        "**Обмеження:** не двічі за одне оголошення (**409**, `watch_already_exists`; "
+        "id наявного стеження — у `details`, щоб можна було запропонувати відкрити "
+        "його).\n\n" + _PLAN_LIMITS_NOTE + "\n\n"
         "⚠️ Ендпоінт **обмежений за частотою** — парні виміри IP + користувач "
         f"({settings.watch_create_rate_limit_per_user} на користувача і "
         f"{settings.watch_create_rate_limit_per_ip} на адресу за годину), бо кожен "
@@ -159,7 +184,12 @@ async def read_watch(
         "**409** з кодом `watch_deleted`. Перевірок у такого стеження більше не буде "
         "ніколи, тож мовчазне «ок» на новий період створювало б враження, що "
         "налаштування працює; але й глуха відмова на спробу **вимкнути** його була б "
-        "гіршою — людині лишалося б тільки видалити рядок разом з історією."
+        "гіршою — людині лишалося б тільки видалити рядок разом з історією.\n\n"
+        "⚠️ **Ввімкнення призупиненого стеження займає слот** і тому може дати "
+        "**409** `watch_limit_reached` — рівно як створення нового. Інакше "
+        "«призупинити → створити нове → ввімкнути назад» був би обхідним шляхом повз "
+        "ліміт. Редагування вже активного стеження у власний слот не впирається."
+        + _PLAN_LIMITS_NOTE_SHORT
         + _PRESETS_NOTE
         + _OWNERSHIP_NOTE
     ),
