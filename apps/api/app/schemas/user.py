@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-from app.models.user import DEFAULT_LIST_VIEW
+from app.models.user import DEFAULT_LIST_VIEW, DEFAULT_PLAN
 
 #: Вигляд списку оголошень: рядками чи плиткою.
 #:
@@ -21,6 +21,18 @@ from app.models.user import DEFAULT_LIST_VIEW
 #: розійшлася з оригіналом мовчки, її стереже тест
 #: (`tests/test_user_preferences.py::test_list_views_match_model`).
 ListView = Literal["list", "grid"]
+
+#: Полиця користувача: `free` чи `paid`.
+#:
+#: `Literal` з тих самих міркувань, що й `ListView`: колонка — звичайний
+#: `String(16)`, а словник стереже цей тип. Літерали доводиться дублювати з
+#: `Plan` (`Literal` вимагає констант на місці), тож копію стереже тест
+#: (`tests/test_plans.py::test_plan_literal_matches_model`).
+#:
+#: Тип поки що ніде не приймається на вхід: тариф виставляється руками в БД,
+#: а не запитом. Він потрібен, щоб полиця читалася назовні як відоме значення,
+#: а не як довільний рядок.
+UserPlan = Literal["free", "paid"]
 
 
 class UserRead(BaseModel):
@@ -57,6 +69,15 @@ class UserRead(BaseModel):
             "плиткою. Змінюється в `PATCH /me/preferences`."
         ),
         examples=["grid"],
+    )
+    plan: UserPlan = Field(
+        default=DEFAULT_PLAN.value,
+        description=(
+            "Полиця: `free` — 3 фільтри, перевірка не частіше ніж раз на годину; "
+            "`paid` — 20 фільтрів і 3 хвилини. Змінюється поки що лише вручну в БД: "
+            "оплати в сервісі ще немає."
+        ),
+        examples=["paid"],
     )
     created_at: datetime = Field(
         description="Коли зареєструвався (UTC)", examples=["2026-08-13T18:24:11.482913Z"]
