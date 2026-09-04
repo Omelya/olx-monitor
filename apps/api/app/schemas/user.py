@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.models.user import DEFAULT_LIST_VIEW, DEFAULT_PLAN
+
+if TYPE_CHECKING:
+    from app.models.user import User
 
 #: Вигляд списку оголошень: рядками чи плиткою.
 #:
@@ -75,13 +78,67 @@ class UserRead(BaseModel):
         description=(
             "Полиця: `free` — 3 фільтри, перевірка не частіше ніж раз на годину; "
             "`paid` — 20 фільтрів і 3 хвилини. Змінюється поки що лише вручну в БД: "
-            "оплати в сервісі ще немає."
+            "оплати в сервісі ще немає. Самі числа — в полях нижче, і брати "
+            "їх треба звідти, а не тлумачити назву полиці на клієнті."
         ),
         examples=["paid"],
+    )
+    max_active_filters: int = Field(
+        description=(
+            "Скільки фільтрів **цій людині** дозволено тримати увімкненими одночасно. "
+            "Вимкнені не рахуються. Перевищення — `409 active_filter_limit_reached`."
+        ),
+        examples=[20],
+    )
+    min_check_interval_seconds: int = Field(
+        description=(
+            "Найчастіше, як **ця людина** може перевіряти фільтр, секунди. Менше — "
+            "`422` по полю `check_interval_seconds`."
+        ),
+        examples=[180],
     )
     created_at: datetime = Field(
         description="Коли зареєструвався (UTC)", examples=["2026-08-13T18:24:11.482913Z"]
     )
+
+    @classmethod
+    def from_user(cls, user: User) -> UserRead:
+        """Профіль разом із числами полиці.
+
+        🔴 Обов'язковий шлях побудови `UserRead`: `model_validate(user)` тут не
+        спрацює — `max_active_filters` і `min_check_interval_seconds` не є
+        колонками, вони **обчислюються** з `plan` (`PlanLimits.resolve()`), і
+        модель їх не має.
+
+        Числа лежать у профілі, а не в окремому `GET /me/limits`, з тієї ж
+        причини, з якої `plan` лежить тут: клієнт і так тягне профіль на
+        старті, а другий запит заради двох цілих був би зайвим кругом. І це
+        єдине місце, де людина дізнається правду про свою полицю **до** того,
+        як упреться в неї помилкою: OpenAPI-опис статичний і мусить описувати
+        обидві полиці, бо не знає, хто його читає.
+        """
+        # Імпорт усередині функції, а не вгорі модуля, і це не недбалість.
+        # `app.schemas` імпортують з `app.models`, і не навпаки — а звичайний
+        # `from app.services.plans import …` тягне за собою `app/services/
+        # __init__.py`, тобто **весь** пакет сервісів, який сам імпортує
+        # `app.core.errors` → `app.olx` → `app.schemas`. Виходить цикл, і
+        # падає він не тут, а в `conftest`, з повідомленням про `APIError`.
+        # `PlanLimits` — чистий розбір «полиця → два числа» без БД, тож
+        # відкласти його імпорт до виклику дешевше, ніж дублювати числа полиць.
+        from app.services.plans import PlanLimits
+
+        limits = PlanLimits.resolve(user.plan)
+        return cls(
+            id=user.id,
+            email=user.email,
+            is_active=user.is_active,
+            email_verified_at=user.email_verified_at,
+            list_view=cast(ListView, user.list_view),
+            plan=cast(UserPlan, user.plan),
+            max_active_filters=limits.max_active_filters,
+            min_check_interval_seconds=limits.min_check_interval_seconds,
+            created_at=user.created_at,
+        )
 
 
 class UserPreferencesUpdate(BaseModel):
