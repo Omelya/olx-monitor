@@ -87,6 +87,21 @@ const SCOPE_PHRASES: Record<SegmentScope, string> = {
   country: "у цій категорії по всій Україні",
 };
 
+/**
+ * Межа кошика числом — з тих двох форм, у яких вона приїжджає.
+ *
+ * `null` на всьому, з чого числа не вийде: немає значення, порожній рядок,
+ * не число. Поріг той самий, що в `formatMoney`, — щоб межа і її ж
+ * форматування не розходилися в тому, що вважати відсутнім.
+ */
+function toAmount(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const amount = Number(value);
+  return Number.isNaN(amount) ? null : amount;
+}
+
 /** Тонке нерозривне тире між межами — щоб діапазон не переносився навпіл. */
 const RANGE_DASH = " – ";
 
@@ -99,27 +114,36 @@ const RANGE_DASH = " – ";
  *
  * `null` повертається лише тоді, коли нижньої межі немає взагалі, тобто при
  * `unknown`. Верхньої може не бути й при звичайній відповіді — це «і вище».
+ *
+ * ⚠️ **Межі приймаються і числом, і рядком, і це не недбалість типів.** Той
+ * самий кошик приїжджає в двох контрактах у двох формах: `PriceBenchmarkRead`
+ * (сторінка оголошення) віддає `number`, а `NotificationCheapPrice` (картка
+ * історії) — `string`, бо в події це `Decimal`, який Pydantic серіалізує
+ * рядком без округлення через double. Розбір рядка живе тут, а не у другому
+ * форматувальнику поруч: два місця, що друкують один факт, розходяться —
+ * рівно та хвороба, від якої лікувала місія 77.
  */
 export function formatBenchmarkRange(
-  medianLow: number | null | undefined,
-  medianHigh: number | null | undefined,
+  medianLow: string | number | null | undefined,
+  medianHigh: string | number | null | undefined,
   currency: string | null | undefined,
 ): string | null {
-  if (medianLow === null || medianLow === undefined) {
+  const low = toAmount(medianLow);
+  if (low === null) {
     return null;
   }
-  if (medianHigh === null || medianHigh === undefined) {
+  if (medianHigh === null || medianHigh === undefined || medianHigh === "") {
     // 🔴 Останній кошик шкали: стелі немає. Прочерк тут читався б як «даних
     // немає», хоча дані є — просто зверху вони не обмежені.
-    const low = formatMoney(medianLow, currency);
-    return low === null ? null : `від ${low} і вище`;
+    const lowMoney = formatMoney(low, currency);
+    return lowMoney === null ? null : `від ${lowMoney} і вище`;
   }
   const high = formatMoney(medianHigh, currency);
   if (high === null) {
     return null;
   }
   // 🔴 Обидві межі друкуються як є. Середини кошика тут немає й бути не може.
-  return `${formatPrice(medianLow)}${RANGE_DASH}${high}`;
+  return `${formatPrice(low)}${RANGE_DASH}${high}`;
 }
 
 /**

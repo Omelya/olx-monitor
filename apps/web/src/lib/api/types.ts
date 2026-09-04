@@ -28,6 +28,7 @@ export type NotificationRead = components["schemas"]["NotificationRead"];
 export type NotificationDeliveryRead = components["schemas"]["NotificationDeliveryRead"];
 export type NotificationListing = components["schemas"]["NotificationListing"];
 export type NotificationPriceDrop = components["schemas"]["NotificationPriceDrop"];
+export type NotificationCheapPrice = components["schemas"]["NotificationCheapPrice"];
 export type NotificationVersion = components["schemas"]["NotificationVersion"];
 export type NotificationSourceRef = components["schemas"]["NotificationSourceRef"];
 export type NotificationSourceKind = components["schemas"]["NotificationSourceKind"];
