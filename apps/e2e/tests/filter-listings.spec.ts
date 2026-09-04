@@ -1,6 +1,7 @@
 import { createFilter } from "../src/backend";
 import { seedFilterListing } from "../src/db";
 import { expect, test } from "../src/fixtures";
+import { serverAction } from "../src/ui";
 
 /**
  * Стрічка оголошень фільтра: навігація, підвантаження й порожній стан.
@@ -35,6 +36,12 @@ test.describe("Стрічка фільтра: навігація", () => {
     });
 
     await page.goto("/filters");
+    // Назва фільтра — справжній `<Link>`, але його soft-навігація належить
+    // клієнтському роутеру Next. Клік у вікні, поки сторінка ще гідратується,
+    // подекуди «провисав»: перехід не стартував, і тест лишався на `/filters`
+    // до таймауту. Дочекатися, поки мережа після переходу вщухне (RSC-запити
+    // гідратації доїхали), — і роутер уже готовий на момент кліку.
+    await page.waitForLoadState("networkidle");
 
     // `exact`: aria-label олівця («Редагувати фільтр «Фільтр зі стрічкою»»)
     // містить ту саму назву, а пошук за роллю порівнює підрядок.
@@ -50,6 +57,7 @@ test.describe("Стрічка фільтра: навігація", () => {
 
     // Олівець із того ж рядка веде у форму редагування, а не у стрічку.
     await page.goto("/filters");
+    await page.waitForLoadState("networkidle");
     await page.getByRole("link", { name: "Редагувати фільтр «Фільтр зі стрічкою»" }).click();
     await expect(page).toHaveURL(`/filters/${filter.id}`);
     await expect(page.getByLabel("Назва фільтра")).toHaveValue("Фільтр зі стрічкою");
@@ -270,11 +278,18 @@ test.describe("Стрічка фільтра: вигляд списку", () => 
 
     await page.goto(`/filters/${filter.id}/listings`);
 
+    // Перемикач малює вибір одразу (локальний стан), а запис у профіль їде
+    // слідом Server Action-ом і на клік не блокується. Тому «плитка вже
+    // обрана» ще не означає «збережено»: дочекатися відповіді екшену треба до
+    // `reload()`, інакше перезавантаження скасує його разом зі сторінкою, і
+    // `GET /me` поверне старий вигляд.
+    const saved = serverAction(page);
     await page.getByRole("radio", { name: "Плиткою" }).click();
     await expect(page.getByRole("radio", { name: "Плиткою" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
+    await saved;
 
     // Вибір їде в профіль (`PATCH /me/preferences`), тож переживає не лише
     // перезавантаження, а й будь-яку іншу сторінку зі списком.

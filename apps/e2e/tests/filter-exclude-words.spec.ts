@@ -1,5 +1,6 @@
 import { listFilters } from "../src/backend";
 import { expect, test } from "../src/fixtures";
+import { serverAction } from "../src/ui";
 
 /**
  * Виключні слова у формі фільтра: від набраного тексту до збереженого списку.
@@ -38,7 +39,9 @@ test.describe("Виключні слова", () => {
     // краях — рівно те, як люди й заповнюють такі поля.
     await page.getByLabel(FIELD).fill("На Запчастини\n\nрозбитий\n  РОЗБИТИЙ  \nне робочий");
 
+    const created = serverAction(page);
     await page.getByRole("button", { name: "Створити фільтр" }).click();
+    await created;
     await expect(page).toHaveURL(/\/filters$/);
 
     const saved = await listFilters(account);
@@ -53,7 +56,9 @@ test.describe("Виключні слова", () => {
     await page.getByLabel("Назва фільтра").fill("Ноутбук без биття");
     await page.getByLabel("Пошуковий запит").fill("ноутбук");
     await page.getByLabel(FIELD).fill("розбитий\nна запчастини");
+    const createdAction = serverAction(page);
     await page.getByRole("button", { name: "Створити фільтр" }).click();
+    await createdAction;
     await expect(page).toHaveURL(/\/filters$/);
 
     const [created] = await listFilters(account);
@@ -64,7 +69,9 @@ test.describe("Виключні слова", () => {
     await page.screenshot({ path: "screenshots/filter-exclude-words-form.png", fullPage: true });
 
     // «Відкрив і зберіг» не має нічого стирати, хоча `PUT` замінює список цілком.
+    const savedAction = serverAction(page);
     await page.getByRole("button", { name: "Зберегти зміни" }).click();
+    await savedAction;
     await expect(page).toHaveURL(/\/filters$/);
 
     const saved = await listFilters(account);

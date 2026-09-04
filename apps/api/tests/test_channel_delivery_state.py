@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,7 +56,7 @@ async def channel_of(client: AsyncClient, headers: dict[str, str]) -> dict[str, 
     assert response.status_code == 200, response.text
     body = response.json()
     assert len(body) == 1, body
-    return body[0]
+    return cast(dict[str, Any], body[0])
 
 
 async def test_fresh_channel_has_no_delivery_state(

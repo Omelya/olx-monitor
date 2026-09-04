@@ -1,7 +1,7 @@
 import { createFilter, listFilters, listWatches } from "../src/backend";
 import { seedWatch } from "../src/db";
 import { expect, test } from "../src/fixtures";
-import { expandSection } from "../src/ui";
+import { expandSection, serverAction } from "../src/ui";
 
 /**
  * Пороги ціни у формах: два пороги зниження у фільтра й цільова ціна у
@@ -60,7 +60,12 @@ test.describe("Пороги зниження ціни у фільтра", () => 
     await page.getByLabel(PERCENT, { exact: true }).fill("7,5");
     await page.getByLabel(AMOUNT, { exact: true }).fill("1200");
 
+    // Форма зберігає через Server Action, а перехід на `/filters` іде вже
+    // в його `.then()`. Дочекатися відповіді екшену — інакше перевірка URL
+    // (і читання з API) гониться з ще незавершеним записом.
+    const created0 = serverAction(page);
     await page.getByRole("button", { name: "Створити фільтр" }).click();
+    await created0;
     await expect(page).toHaveURL(/\/filters$/);
 
     const [created] = await listFilters(account);
@@ -81,7 +86,9 @@ test.describe("Пороги зниження ціни у фільтра", () => 
     await expect(page.getByLabel(AMOUNT, { exact: true })).toHaveValue("1200");
     await page.screenshot({ path: "screenshots/nw716-filter-price-drop.png", fullPage: true });
 
+    const savedAction = serverAction(page);
     await page.getByRole("button", { name: "Зберегти зміни" }).click();
+    await savedAction;
     await expect(page).toHaveURL(/\/filters$/);
 
     const [saved] = await listFilters(account);
