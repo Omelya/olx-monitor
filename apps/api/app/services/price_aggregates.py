@@ -1,0 +1,285 @@
+"""Побудова й прибирання денних цінових агрегатів (`price_aggregates`).
+
+Місія М8, §2 задачі. Модель і обґрунтування форми — у
+`app/models/price_aggregate.py`; тут — те, як вона наповнюється.
+
+**Наповнення не залежить від чистки.** Це головна вимога §2, і вона свідомо
+вирішена не гачком у життєвому циклі. Прохід агрегації ходить по **живих**
+оголошеннях і будує з них зріз за добу; те, що якесь із них колись
+заархівують і видалять (`app/services/lifecycle.py`), на вже зібраний рядок не
+впливає ніяк — між таблицями немає ні FK, ні каскаду, ні спільного проходу.
+Якби агрегат збирався «на виході», з тих рядків, які чистка саме зараз
+прибирає, то будь-який пропущений прохід чистки означав би дірку в історії
+цін — назавжди, бо джерела вже не буде. Тут пропущений прохід не означає
+нічого: наступний перебудує ті самі дні з нуля.
+
+**Ідемпотентність — через `ON CONFLICT DO UPDATE`, а не через «спершу
+видалити».** Повторний прогін за ту саму дату переписує лічильники, а не
+додає до них, тож числа не подвоюються — скільки б разів прохід не
+повторився. Видалення з наступним вставлянням дало б те саме число, але з
+вікном, у якому агрегату за цей день не існує, — а читає його бенчмарк, який
+про прохід нічого не знає.
+
+⚠️ **Вікно перебудови ширше за добу.** Оголошення потрапляє в базу із
+затримкою (фетчер бере все, що свіжіше за `listing_max_age_days`), тож
+учорашній день дозбирується ще добу після того, як настав. Тому прохід щоразу
+перебудовує останні `price_aggregate_backfill_days` днів, а не лише
+сьогоднішній: рядок, зібраний по неповних даних, має шанс стати повним.
+
+⚠️ **Дата зрізу — `published_at`, а не «коли ми побачили».** Питання М8 — про
+ринок, а не про наше опитування: ціна належить дню, коли її виставили. Рядки
+без `published_at` у зріз не потрапляють — приписати їх сьогоднішньому дню
+означало б підняти сьогоднішній кошик за рахунок дня, якого ми не знаємо.
+
+🔴 **Дублікати рахуються один раз.** `duplicate_of_id IS NOT NULL` — це той
+самий товар, перевиставлений ще раз (`app/dedup/detector.py`). У розподілі цін
+перепост — це та сама ціна, порахована двічі, і саме в тих категоріях, де
+перепостять найактивніше, медіана поїхала б найсильніше.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from math import floor, log10
+
+from sqlalchemy import Date, Float, case, cast, delete, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.models import Listing, PriceAggregate
+
+logger = logging.getLogger(__name__)
+
+#: Нижня межа першого «справжнього» кошика, у одиницях валюти. Усе, що
+#: дешевше, лягає в кошик 0 — окремі межі для копійок нічого не додають, бо
+#: питання «дорого чи дешево» на таких числах не стоїть.
+BUCKET_MIN: float = 100.0
+#: Скільки кошиків на кожне десятикратне зростання ціни. Вісім — це крок
+#: приблизно ×1.33, тобто кошик тримає ціну з точністю близько чверті. Для
+#: медіани цього досить із запасом (похибка медіани не перевищує ширини
+#: кошика, у якому вона лежить), а кошиків на весь діапазон від сотні гривень
+#: до десятків мільйонів виходить менше п'ятдесяти — тобто рядків на ключ теж
+#: десятки, а не тисячі.
+BUCKETS_PER_DECADE: int = 8
+#: Стеля номера кошика: усе, що дорожче, лягає в останній. Без неї помилкова
+#: ціна з зайвими нулями (а такі в OLX трапляються) розтягнула б розподіл на
+#: сотні порожніх кошиків.
+BUCKET_MAX_INDEX: int = 47
+
+
+@dataclass(slots=True)
+class PriceAggregateReport:
+    """Що зробив прохід: скільки днів перебудовано, скільки рядків і чистка."""
+
+    days: int = 0
+    rows: int = 0
+    purged: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        return {"days": self.days, "rows": self.rows, "purged": self.purged}
+
+
+def bucket_index(price: Decimal | float) -> int:
+    """Номер цінового кошика для ціни. Логарифмічна шкала, межі назавжди сталі.
+
+    Логарифмічна, а не рівномірна, бо ціни на цьому ринку рознесені на порядки:
+    рівномірний крок, придатний для телефонів, дав би одну-єдину сходинку на
+    всю нерухомість, а придатний для нерухомості — один кошик на всі телефони.
+    Відносна точність кошика однакова в будь-якому місці шкали, і саме це
+    потрібно для «на скільки відсотків дешевше за ринок».
+
+    Межі зафіксовані константами й **не залежать від даних**: кошик, зібраний
+    торік, означає той самий діапазон, що зібраний сьогодні. Шкала, підігнана
+    під наявні ціни (скажімо, перцентилями вибірки), робила б рядки різних днів
+    непорівнюваними — а складати їх і є весь сенс форми.
+    """
+    value = float(price)
+    if value < BUCKET_MIN:
+        # Сюди ж від'ємні й нульові: у кошик 0, а не помилка. Ціна «0 грн»
+        # в OLX означає «договірна», і викидати такі оголошення з лічильника
+        # не можна — вони частина ринку.
+        return 0
+
+    index = 1 + floor(log10(value / BUCKET_MIN) * BUCKETS_PER_DECADE)
+    return min(index, BUCKET_MAX_INDEX)
+
+
+def bucket_bounds(index: int) -> tuple[float, float | None]:
+    """Межі кошика `[low, high)` у одиницях валюти. `None` — «і вище».
+
+    Зворотний бік `bucket_index`: рядок зберігає номер, а читачеві потрібні
+    гривні. Тримається поруч навмисно — дві функції, які мусять лишатися
+    узгодженими, мають жити в одному місці.
+    """
+    if index <= 0:
+        return 0.0, BUCKET_MIN
+    low = BUCKET_MIN * 10 ** ((index - 1) / BUCKETS_PER_DECADE)
+    if index >= BUCKET_MAX_INDEX:
+        return low, None
+    return low, BUCKET_MIN * 10 ** (index / BUCKETS_PER_DECADE)
+
+
+async def build_price_aggregates(
+    session: AsyncSession,
+    *,
+    days: int | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Перебудувати агрегати за останні `days` днів. Скільки рядків записано.
+
+    Повторний виклик за ті самі дні дає ті самі числа — див. докстрінг модуля.
+    """
+    window = days if days is not None else settings.price_aggregate_backfill_days
+    if window <= 0:
+        # Та сама стриманість, що в `archive_removed_listings`: нуль у конфізі
+        # не відрізнити від помилки, а «перебудувати нуль днів» — не робота.
+        logger.warning("PRICE_AGGREGATE_BACKFILL_DAYS=%s — агрегацію пропущено", window)
+        return 0
+
+    today = (now or datetime.now(UTC)).date()
+    first_day = today - timedelta(days=window - 1)
+
+    day = cast(Listing.published_at, Date).label("day")
+    # Номер кошика рахує та сама формула, що й `bucket_index`, але в SQL:
+    # тягнути мільйони цін у Python заради арифметики немає сенсу. Дві
+    # реалізації однієї формули — ціна цього рішення, тож їхній збіг на всій
+    # шкалі окремо перевіряє `test_price_aggregates.py`. `case` попереду, а не
+    # `greatest` позаду: `log()` від нуля й від'ємного не визначений узагалі.
+    bucket = case(
+        (Listing.price < BUCKET_MIN, 0),
+        else_=func.least(
+            1 + func.floor(func.log(cast(Listing.price, Float) / BUCKET_MIN) * BUCKETS_PER_DECADE),
+            BUCKET_MAX_INDEX,
+        ),
+    )
+
+    rows = (
+        await session.execute(
+            select(
+                Listing.category_id,
+                Listing.region_id,
+                Listing.city_id,
+                Listing.currency,
+                day,
+                bucket.label("bucket"),
+                func.count().label("listings"),
+            )
+            .where(
+                Listing.price.is_not(None),
+                Listing.currency.is_not(None),
+                Listing.published_at.is_not(None),
+                cast(Listing.published_at, Date) >= first_day,
+                cast(Listing.published_at, Date) <= today,
+                # Перепост — це та сама ціна вдруге, див. докстрінг модуля.
+                Listing.duplicate_of_id.is_(None),
+            )
+            .group_by(
+                Listing.category_id,
+                Listing.region_id,
+                Listing.city_id,
+                Listing.currency,
+                day,
+                bucket,
+            )
+        )
+    ).all()
+
+    if not rows:
+        return 0
+
+    values = [
+        {
+            "category_id": row.category_id,
+            "region_id": row.region_id,
+            "city_id": row.city_id,
+            "currency": row.currency,
+            "day": row.day,
+            "bucket": int(row.bucket),
+            "listings": row.listings,
+        }
+        for row in rows
+    ]
+
+    statement = insert(PriceAggregate).values(values)
+    await session.execute(
+        statement.on_conflict_do_update(
+            constraint="uq_price_aggregates_key",
+            # ⚠️ Присвоєння, а не `listings + excluded.listings`: прохід щоразу
+            # рахує ключ ЦІЛКОМ, з нуля, тож додавання подвоїло б числа на
+            # другому ж проході. Саме тут і живе ідемпотентність.
+            set_={"listings": statement.excluded.listings},
+        )
+    )
+    await session.commit()
+    logger.info("Перебудовано цінових агрегатів: %s рядків за %s днів", len(values), window)
+    return len(values)
+
+
+async def purge_expired_aggregates(session: AsyncSession, *, now: datetime | None = None) -> int:
+    """Видалити агрегати, старші за `price_aggregate_retention_days`.
+
+    Строк явний і кінцевий: агрегат — не персональні дані, але «зберігаємо
+    назавжди» лишалося б рішенням, якого ніхто не ухвалював (див. коментар до
+    настройки в `app/core/config.py`).
+    """
+    days = settings.price_aggregate_retention_days
+    if days <= 0:
+        # Та сама стриманість, що в `purge_poll_runs`: нуль у конфізі не
+        # відрізнити від помилки, а ціна помилки тут — стерта історія цін,
+        # якої вже нізвідки не взяти.
+        logger.warning("PRICE_AGGREGATE_RETENTION_DAYS=%s — прибирання пропущено", days)
+        return 0
+
+    cutoff = (now or datetime.now(UTC)).date() - timedelta(days=days)
+    # Спершу порахувати, потім видалити — як у `purge_poll_runs`: число
+    # потрібне рівно для лога й підсумку, а `rowcount` після `DELETE` у цьому
+    # проєкті не використовують ніде.
+    stale = select(func.count()).select_from(PriceAggregate).where(PriceAggregate.day < cutoff)
+    purged = int(await session.scalar(stale) or 0)
+    if not purged:
+        return 0
+
+    await session.execute(delete(PriceAggregate).where(PriceAggregate.day < cutoff))
+    await session.commit()
+    logger.info("Видалено прострочених цінових агрегатів: %s (старші за %s)", purged, cutoff)
+    return purged
+
+
+async def run_price_aggregation(
+    session: AsyncSession,
+    *,
+    days: int | None = None,
+    now: datetime | None = None,
+) -> PriceAggregateReport:
+    """Один прохід: перебудувати свіже вікно, прибрати прострочене."""
+    moment = now or datetime.now(UTC)
+    window = days if days is not None else settings.price_aggregate_backfill_days
+    return PriceAggregateReport(
+        days=max(window, 0),
+        rows=await build_price_aggregates(session, days=days, now=moment),
+        purged=await purge_expired_aggregates(session, now=moment),
+    )
+
+
+def median_from_buckets(counts: dict[int, int]) -> tuple[float, float | None] | None:
+    """Межі кошика, у якому лежить медіана. `None` — порожній розподіл.
+
+    Читач агрегату (бенчмарк М8) — окрема робота, але саме ця функція доводить,
+    що обрана форма відповідає на питання про типову ціну, тому вона тут, а не
+    в майбутньому споживачі. Повертає межі, а не одне число: кошик — це
+    діапазон, і вдавати, що медіана відома точніше, було б брехнею про дані.
+    """
+    total = sum(counts.values())
+    if total <= 0:
+        return None
+
+    seen = 0
+    for index in sorted(counts):
+        seen += counts[index]
+        if seen * 2 >= total:
+            return bucket_bounds(index)
+    return None  # pragma: no cover — недосяжно: сума завжди добігає до total
