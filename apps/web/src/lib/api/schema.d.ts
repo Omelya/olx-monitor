@@ -447,7 +447,7 @@ export interface paths {
      * Список своїх стежень
      * @description Тільки стеження власника токена, найновіші згори — **разом зі зрізом оголошення**: заголовок, ціна, валюта, стан, посилання й перше фото. Сторінка малюється без другого запиту, і сам список — теж один запит, а не один на рядок.
      *
-     *     Пагінації немає навмисно, як і в `GET /filters`: кількість обмежена лімітом (50 активних), тож повний список — це один невеликий запит.
+     *     Пагінації немає навмисно, як і в `GET /filters`: кількість обмежена лімітом активних стежень (на найширшій полиці це 50), тож повний список — це один невеликий запит.
      */
     get: operations["list_watches"];
     put?: never;
@@ -465,7 +465,14 @@ export interface paths {
      *
      *     **Помилка в посиланні — 422, і код у кожної свій**: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country` (польський чи румунський OLX — id-простори країн не пов'язані, тому мовчки декодувати таке посилання не можна), `olx_link_not_an_offer` (сторінка пошуку чи категорії замість оголошення), `olx_link_bad_code`.
      *
-     *     **Обмеження:** не більше **50** активних стежень (**409**, `watch_limit_reached`) і не двічі за одне оголошення (**409**, `watch_already_exists`; id наявного стеження — у `details`, щоб можна було запропонувати відкрити його).
+     *     **Обмеження:** не двічі за одне оголошення (**409**, `watch_already_exists`; id наявного стеження — у `details`, щоб можна було запропонувати відкрити його).
+     *
+     *     Кількість активних стежень залежить від полиці (`plan` у `GET /me`):
+     *
+     *     * `free` — до **7** одночасно активних;
+     *     * `paid` — до **50**.
+     *
+     *     Призупинені (`is_active: false`) не рахуються: вони не коштують запитів в OLX. Число своєї полиці віддає `GET /me`; перевищення дає `409 watch_limit_reached` — з числом саме цієї полиці.
      *
      *     ⚠️ Ендпоінт **обмежений за частотою** — парні виміри IP + користувач (30 на користувача і 60 на адресу за годину), бо кожен виклик коштує запиту в чужий API.
      *
@@ -513,11 +520,45 @@ export interface paths {
      *
      *     ⚠️ **Стеження зі статусом `deleted`** (оголошення зникло й не повернулося за добу) приймає **тільки `is_active`**; спроба змінити період чи прапорці дає **409** з кодом `watch_deleted`. Перевірок у такого стеження більше не буде ніколи, тож мовчазне «ок» на новий період створювало б враження, що налаштування працює; але й глуха відмова на спробу **вимкнути** його була б гіршою — людині лишалося б тільки видалити рядок разом з історією.
      *
+     *     ⚠️ **Ввімкнення призупиненого стеження займає слот** і тому може дати **409** `watch_limit_reached` — рівно як створення нового. Інакше «призупинити → створити нове → ввімкнути назад» був би обхідним шляхом повз ліміт. Редагування вже активного стеження у власний слот не впирається.
+     *
+     *     Сам ліміт залежить від полиці: **7** активних на `free`, **50** на `paid`; своє число — у `GET /me`.
+     *
      *     **Період — лише пресети**: 900, 3600, 21600, 86400 с (15 хв, 1 год, 6 год, 24 год). Інше значення — **422**. Діапазону, як у фільтрів, тут немає навмисно: одна перевірка стеження коштує **окремий запит в OLX** на кожне оголошення (фільтр читає видачу пачкою по 50), тож частоту звернень до чужого API задаємо ми, а не клієнт.
      *
      *     Стеження іншого користувача дає **404**, а не 403 — щоб не можна було перебором id дізнатися, що такий об'єкт існує.
      */
     patch: operations["update_watch"];
+    trace?: never;
+  };
+  "/listings/{listing_id}/price-benchmark": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Ця ціна проти типової для сегмента
+     * @description Порівнює ціну оголошення з **типовою** ціною його сегмента — категорії в тому самому місті (або ширше, якщо даних у місті замало).
+     *
+     *     Типова ціна — це **медіана**, і вона відома з точністю до цінового кошика, тому у відповіді дві межі — `median_low` і `median_high`, — а не одне число. Ціна всередині цих меж дає вердикт `within` («у межах типової»), а не вимушений вибір між «вище» й «нижче».
+     *
+     *     **Валюта не перераховується.** Розподіл береться лише за оголошеннями в тій самій валюті: складати кошики різних валют в один розподіл не можна. Якщо даних саме в цій валюті замало — відповідь `unknown`.
+     *
+     *     `verdict: "unknown"` — це **відповідь, а не помилка**: сегмент без даних (або з даними, яких замало для висновку) чесно каже «не знаю», з `listings: 0` і `scope: null`. Порожній діапазон чи нуль замість числа тут не віддається ніколи.
+     *
+     *     Поле `scope` показує, наскільки широко довелося брати зріз: `city` → `region` → `country`. Відповідь по країні й відповідь по місту — різні за вагою твердження, і клієнт має бачити, яке з них отримав.
+     *
+     *     Видно лише **свої** оголошення — ті, що знайшов один із фільтрів людини або за якими вона стежить. Чуже чи неіснуюче оголошення однаково дає `404`.
+     */
+    get: operations["read_listing_price_benchmark"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/channels": {
@@ -1086,6 +1127,12 @@ export interface components {
        */
       password: string;
     };
+    /**
+     * BenchmarkVerdict
+     * @description Де стоїть ціна оголошення відносно кошика, у якому лежить медіана.
+     * @enum {string}
+     */
+    BenchmarkVerdict: "below" | "within" | "above" | "unknown";
     /**
      * CategoryFilterKind
      * @description Спосіб, у який фільтр категорії передається в запиті — і, отже, контрол у формі.
@@ -3252,6 +3299,75 @@ export interface components {
       stale: boolean;
     };
     /**
+     * PriceBenchmarkRead
+     * @description Ціна оголошення проти типової для його сегмента.
+     * @example {
+     *       "currency": "UAH",
+     *       "listings": 214,
+     *       "median_high": 31622.78,
+     *       "median_low": 23713.74,
+     *       "price": "18000.00",
+     *       "scope": "city",
+     *       "verdict": "below",
+     *       "window_days": 30
+     *     }
+     * @example {
+     *       "currency": "UAH",
+     *       "listings": 0,
+     *       "price": "18000.00",
+     *       "verdict": "unknown",
+     *       "window_days": 30
+     *     }
+     */
+    PriceBenchmarkRead: {
+      /**
+       * @description Вердикт: `below` — дешевше за типову, `above` — дорожче, `within` — у межах типової, `unknown` — даних замало для висновку.
+       * @example below
+       */
+      verdict: components["schemas"]["BenchmarkVerdict"];
+      /**
+       * Price
+       * @description Ціна самого оголошення — те, що порівнювали. `null` — ціни немає (договірна).
+       * @example 18000.00
+       */
+      price?: string | null;
+      /**
+       * Currency
+       * @description Валюта (ISO-4217) — вона ж валюта оголошення. Розподіли різних валют не зводяться, тож іншої тут не буває.
+       * @example UAH
+       */
+      currency?: string | null;
+      /**
+       * Median Low
+       * @description Нижня межа кошика, у якому лежить медіана сегмента. `null` — коли `verdict: unknown`.
+       * @example 23713.74
+       */
+      median_low?: number | null;
+      /**
+       * Median High
+       * @description Верхня межа того самого кошика, **виключна**. `null` означає «і вище» — останній кошик шкали не має стелі; при `verdict: unknown` — теж `null`.
+       * @example 31622.78
+       */
+      median_high?: number | null;
+      /**
+       * Listings
+       * @description Скільки оголошень сегмента стоїть за цією відповіддю. `0` — при `unknown`.
+       * @example 214
+       */
+      listings: number;
+      /**
+       * @description Ширина зрізу: `city` — категорія в місті, `region` — в області, `country` — по країні. `null` — коли жоден зріз не набрав даних.
+       * @example city
+       */
+      scope?: components["schemas"]["SegmentScope"] | null;
+      /**
+       * Window Days
+       * @description Скільки останніх днів увійшло в розподіл.
+       * @example 30
+       */
+      window_days: number;
+    };
+    /**
      * RefreshRequest
      * @description Тіло `POST /auth/refresh`.
      */
@@ -3332,6 +3448,12 @@ export interface components {
        */
       password: string;
     };
+    /**
+     * SegmentScope
+     * @description Наскільки широкий зріз довелося взяти, щоб набрати даних.
+     * @enum {string}
+     */
+    SegmentScope: "city" | "region" | "country";
     /**
      * SortBy
      * @description `sort_by`. Перелічені лише три перевірені значення (розвідка, §3.1).
@@ -3474,7 +3596,7 @@ export interface components {
       list_view: "list" | "grid";
       /**
        * Plan
-       * @description Полиця: `free` — 3 фільтри, перевірка не частіше ніж раз на годину; `paid` — 20 фільтрів і 3 хвилини. Змінюється поки що лише вручну в БД: оплати в сервісі ще немає. Самі числа — в полях нижче, і брати їх треба звідти, а не тлумачити назву полиці на клієнті.
+       * @description Полиця: `free` — 3 фільтри, 7 стежень, перевірка не частіше ніж раз на годину; `paid` — 20 фільтрів, 50 стежень і 3 хвилини. Змінюється поки що лише вручну в БД: оплати в сервісі ще немає. Самі числа — в полях нижче, і брати їх треба звідти, а не тлумачити назву полиці на клієнті.
        * @default paid
        * @example paid
        * @enum {string}
@@ -3486,6 +3608,12 @@ export interface components {
        * @example 20
        */
       max_active_filters: number;
+      /**
+       * Max Active Watches
+       * @description Скільки стежень за окремими оголошеннями **цій людині** дозволено тримати увімкненими одночасно. Призупинені не рахуються. Перевищення — `409 watch_limit_reached`, і воно ж на ввімкнення призупиненого.
+       * @example 50
+       */
+      max_active_watches: number;
       /**
        * Min Check Interval Seconds
        * @description Найчастіше, як **ця людина** може перевіряти фільтр, секунди. Менше — `422` по полю `check_interval_seconds`.
@@ -5777,6 +5905,86 @@ export interface operations {
            *       "error": {
            *         "code": "active_filter_limit_reached",
            *         "message": "Досягнуто ліміт активних фільтрів (20)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_listing_price_benchmark: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор оголошення в нашій базі */
+        listing_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PriceBenchmarkRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
            *       }
            *     }
            */
