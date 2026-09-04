@@ -7,6 +7,13 @@
 
 Чужий фільтр дає **404, а не 403**: 403 підтверджує, що об'єкт існує, і дозволяє
 перебором дізнатися, скільки фільтрів у сусіда.
+
+**Обидва ліміти фільтра — потарифні** й читаються з полиці власника
+(`PlanLimits.resolve()`, `app/services/plans.py`), а не з глобальних
+`settings`. Полицю сервіс дістає сам, за `user_id` (`_limits_for()`), і саме
+тому правило «жоден метод не приймає просто `filter_id`» лишилося цілим: у
+сигнатурах як був `user_id: int`, так і лишився, а виклики — від маршрутів до
+воркера — не змінилися жодним.
 """
 
 from __future__ import annotations
@@ -16,10 +23,11 @@ import logging
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
-from app.core.errors import ConflictError, NotFoundError
-from app.models import Filter
+from app.core.errors import ConflictError, ErrorDetail, NotFoundError, ValidationError
+from app.models import Filter, User
+from app.models.user import DEFAULT_PLAN
 from app.schemas.filter import FilterCreate, FilterUpdate, dump_params
+from app.services.plans import PlanLimits
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +40,12 @@ class FilterNotFoundError(NotFoundError):
 
 
 class ActiveFilterLimitError(ConflictError):
-    """Вичерпано ліміт одночасно активних фільтрів."""
+    """Вичерпано ліміт одночасно активних фільтрів.
+
+    Число в тексті — **ліміт цієї людини**, а не глобальний: полиця
+    (`PlanLimits`) для кожного своя, і повідомлення, яке казало б «20» тому,
+    кому дозволено 3, було б гіршим за відсутність повідомлення.
+    """
 
     code = "active_filter_limit_reached"
 
@@ -40,6 +53,36 @@ class ActiveFilterLimitError(ConflictError):
         super().__init__(
             f"Досягнуто ліміт активних фільтрів ({limit}). "
             "Вимкни або видали якийсь інший, щоб додати новий."
+        )
+
+
+class CheckIntervalTooShortError(ValidationError):
+    """Періодичність перевірки частіша, ніж дозволяє полиця користувача.
+
+    ⚠️ **Чому перевірка тут, а не в схемі.** У `CheckInterval`
+    (`app/schemas/filter.py`) поріг заданий як `ge=` — а це аргумент `Field`,
+    обчислений **один раз на імпорті модуля**, тобто спільний для всіх і
+    сліпий до того, чий саме запит валідується. Потарифним його зробити
+    неможливо в принципі: `ge=` не бачить користувача. Тому в схемі лишилася
+    **стеля платної полиці** (грубий захист «менше за глобальний мінімум не
+    приймаємо ні в кого й ніколи»), а полиця підтягує поріг угору вже тут — у
+    єдиному місці, де власник запиту відомий.
+
+    Форма помилки навмисно та сама, що й у решти валідації фільтра
+    (`FilterValueValidator.check_on_save`): 422, код `validation_error` і
+    `details` з прив'язкою до поля. Для фронтенду це та сама відповідь, що й
+    від Pydantic, тільки з числом **цієї** людини.
+    """
+
+    def __init__(self, minimum: int) -> None:
+        super().__init__(
+            f"На вашій полиці перевірка не частіше ніж раз на {minimum} с.",
+            details=[
+                ErrorDetail(
+                    field="check_interval_seconds",
+                    message=f"Мінімум {minimum} секунд",
+                )
+            ],
         )
 
 
@@ -71,6 +114,7 @@ class FilterService:
 
     async def create(self, user_id: int, data: FilterCreate) -> Filter:
         """Створити фільтр."""
+        await self._ensure_interval_allowed(user_id, data.check_interval_seconds)
         if data.is_active:
             await self._ensure_active_slot(user_id)
         instance = Filter(
@@ -97,6 +141,7 @@ class FilterService:
     async def update(self, user_id: int, filter_id: int, data: FilterUpdate) -> Filter:
         """Замінити редаговані поля фільтра."""
         instance = await self.get_owned(user_id, filter_id)
+        await self._ensure_interval_allowed(user_id, data.check_interval_seconds)
         # Ліміт перевіряємо лише коли фільтр саме зараз вмикається: інакше
         # редагування вже активного фільтра впиралося б у власний же слот.
         if data.is_active and not instance.is_active:
@@ -144,7 +189,35 @@ class FilterService:
         )
         return int(total or 0)
 
+    async def _limits_for(self, user_id: int) -> PlanLimits:
+        """Числа полиці, на якій сидить власник.
+
+        Окремий запит саме за колонкою `plan`, а не `select(User)`: сервісу
+        потрібне одне поле, а тягнути весь рядок означало б покласти
+        користувача в identity map сесії й потім гадати, свіжий він там чи ні.
+
+        `None` (користувача не існує) розбирати окремо не треба: сюди ходять
+        лише з-під автентифікації або від воркера, який фільтр уже прочитав, —
+        а `resolve()` на невідомому значенні fail-open повертає `paid`, тобто
+        «як досі». Вигадувати помилку там, де в найгіршому разі людина
+        отримає свої звичні ліміти, немає сенсу.
+        """
+        plan = await self._session.scalar(select(User.plan).where(User.id == user_id))
+        return PlanLimits.resolve(plan or DEFAULT_PLAN)
+
     async def _ensure_active_slot(self, user_id: int) -> None:
-        limit = settings.max_active_filters_per_user
+        limit = (await self._limits_for(user_id)).max_active_filters
         if await self.count_active(user_id) >= limit:
             raise ActiveFilterLimitError(limit)
+
+    async def _ensure_interval_allowed(self, user_id: int, interval_seconds: int) -> None:
+        """Полиця дозволяє ходити в OLX не частіше, ніж каже її поріг.
+
+        Перевіряється **завжди**, а не лише коли інтервал змінився: `PUT`
+        замінює поля цілком, тож «не змінився» тут не існує як стан. Вимкнений
+        фільтр перевіряється теж — інакше вимкнути, перевести на 180 с і
+        ввімкнути було б обхідним шляхом повз полицю.
+        """
+        minimum = (await self._limits_for(user_id)).min_check_interval_seconds
+        if interval_seconds < minimum:
+            raise CheckIntervalTooShortError(minimum)

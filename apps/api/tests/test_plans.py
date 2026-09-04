@@ -1,17 +1,21 @@
 """Каркас тарифів: полиця в користувача і числа, які з неї випливають.
 
-🔴 **Головне, що тут перевіряється, — що не змінилося нічого.** М9 крок 1 не
-додає підсистеми: він переносить два наявних числа з глобального рівня на
-рівень користувача, і поки місця, де ці числа читаються, ще не переведені,
-продукт зобов'язаний поводитися біт у біт як досі. У базі вже лежать чужі
-акаунти, і жоден із них не просив змінити свої ліміти — тому найдорожчий тест
-файлу не той, що перевіряє нову полицю, а той, що перевіряє стару
-(`test_paid_plan_is_exactly_todays_global_limits` і
-`test_existing_user_keeps_exactly_the_limits_they_had`).
+🔴 **Головне, що тут перевіряється, — що для наявних не змінилося нічого.**
+Крок 1 (задача 773) переніс два числа з глобального рівня на рівень
+користувача; крок 2 (ця редакція файлу) їх **застосував** — у ліміті
+активних фільтрів і в порозі періодичності. У базі вже лежать чужі акаунти, і
+жоден із них не просив змінити свої ліміти, тому найдорожчий тест файлу не
+той, що перевіряє нову полицю, а той, що перевіряє стару: розділ 5,
+`test_paid_user_still_gets_twenty_filters_and_three_minutes` — двадцять
+фільтрів і 180 с крізь HTTP, рівно як до місії.
 
-Друга половина файлу — про те, що дефолт справді `paid`, а не `free`. Помилка
-тут була б найтихішою з можливих: усе зелене, міграція проїхала, а людина з
-сімнадцятьма фільтрами наступного ранку бачить три.
+Помилка тут була б найтихішою з можливих: усе зелене, міграція проїхала, а
+людина з сімнадцятьма фільтрами наступного ранку бачить три.
+
+⚠️ Розділ 4 стоїть на місці `test_free_plan_does_not_yet_change_any_behaviour`
+— тесту, який крок 1 написав так, щоб той **навмисно почервонів** на кроці 2.
+Він пінив межу «поняття є, застосування немає»; замінений на протилежний за
+змістом, а не видалений.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from app.services.plans import (
     PLAN_LIMITS,
     PlanLimits,
 )
-from tests.conftest import auth_headers, create_user_with_tokens, filter_payload
+from tests.conftest import auth_headers, create_user_with_tokens, error_code, filter_payload
 
 
 async def set_plan(session: AsyncSession, email: str, plan: Plan) -> None:
@@ -230,22 +234,24 @@ async def test_plan_is_set_by_hand_and_reads_back(
     assert other.json()["plan"] == Plan.PAID.value
 
 
-# ═══ 4. Ліміти ще ніде не застосовуються ═════════════════════════════
+# ═══ 4. Ліміти застосовуються ════════════════════════════════════════
 
 
-async def test_free_plan_does_not_yet_change_any_behaviour(
+async def test_free_plan_stops_at_the_fourth_filter(
     client: AsyncClient, db_session: AsyncSession
 ) -> None:
-    """🔴 Крок 1 заводить поняття тарифу й **не** застосовує його.
+    """🔴 Протилежність тому, що пінив крок 1: полиця тепер справді обмежує.
 
-    Користувач на безкоштовній полиці досі створює четвертий фільтр і досі
-    ставить інтервал 180 с — попри те, що полиця дозволяє 3 і 3600. Це не
-    недоробка, а межа задачі: застосування полиць у місцях читання чисел —
-    наступний крок, і саме цей тест почервоніє, коли його зроблять. Тоді його
-    треба буде замінити на протилежний за змістом, а не видалити тихо.
+    Цей тест стоїть на місці `test_free_plan_does_not_yet_change_any_behaviour`,
+    який навмисно фіксував межу попередньої задачі («поняття є, застосування
+    немає») і мусив почервоніти рівно тут. Замінений, а не видалений: межа
+    нікуди не поділася, вона просто переїхала на крок уперед.
+
+    Три створюються, четвертий — `409`. Число в тексті помилки — теж
+    перевірка: воно має бути числом **цієї** полиці, а не глобальним.
     """
-    tokens = await create_user_with_tokens(client, "plan-noop@example.com")
-    await set_plan(db_session, "plan-noop@example.com", Plan.FREE)
+    tokens = await create_user_with_tokens(client, "plan-cap@example.com")
+    await set_plan(db_session, "plan-cap@example.com", Plan.FREE)
     headers = auth_headers(tokens["access_token"])
 
     created = [
@@ -253,14 +259,207 @@ async def test_free_plan_does_not_yet_change_any_behaviour(
             "/filters",
             headers=headers,
             json=filter_payload(
-                f"Полиця {n}",
-                check_interval_seconds=settings.min_check_interval_seconds,
+                f"Полиця {n}", check_interval_seconds=FREE_MIN_CHECK_INTERVAL_SECONDS
             ),
         )
         for n in range(FREE_MAX_ACTIVE_FILTERS + 1)
     ]
 
-    assert [response.status_code for response in created] == [201] * (
-        FREE_MAX_ACTIVE_FILTERS + 1
-    ), "ліміти полиці ще не застосовуються — це наступна задача"
-    assert created[-1].json()["check_interval_seconds"] == settings.min_check_interval_seconds
+    assert [response.status_code for response in created] == [201] * FREE_MAX_ACTIVE_FILTERS + [409]
+    assert error_code(created[-1]) == "active_filter_limit_reached"
+    assert str(FREE_MAX_ACTIVE_FILTERS) in created[-1].json()["error"]["message"]
+    assert str(settings.max_active_filters_per_user) not in created[-1].json()["error"]["message"]
+
+
+async def test_free_plan_refuses_the_paid_interval(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Пів години — законні 180+ секунд за схемою, але не за полицею.
+
+    1800 обрано навмисно: воно проходить `ge=` у `CheckInterval`
+    (`app/schemas/filter.py`), тобто ловить його саме сервісна перевірка, а не
+    Pydantic. Якби поріг полиці десь загубився, тест став би зеленим —
+    значення нижче 180 такої властивості не має.
+    """
+    tokens = await create_user_with_tokens(client, "plan-slow@example.com")
+    await set_plan(db_session, "plan-slow@example.com", Plan.FREE)
+
+    response = await client.post(
+        "/filters",
+        headers=auth_headers(tokens["access_token"]),
+        json=filter_payload(check_interval_seconds=1800),
+    )
+
+    assert response.status_code == 422, response.text
+    assert error_code(response) == "validation_error"
+    body = response.json()["error"]
+    assert [detail["field"] for detail in body["details"]] == ["check_interval_seconds"]
+    assert str(FREE_MIN_CHECK_INTERVAL_SECONDS) in body["message"]
+
+
+async def test_free_plan_accepts_its_own_interval(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Година — рівно поріг безкоштовної полиці, і він має прийматися."""
+    tokens = await create_user_with_tokens(client, "plan-hour@example.com")
+    await set_plan(db_session, "plan-hour@example.com", Plan.FREE)
+
+    response = await client.post(
+        "/filters",
+        headers=auth_headers(tokens["access_token"]),
+        json=filter_payload(check_interval_seconds=FREE_MIN_CHECK_INTERVAL_SECONDS),
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["check_interval_seconds"] == FREE_MIN_CHECK_INTERVAL_SECONDS
+
+
+async def test_free_plan_cannot_speed_up_an_existing_filter(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Полицю не обходять редагуванням: `PUT` перевіряє поріг так само.
+
+    Фільтр заводиться, поки людина на платній полиці, з платним інтервалом —
+    і саме тому тест має сенс: після переїзду на `free` спроба лишити той
+    самий інтервал має впертися, а не проїхати «бо поле не змінилося».
+    """
+    tokens = await create_user_with_tokens(client, "plan-downgrade@example.com")
+    headers = auth_headers(tokens["access_token"])
+    filter_id = (
+        await client.post(
+            "/filters",
+            headers=headers,
+            json=filter_payload(check_interval_seconds=settings.min_check_interval_seconds),
+        )
+    ).json()["id"]
+
+    await set_plan(db_session, "plan-downgrade@example.com", Plan.FREE)
+
+    response = await client.put(
+        f"/filters/{filter_id}",
+        headers=headers,
+        json=filter_payload(check_interval_seconds=settings.min_check_interval_seconds),
+    )
+
+    assert response.status_code == 422, response.text
+    assert error_code(response) == "validation_error"
+
+
+async def test_free_plan_cannot_switch_on_a_fourth_filter(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Ліміт кількості тримає й другий шлях мутації — `PATCH …/active`.
+
+    Вимкнені фільтри в ліміт не входять (`count_active`), тож четвертий
+    створюється вимкненим без заперечень — а от увімкнути його вже нікуди.
+    """
+    tokens = await create_user_with_tokens(client, "plan-toggle@example.com")
+    await set_plan(db_session, "plan-toggle@example.com", Plan.FREE)
+    headers = auth_headers(tokens["access_token"])
+    payload = {"check_interval_seconds": FREE_MIN_CHECK_INTERVAL_SECONDS}
+
+    for n in range(FREE_MAX_ACTIVE_FILTERS):
+        assert (
+            await client.post(
+                "/filters", headers=headers, json=filter_payload(f"Активний {n}", **payload)
+            )
+        ).status_code == 201
+    spare = await client.post(
+        "/filters", headers=headers, json=filter_payload("Запасний", is_active=False, **payload)
+    )
+    assert spare.status_code == 201, "вимкнений у ліміт не впирається"
+
+    toggled = await client.patch(
+        f"/filters/{spare.json()['id']}/active", json={"is_active": True}, headers=headers
+    )
+
+    assert toggled.status_code == 409
+    assert error_code(toggled) == "active_filter_limit_reached"
+
+
+# ═══ 5. Наявні (платні) не втратили нічого ═══════════════════════════
+
+
+async def test_paid_user_still_gets_twenty_filters_and_three_minutes(
+    client: AsyncClient,
+) -> None:
+    """🔴 Найдорожчий тест кроку 2: полиці **застосовані**, а платний не помітив.
+
+    Крок 1 доводив те саме на рівні чисел (`PlanLimits.resolve()`); тут те
+    саме доводиться на рівні поведінки, крізь HTTP: двадцять активних
+    фільтрів створюються, двадцять перший упирається, а інтервал 180 с
+    приймається — рівно як до місії. Дефолт колонки — `paid`, тож новий
+    акаунт тут не відрізняється від наявного (це пінить
+    `test_existing_user_keeps_exactly_the_limits_they_had`).
+    """
+    tokens = await create_user_with_tokens(client, "plan-intact@example.com")
+    headers = auth_headers(tokens["access_token"])
+    interval = settings.min_check_interval_seconds
+
+    created = [
+        await client.post(
+            "/filters",
+            headers=headers,
+            json=filter_payload(f"Наявний {n}", check_interval_seconds=interval),
+        )
+        for n in range(settings.max_active_filters_per_user)
+    ]
+
+    assert [response.status_code for response in created] == [201] * 20
+    assert {response.json()["check_interval_seconds"] for response in created} == {180}
+
+    over = await client.post("/filters", headers=headers, json=filter_payload("Двадцять перший"))
+    assert over.status_code == 409, "стеля платної полиці лишилася на тому ж місці"
+
+
+# ═══ 6. Правда про свою полицю — у профілі ═══════════════════════════
+
+
+@pytest.mark.parametrize(
+    ("plan", "expected_filters", "expected_interval"),
+    [
+        (Plan.PAID, settings.max_active_filters_per_user, settings.min_check_interval_seconds),
+        (Plan.FREE, FREE_MAX_ACTIVE_FILTERS, FREE_MIN_CHECK_INTERVAL_SECONDS),
+    ],
+)
+async def test_profile_tells_the_truth_about_your_own_shelf(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    plan: Plan,
+    expected_filters: int,
+    expected_interval: int,
+) -> None:
+    """`GET /me` віддає числа **цієї** людини, а не глобальні.
+
+    Це єдине місце, де людина дізнається свої ліміти **до** того, як упреться
+    в них помилкою: опис в OpenAPI один на всіх і мусить описувати обидві
+    полиці, бо не знає, хто його читає.
+    """
+    email = f"plan-profile-{plan.value}@example.com"
+    tokens = await create_user_with_tokens(client, email)
+    await set_plan(db_session, email, plan)
+
+    response = await client.get("/me", headers=auth_headers(tokens["access_token"]))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["plan"] == plan.value
+    assert body["max_active_filters"] == expected_filters
+    assert body["min_check_interval_seconds"] == expected_interval
+
+
+async def test_profile_limits_follow_the_ceiling_when_it_moves(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Платна полиця в профілі — не копія чисел, а те саме число, що в конфігу.
+
+    Пара до `test_paid_plan_follows_the_ceiling_when_it_moves`, тільки крізь
+    HTTP: якби `UserRead` десь захардкодив 20 і 180, тест став би червоним.
+    """
+    tokens = await create_user_with_tokens(client, "plan-ceiling@example.com")
+    monkeypatch.setattr(settings, "max_active_filters_per_user", 7)
+    monkeypatch.setattr(settings, "min_check_interval_seconds", 42)
+
+    body = (await client.get("/me", headers=auth_headers(tokens["access_token"]))).json()
+
+    assert (body["max_active_filters"], body["min_check_interval_seconds"]) == (7, 42)

@@ -45,6 +45,7 @@ from app.schemas.filter import (
 )
 from app.schemas.filter_listing import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, FilterListingPage
 from app.services.filter_values import FilterValueValidator
+from app.services.plans import FREE_MAX_ACTIVE_FILTERS, FREE_MIN_CHECK_INTERVAL_SECONDS
 
 router = APIRouter(prefix="/filters", tags=["filters"])
 
@@ -64,6 +65,26 @@ _VERIFIED_NOTE = (
     "`email_not_verified`. Лист замовляється в `POST /me/email/verification`. "
     "Це єдиний маршрут фільтрів із такою вимогою — редагувати, вимикати й "
     "видаляти наявні фільтри можна й без підтвердження."
+)
+
+#: Обмеження фільтрів **потарифні**, а цей опис — статичний: OpenAPI-схема
+#: одна на всіх і не знає, хто її читає. Тому тут перелічені обидві полиці, а
+#: не одне число: опис, у якому стояло б «20», просто брехав би кожному, хто
+#: сидить на `free`.
+#:
+#: Правду про **свою** полицю людина дізнається там, де відповідь персональна:
+#: у `GET /me` (поля `plan`, `max_active_filters`, `min_check_interval_seconds`)
+#: і в тексті помилки — `active_filter_limit_reached` та `validation_error` по
+#: полю `check_interval_seconds` називають число саме цієї людини.
+_PLAN_LIMITS_NOTE = (
+    "Обмеження залежать від полиці (`plan` у `GET /me`):\n\n"
+    f"* `free` — до **{FREE_MAX_ACTIVE_FILTERS}** одночасно активних фільтрів, перевірка не "
+    f"частіше ніж раз на **{FREE_MIN_CHECK_INTERVAL_SECONDS}** с;\n"
+    f"* `paid` — до **{settings.max_active_filters_per_user}** активних, не частіше ніж раз на "
+    f"**{settings.min_check_interval_seconds}** с.\n\n"
+    "Числа своєї полиці віддає `GET /me`; перевищення дає `409 "
+    "active_filter_limit_reached` (кількість) або `422 validation_error` по полю "
+    "`check_interval_seconds` (періодичність) — з числом саме цієї полиці."
 )
 
 #: Теж повторюється — у всіх маршрутів, що віддають `FilterRead`.
@@ -88,8 +109,9 @@ async def _with_warnings(instance: Filter, validator: FilterValueValidator) -> F
     summary="Список своїх фільтрів",
     description=(
         "Тільки фільтри власника токена, найновіші згори. "
-        "Пагінації немає навмисно: кількість активних обмежена "
-        f"({settings.max_active_filters_per_user}), і повний список — це один невеликий запит."
+        "Пагінації немає навмисно: кількість активних обмежена полицею — на найширшій "
+        f"це **{settings.max_active_filters_per_user}**, — і повний список це один невеликий "
+        "запит. Вимкнених фільтрів у ліміт не входить, але їх у людини теж одиниці."
         + _WARNINGS_NOTE
     ),
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
@@ -111,10 +133,9 @@ async def list_filters(
     summary="Створити фільтр",
     description=(
         "Створює фільтр для власника токена.\n\n"
-        f"Обмеження: не більше **{settings.max_active_filters_per_user}** одночасно "
-        f"активних фільтрів і не частіше ніж раз на **{settings.min_check_interval_seconds}** "
-        "секунд — і щоб не зловживати, і щоб не навантажувати OLX.\n\n"
-        "Створення вимкненого фільтра (`is_active: false`) у ліміт не впирається.\n\n"
+        + _PLAN_LIMITS_NOTE
+        + "\n\nСтворення вимкненого фільтра (`is_active: false`) у ліміт "
+        "**кількості** не впирається; поріг періодичності перевіряється й для нього.\n\n"
         "⚠️ Значення категорійних фільтрів (`filter_enum_*`) звіряються з довідником "
         "категорії: невідоме значення дає **422** з переліком допустимих. Причина — OLX "
         "на невідоме значення відповідає `200` і **порожньою видачею**, тобто без цієї "
@@ -172,7 +193,7 @@ async def read_filter(
         "`check_interval_seconds` та `is_active` **повертаються до значень за "
         "замовчуванням** (300 с і `true`).\n\n"
         "Щоб просто увімкнути або вимкнути фільтр, є `PATCH /filters/{filter_id}/active` — "
-        "він не потребує знання решти полів.\n\n"
+        "він не потребує знання решти полів.\n\n" + _PLAN_LIMITS_NOTE + "\n\n"
         "⚠️ Значення `filter_enum_*` звіряються з довідником категорії так само, як при "
         "створенні: невідоме → **422**. Але звіряється лише те, що людина справді "
         "**обрала**: значення, яке вже лежить у збереженому фільтрі й у цьому запиті не "

@@ -105,7 +105,7 @@ async def register(
     # Fail-open: лист супроводжує реєстрацію, але не є її частиною — усе, що
     # може піти не так у пошті, лишається всередині (`send_verification_quietly`).
     await send_verification_quietly(session, user, mail)
-    return UserRead.model_validate(user)
+    return UserRead.from_user(user)
 
 
 @router.post(

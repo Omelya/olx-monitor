@@ -42,7 +42,7 @@ router = APIRouter(tags=["users"])
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),
 )
 async def read_me(user: CurrentUser) -> UserRead:
-    return UserRead.model_validate(user)
+    return UserRead.from_user(user)
 
 
 @router.patch(
@@ -79,7 +79,7 @@ async def update_my_preferences(
         setattr(user, field, value)
     await session.commit()
     await session.refresh(user)
-    return UserRead.model_validate(user)
+    return UserRead.from_user(user)
 
 
 @router.post(
