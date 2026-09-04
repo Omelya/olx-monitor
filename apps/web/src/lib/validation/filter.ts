@@ -24,7 +24,25 @@ export const MAX_PRICE = 1_000_000_000_000;
 export const MAX_PRICE_DROP_MIN_PERCENT = 100;
 /** Стеля власного порога в грошах — те, що вміщає `numeric(14,2)`. */
 export const MAX_PRICE_DROP_MIN_AMOUNT = 999_999_999_999.99;
-export const MIN_CHECK_INTERVAL_SECONDS = 180;
+/**
+ * ⚠️ **Запасне значення, а не межа.** Справжній мінімум залежить від полиці
+ * людини і приходить із `GET /me` полем `min_check_interval_seconds`
+ * (`apps/api/app/schemas/user.py`, рахує `PlanLimits.resolve()`): на `free` це
+ * 3600 с, на `paid` — 180. Тому і схема, і перелік пресетів нижче — **функції
+ * від цього числа**, а не константи.
+ *
+ * Хардкод тут коштував живої помилки: форма показувала «кожні 3 хвилини» всім,
+ * free-користувач обирав їх, проходив клієнтську валідацію й ловив `422` вже
+ * після «Зберегти» (борг №31 §7.9). Замінити 180 на 3600 було б тією ж
+ * помилкою дзеркально — вона просто переїхала б на платну полицю.
+ *
+ * Це число використовується лише там, куди відповідь `/me` ще не доїхала або
+ * не доїде ніколи (профіль не прочитався). 180 обране свідомо: воно **ширше**
+ * за обидві полиці, тож форма нікому не забороняє те, що бекенд дозволяє, —
+ * а зайве бекенд відсіє сам. Зворотний вибір (3600) тихо ховав би від платної
+ * полиці половину її пресетів.
+ */
+export const FALLBACK_MIN_CHECK_INTERVAL_SECONDS = 180;
 export const MAX_CHECK_INTERVAL_SECONDS = 86_400;
 
 export const CURRENCIES: readonly Currency[] = ["UAH", "USD", "EUR"];
@@ -50,8 +68,14 @@ export const OWNER_TYPES: readonly OwnerType[] = ["private", "business"];
  */
 export const DISTANCE_OPTIONS: readonly number[] = [0, 2, 5, 10, 15, 30, 50, 75, 100];
 
-/** Пресети інтервалу перевірки. Довільне число тут не потрібне — це не налаштування для інженера. */
-export const CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[] = [
+/**
+ * Усі пресети інтервалу перевірки. Довільне число тут не потрібне — це не
+ * налаштування для інженера.
+ *
+ * Повний перелік, від найчастішого до найрідшого; хто саме з них доступний
+ * цій людині, вирішує `checkIntervalOptions()` за числом її полиці.
+ */
+const ALL_CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[] = [
   { value: 180, label: "кожні 3 хвилини" },
   { value: 300, label: "кожні 5 хвилин" },
   { value: 600, label: "кожні 10 хвилин" },
@@ -61,6 +85,45 @@ export const CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[]
   { value: 43200, label: "двічі на добу" },
   { value: 86400, label: "раз на добу" },
 ];
+
+/**
+ * Пресети, доступні людині з таким мінімальним інтервалом.
+ *
+ * 🔴 Саме тут закривається борг №31: у випадайці не має бути жодного варіанта,
+ * який бекенд відхилить. Полагодити лише `.refine` було б недостатньо —
+ * людина, яка бачить «кожні 3 хвилини», обере їх і отримає ту саму помилку,
+ * просто на клієнті замість сервера.
+ *
+ * Перелік ніколи не буває порожнім: `MAX_CHECK_INTERVAL_SECONDS` (доба) — це
+ * останній пресет, і він переживає будь-який мінімум, який має сенс.
+ */
+export function checkIntervalOptions(
+  minCheckIntervalSeconds: number,
+): readonly { value: number; label: string }[] {
+  return ALL_CHECK_INTERVAL_OPTIONS.filter(({ value }) => value >= minCheckIntervalSeconds);
+}
+
+/**
+ * Секунди → людський проміжок для тексту помилки («раз на годину»).
+ *
+ * Голі секунди в повідомленні читаються погано саме на free, де межа — 3600:
+ * «від 3600 до 86400 секунд» вимагає ділити в умі рівно тоді, коли людина вже
+ * зробила щось не так.
+ */
+export function formatInterval(seconds: number): string {
+  if (seconds % 86_400 === 0) {
+    const days = seconds / 86_400;
+    return days === 1 ? "раз на добу" : `раз на ${days} діб`;
+  }
+  if (seconds % 3_600 === 0) {
+    const hours = seconds / 3_600;
+    return hours === 1 ? "раз на годину" : `раз на ${hours} год`;
+  }
+  if (seconds % 60 === 0) {
+    return `раз на ${seconds / 60} хв`;
+  }
+  return `раз на ${seconds} с`;
+}
 
 const DIGITS_ONLY = /^\d+$/;
 const PRICE_PATTERN = /^\d+([.,]\d{1,2})?$/;
@@ -207,119 +270,141 @@ const extrasSchema = z
   })
   .default({});
 
-export const filterFormSchema = z
-  .object({
-    name: z
-      .string()
-      .trim()
-      .min(1, "Дайте фільтру назву — за нею ви впізнаєте його у списку")
-      .max(NAME_MAX_LENGTH, `Назва задовга — максимум ${NAME_MAX_LENGTH} символів`),
-    query: z
-      .string()
-      .trim()
-      .max(QUERY_MAX_LENGTH, `Запит задовгий — максимум ${QUERY_MAX_LENGTH} символів`),
-    // На вході — вміст `<textarea>`, на виході — готовий список для API.
-    exclude_words: z
-      .string()
-      .transform(parseExcludeWords)
-      .superRefine((words, ctx) => {
-        if (words.length > MAX_EXCLUDE_WORDS) {
-          ctx.addIssue({
-            code: "custom",
-            message: `Забагато виключних слів (${words.length}) — максимум ${MAX_EXCLUDE_WORDS}`,
-          });
-          return;
-        }
-        const tooLong = words.find((word) => word.length > MAX_EXCLUDE_WORD_LENGTH);
-        if (tooLong !== undefined) {
-          ctx.addIssue({
-            code: "custom",
-            message: `Виключне слово «${tooLong.slice(0, 20)}…» задовге — максимум ${MAX_EXCLUDE_WORD_LENGTH} символів`,
-          });
-          return;
-        }
-        const meaningless = words.find((word) => !EXCLUDE_WORD_PATTERN.test(word));
-        if (meaningless !== undefined) {
-          ctx.addIssue({
-            code: "custom",
-            message: `«${meaningless}» не містить жодної літери чи цифри — таке слово ні з чим не збіжиться`,
-          });
-        }
-      }),
-    category_id: optionalOlxId("Категорія"),
-    region_id: optionalOlxId("Область"),
-    city_id: optionalOlxId("Місто"),
-    district_id: optionalOlxId("Район"),
-    // Радіус — не ідентифікатор: `0` тут валідний і означає «без радіуса».
-    distance: optionalDistance(),
-    price_from: optionalPrice("Ціна від"),
-    price_to: optionalPrice("Ціна до"),
-    // Пороги «варте сповіщення» — не параметри пошуку: у `params` вони не
-    // потрапляють (`formFieldsToParams` бере лише перелічені ключі), бо в OLX
-    // такого поняття немає взагалі. Порожнє поле = `null` = дефолт сервісу.
-    price_drop_min_percent: optionalDecimal({
-      label: "Поріг у відсотках",
-      max: MAX_PRICE_DROP_MIN_PERCENT,
-      tooBig: `не більше ${MAX_PRICE_DROP_MIN_PERCENT} %`,
-    }),
-    price_drop_min_amount: optionalDecimal({
-      label: "Поріг у грошах",
-      max: MAX_PRICE_DROP_MIN_AMOUNT,
-      tooBig: "завелике значення",
-    }),
-    currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
-    // Мультивибір: OLX приймає масив (`filter_enum_state[0]`, `[1]`, …). Порожній
-    // список — «без обмеження», тобто ключ `state` прибирається на виході.
-    state: z.array(z.enum(["new", "used"])),
-    // На відміну від стану — одиночний вибір: OLX відхиляє масив 400 (§3.5).
-    owner_type: z.union([z.literal(""), z.enum(["private", "business"])]),
-    // Рядком, бо саме так значення приходить із `<select>`; на виході — число.
-    check_interval_seconds: z
-      .string()
-      .refine((value) => DIGITS_ONLY.test(value), "Оберіть, як часто перевіряти")
+/**
+ * Схема форми фільтра для людини з таким мінімальним інтервалом перевірки.
+ *
+ * Фабрика, а не константа, саме через `check_interval_seconds`: його нижня
+ * межа — число полиці з `GET /me`, а не властивість форми (див.
+ * `FALLBACK_MIN_CHECK_INTERVAL_SECONDS`). Решта меж справді константи — вони
+ * однакові для всіх і повторюють `/openapi.json`.
+ */
+export function makeFilterFormSchema(minCheckIntervalSeconds: number) {
+  return (
+    z
+      .object({
+        name: z
+          .string()
+          .trim()
+          .min(1, "Дайте фільтру назву — за нею ви впізнаєте його у списку")
+          .max(NAME_MAX_LENGTH, `Назва задовга — максимум ${NAME_MAX_LENGTH} символів`),
+        query: z
+          .string()
+          .trim()
+          .max(QUERY_MAX_LENGTH, `Запит задовгий — максимум ${QUERY_MAX_LENGTH} символів`),
+        // На вході — вміст `<textarea>`, на виході — готовий список для API.
+        exclude_words: z
+          .string()
+          .transform(parseExcludeWords)
+          .superRefine((words, ctx) => {
+            if (words.length > MAX_EXCLUDE_WORDS) {
+              ctx.addIssue({
+                code: "custom",
+                message: `Забагато виключних слів (${words.length}) — максимум ${MAX_EXCLUDE_WORDS}`,
+              });
+              return;
+            }
+            const tooLong = words.find((word) => word.length > MAX_EXCLUDE_WORD_LENGTH);
+            if (tooLong !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                message: `Виключне слово «${tooLong.slice(0, 20)}…» задовге — максимум ${MAX_EXCLUDE_WORD_LENGTH} символів`,
+              });
+              return;
+            }
+            const meaningless = words.find((word) => !EXCLUDE_WORD_PATTERN.test(word));
+            if (meaningless !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                message: `«${meaningless}» не містить жодної літери чи цифри — таке слово ні з чим не збіжиться`,
+              });
+            }
+          }),
+        category_id: optionalOlxId("Категорія"),
+        region_id: optionalOlxId("Область"),
+        city_id: optionalOlxId("Місто"),
+        district_id: optionalOlxId("Район"),
+        // Радіус — не ідентифікатор: `0` тут валідний і означає «без радіуса».
+        distance: optionalDistance(),
+        price_from: optionalPrice("Ціна від"),
+        price_to: optionalPrice("Ціна до"),
+        // Пороги «варте сповіщення» — не параметри пошуку: у `params` вони не
+        // потрапляють (`formFieldsToParams` бере лише перелічені ключі), бо в OLX
+        // такого поняття немає взагалі. Порожнє поле = `null` = дефолт сервісу.
+        price_drop_min_percent: optionalDecimal({
+          label: "Поріг у відсотках",
+          max: MAX_PRICE_DROP_MIN_PERCENT,
+          tooBig: `не більше ${MAX_PRICE_DROP_MIN_PERCENT} %`,
+        }),
+        price_drop_min_amount: optionalDecimal({
+          label: "Поріг у грошах",
+          max: MAX_PRICE_DROP_MIN_AMOUNT,
+          tooBig: "завелике значення",
+        }),
+        currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
+        // Мультивибір: OLX приймає масив (`filter_enum_state[0]`, `[1]`, …). Порожній
+        // список — «без обмеження», тобто ключ `state` прибирається на виході.
+        state: z.array(z.enum(["new", "used"])),
+        // На відміну від стану — одиночний вибір: OLX відхиляє масив 400 (§3.5).
+        owner_type: z.union([z.literal(""), z.enum(["private", "business"])]),
+        // Рядком, бо саме так значення приходить із `<select>`; на виході — число.
+        check_interval_seconds: z
+          .string()
+          .refine((value) => DIGITS_ONLY.test(value), "Оберіть, як часто перевіряти")
+          .refine(
+            (value) =>
+              Number(value) >= minCheckIntervalSeconds &&
+              Number(value) <= MAX_CHECK_INTERVAL_SECONDS,
+            `Інтервал має бути від ${formatInterval(minCheckIntervalSeconds)} до ${formatInterval(MAX_CHECK_INTERVAL_SECONDS)}`,
+          )
+          .transform(Number),
+        is_active: z.boolean(),
+        extras: extrasSchema,
+      })
       .refine(
-        (value) =>
-          Number(value) >= MIN_CHECK_INTERVAL_SECONDS &&
-          Number(value) <= MAX_CHECK_INTERVAL_SECONDS,
-        `Інтервал має бути від ${MIN_CHECK_INTERVAL_SECONDS} до ${MAX_CHECK_INTERVAL_SECONDS} секунд`,
+        (values) =>
+          values.price_from === null ||
+          values.price_to === null ||
+          values.price_from <= values.price_to,
+        { message: "Ціна «від» більша за ціну «до»", path: ["price_to"] },
       )
-      .transform(Number),
-    is_active: z.boolean(),
-    extras: extrasSchema,
-  })
-  .refine(
-    (values) =>
-      values.price_from === null ||
-      values.price_to === null ||
-      values.price_from <= values.price_to,
-    { message: "Ціна «від» більша за ціну «до»", path: ["price_to"] },
-  )
-  .refine(
-    (values) =>
-      values.query !== "" ||
-      values.category_id !== null ||
-      values.region_id !== null ||
-      values.city_id !== null,
-    {
-      message:
-        "Заповніть хоча б пошуковий запит, категорію, область або місто — інакше фільтр охопить усе OLX",
-      path: ["query"],
-    },
-  )
-  // Те саме правило, що й на бекенді (`FilterParams._check_district_needs_city`):
-  // район без міста OLX не розуміє, а форма й так не дає його обрати — але в
-  // дію можуть прилетіти будь-які дані, тож перевірка потрібна й тут.
-  .refine((values) => values.district_id === null || values.city_id !== null, {
-    message: "Район можна вказати лише разом із містом",
-    path: ["district_id"],
-  })
-  // Те саме правило, що й на бекенді (`FilterParams._check_distance_needs_city`):
-  // радіус без міста OLX відхиляє 400-кою, і область як якір не годиться
-  // (§3.6.3). `0` пропускаємо — це «без радіуса», ключ на виході зникає.
-  .refine((values) => !values.distance || values.city_id !== null, {
-    message: "Радіус працює лише разом із містом — оберіть місто",
-    path: ["distance"],
-  });
+      .refine(
+        (values) =>
+          values.query !== "" ||
+          values.category_id !== null ||
+          values.region_id !== null ||
+          values.city_id !== null,
+        {
+          message:
+            "Заповніть хоча б пошуковий запит, категорію, область або місто — інакше фільтр охопить усе OLX",
+          path: ["query"],
+        },
+      )
+      // Те саме правило, що й на бекенді (`FilterParams._check_district_needs_city`):
+      // район без міста OLX не розуміє, а форма й так не дає його обрати — але в
+      // дію можуть прилетіти будь-які дані, тож перевірка потрібна й тут.
+      .refine((values) => values.district_id === null || values.city_id !== null, {
+        message: "Район можна вказати лише разом із містом",
+        path: ["district_id"],
+      })
+      // Те саме правило, що й на бекенді (`FilterParams._check_distance_needs_city`):
+      // радіус без міста OLX відхиляє 400-кою, і область як якір не годиться
+      // (§3.6.3). `0` пропускаємо — це «без радіуса», ключ на виході зникає.
+      .refine((values) => !values.distance || values.city_id !== null, {
+        message: "Радіус працює лише разом із містом — оберіть місто",
+        path: ["distance"],
+      })
+  );
+}
 
-export type FilterFormInput = z.input<typeof filterFormSchema>;
-export type FilterFormValues = z.output<typeof filterFormSchema>;
+/**
+ * Схема із запасним мінімумом — для місць, які числа полиці не знають.
+ *
+ * ⚠️ Це **не** «схема за замовчуванням» для форми: там мінімум приходить із
+ * `/me`. Годиться там, де перевіряється щось інше (форма поза межами полиці)
+ * або де потрібен лише тип.
+ */
+export const filterFormSchema = makeFilterFormSchema(FALLBACK_MIN_CHECK_INTERVAL_SECONDS);
+
+export type FilterFormSchema = ReturnType<typeof makeFilterFormSchema>;
+export type FilterFormInput = z.input<FilterFormSchema>;
+export type FilterFormValues = z.output<FilterFormSchema>;

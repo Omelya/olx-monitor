@@ -4,6 +4,7 @@ import { cache } from "react";
 
 import { apiQuery } from "@/lib/api/server";
 import { DEFAULT_LIST_VIEW, type ListView, toListView } from "@/lib/listings/view";
+import { FALLBACK_MIN_CHECK_INTERVAL_SECONDS } from "@/lib/validation/filter";
 
 /** Профіль поточного користувача в тому обсязі, який потрібен інтерфейсу. */
 export interface AccountProfile {
@@ -12,6 +13,17 @@ export interface AccountProfile {
   emailVerifiedAt: string | null;
   /** Яким виглядом показувати списки оголошень — вибір людини з профілю. */
   listView: ListView;
+  /**
+   * Найчастіше, як **ця людина** може перевіряти фільтр, секунди — число її
+   * полиці (`free` — 3600, `paid` — 180).
+   *
+   * Береться саме з цього поля, а не тлумаченням `plan` на клієнті: полиць
+   * може стати більше, а числа платної живуть у конфізі бекенда й міняються
+   * без участі фронтенду.
+   */
+  minCheckIntervalSeconds: number;
+  /** Скільки фільтрів цій людині дозволено тримати увімкненими одночасно. */
+  maxActiveFilters: number;
 }
 
 /**
@@ -31,9 +43,25 @@ export const readMe = cache(async (): Promise<AccountProfile | null> => {
         email: result.data.email,
         emailVerifiedAt: result.data.email_verified_at ?? null,
         listView: toListView(result.data.list_view),
+        minCheckIntervalSeconds: result.data.min_check_interval_seconds,
+        maxActiveFilters: result.data.max_active_filters,
       }
     : null;
 });
+
+/**
+ * Мінімальний інтервал перевірки цієї людини — для форми фільтра.
+ *
+ * Непрочитаний профіль дає запасне число, ширше за обидві полиці
+ * (`FALLBACK_MIN_CHECK_INTERVAL_SECONDS`). Це та сама доктрина, що в
+ * `isEmailVerified()`: UI тут не межа безпеки — інтервал усе одно перевіряє
+ * бекенд, — тож із двох помилок краща та, що нікому нічого не забороняє
+ * дарма. Сховати від платної полиці її ж пресети через те, що `/me` не
+ * відповів, було б гірше: людина побачила б чужу полицю без пояснення.
+ */
+export async function readMinCheckInterval(): Promise<number> {
+  return (await readMe())?.minCheckIntervalSeconds ?? FALLBACK_MIN_CHECK_INTERVAL_SECONDS;
+}
 
 /** Пошта акаунта або `undefined`, якщо профіль не прочитався. */
 export async function readAccountEmail(): Promise<string | undefined> {
