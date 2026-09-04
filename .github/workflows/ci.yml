@@ -271,6 +271,136 @@ jobs:
       - name: node --test
         run: pnpm test
 
+  # ───────────────────────── api-schema-drift ─────────────────────────────
+  # `apps/web/src/lib/api/schema.d.ts` — ЗГЕНЕРОВАНИЙ файл (`pnpm generate:api`
+  # → openapi-typescript проти `/openapi.json`), але досі ніщо не звіряло
+  # закомічену версію з бекендом. Наслідок не гіпотетичний: типи наздоганяли
+  # тричі поспіль, причому втретє — усередині однієї хвилі, де задача-типів
+  # пройшла раніше за задачу-бекенд. Останній прогавлений — сьомий тип події
+  # `cheap_price`: він був у `app/models/enums.py`, а у фронтових типах його не
+  # було, тобто TypeScript вважав неможливим значення, яке API вже віддавав.
+  #
+  # Ловить це тільки машина: людина не помічає розбіжність, бо обидві сторони
+  # компілюються — просто одна з них бреше.
+  #
+  # ── Чому окремою джобою, а не кроком у web чи lint-api ──────────────────
+  # Крок потребує ОБОХ інструментаріїв одночасно: Python+uv (щоб побудувати
+  # спеку з `app.openapi()`) і Node+pnpm (щоб прогнати openapi-typescript та
+  # prettier). Жодна наявна джоба не має обох:
+  #   • `web` має pnpm, але не має uv/Python;
+  #   • `lint-api` має uv, але не має Node.
+  # Тобто варіанти були рівно три, і кожен щось коштує:
+  #   1. розширити `web` установкою uv+Python (~25 с) — але тоді гейт типів
+  #      висить на джобі, яка про бекенд нічого не знає, і будь-який її
+  #      таймаут/кеш-міс б'є по перевірці, що до фронтових лінтів не належить;
+  #   2. розширити `lint-api` установкою Node+pnpm+`pnpm install` (~40 с) —
+  #      те саме навпаки, і `lint-api` з гейта якості Python стає гібридом;
+  #   3. окрема джоба з обома тулчейнами.
+  # Обрано 3. Ціна чесна й невелика: зайвий `actions/checkout` (~3 с) і повний
+  # набір установок (uv + Python + pnpm + Node + `uv sync` + `pnpm install`,
+  # ~1.5 хв), але все це йде ПАРАЛЕЛЬНО з рештою джоб і критичний шлях CI не
+  # подовжує — а `test-e2e` поруч і так триває довше. Натомість джоба
+  # самодостатня: коли вона червона, зрозуміло, що саме зламано, без
+  # розбирання, чому впав фронтовий лінт. Той самий аргумент, що й у
+  # `docs-drift` («чому не кроком у lint-api»).
+  #
+  # ⚠️ База й Redis тут НЕ потрібні: `app.openapi()` будується з імпорту
+  # застосунку й у сховища не ходить (перевірено — генерація проходить на
+  # машині без піднятого compose). Тому й `services:` у джобі немає.
+  # `make generate-api` для цього не годиться — він ходить через
+  # `docker compose exec web`, тобто вимагає піднятого стека.
+  api-schema-drift:
+    name: api-schema-drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      - name: Встановити Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Встановити залежності api
+        working-directory: apps/api
+        run: uv sync --frozen
+
+      - name: Встановити pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/web/package.json
+
+      - name: Встановити Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Встановити залежності web
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+
+      # Генерація має бути ІДЕМПОТЕНТНОЮ, інакше цей гейт червонів би завжди й
+      # його б швидко вимкнули. Перевірено локально: два прогони поспіль дають
+      # байт-у-байт однаковий `schema.d.ts` (і однаковий `openapi.json`).
+      # Тримає це `prettier --write` усередині самого `generate:api`
+      # (apps/web/package.json) — тобто відформатований результат порівнюється
+      # з відформатованим файлом, і зайвого дифу від форматування не буде.
+      - name: schema.d.ts збігається з бекендом
+        run: |
+          set -euo pipefail
+
+          schema="apps/web/src/lib/api/schema.d.ts"
+          spec="$RUNNER_TEMP/openapi.json"
+
+          # Спека — з живого застосунку, а не з піднятого HTTP-сервера:
+          # `app.openapi()` рахує ту саму схему, що віддає `GET /openapi.json`,
+          # але без контейнера, порту й очікування health-check.
+          ( cd apps/api && uv run python -c \
+            'import json; from app.main import app; print(json.dumps(app.openapi()))' ) > "$spec"
+
+          # ⚠️ Порівнюємо з `HEAD` ЯВНО, і саме через збережену наперед копію,
+          # а не через `git diff` без аргументів. Причина знайдена мутаційною
+          # перевіркою й не є теоретичною: `generate:api` перезаписує файл НА
+          # МІСЦІ, тому будь-яка навмисна правка в робочому дереві затирається
+          # ще до порівняння. Якщо при цьому в індексі лежить уже правильний
+          # вміст (на раннері так не буває, локально — легко), `git diff`
+          # порівнює регенерат з індексом, бачить нуль і віддає зелене на
+          # зіпсованому дереві. Знімок committed-версії до перезапису робить
+          # перевірку незалежною від стану індексу.
+          committed="$RUNNER_TEMP/schema.committed.d.ts"
+          git show "HEAD:$schema" > "$committed"
+
+          ( cd apps/web && OPENAPI_URL="$spec" pnpm generate:api )
+
+          if diff -q "$committed" "$schema" > /dev/null; then
+            echo "OK: $schema збігається зі схемою, яку віддає бекенд"
+            exit 0
+          fi
+
+          # Спершу — картина того, що бачимо: коли джоба червона, це перше, на
+          # що дивиться людина. Обрізаємо до 200 рядків, щоб лог лишався
+          # читабельним: повний диф буває на тисячі рядків, а для розуміння
+          # «що саме розійшлось» вистачає початку.
+          # `--no-index` — бо порівнюються два файли, а не ревізії; він завжди
+          # виходить з кодом 1 на непорожньому дифі, тому `|| true` обов'язковий
+          # під `set -e`.
+          echo "▸ чим закомічений $schema відрізняється від бекенду:"
+          echo "    (ліворуч «---» — закомічене, праворуч «+++» — те, що дає бекенд)"
+          git --no-pager diff --no-index --stat -- "$committed" "$schema" | sed 's/^/    /' || true
+          echo
+          git --no-pager diff --no-index -- "$committed" "$schema" | head -n 200 | sed 's/^/    /' || true
+          echo "    (диф обрізано до 200 рядків; повний — командою нижче)"
+          echo
+
+          echo "::error::Закомічений $schema розійшовся зі схемою бекенду: у OpenAPI є те, чого немає у фронтових типах (або навпаки). Це не помилка цієї джоби — це протухлий згенерований файл, і TypeScript зараз бреше про форму відповідей API. Полагодити (Docker не потрібен, база не потрібна): cd apps/api && uv run python -c 'import json; from app.main import app; print(json.dumps(app.openapi()))' > /tmp/openapi.json && cd ../web && OPENAPI_URL=/tmp/openapi.json pnpm generate:api — і закоміть $schema разом зі змінами бекенду, що його спричинили."
+          exit 1
+
   lint-e2e:
     name: lint-e2e
     runs-on: ubuntu-latest

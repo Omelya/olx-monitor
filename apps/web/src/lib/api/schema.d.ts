@@ -852,7 +852,7 @@ export interface paths {
      *
      *     Сам рядок — це остання подія оголошення з усіма її подробицями. У ньому два зрізи одного оголошення: `listing` — яким воно є **зараз** (активне, знято чи заархівовано, за скільки продається), а `price_at_notification` — яким було **на момент сповіщення**. Прапорці `price_changed` і `description_changed` кажуть, чи розійшлися ці зрізи.
      *
-     *     Типів події шість, і `type` їх розрізняє. Від **фільтра**: `new_listing` — знайшов оголошення, `price_drop` — у вже надісланому впала ціна. Від **стеження** за окремим оголошенням: `price_change` (ціна змінилася в будь-який бік), `content_change` (заголовок або опис), `listing_removed` (зняли з OLX — перевіряємо ще якийсь час, скільки саме каже `removed_grace_period_seconds` у самому рядку) і `listing_restored` (повернулося за цей час).
+     *     Типів події сім, і `type` їх розрізняє. Від **фільтра**: `new_listing` — знайшов оголошення, `price_drop` — у вже надісланому впала ціна, `cheap_price` — ціна знайденого нижча за типову для його сегмента (подробиці — у `cheap_price`). Від **стеження** за окремим оголошенням: `price_change` (ціна змінилася в будь-який бік), `content_change` (заголовок або опис), `listing_removed` (зняли з OLX — перевіряємо ще якийсь час, скільки саме каже `removed_grace_period_seconds` у самому рядку) і `listing_restored` (повернулося за цей час).
      *
      *     У подій про ціну (`price_drop` і `price_change`) у рядку є блок `price_drop` з обома цінами — тими самими, що поїхали в канал. ⚠️ Тип події — це те, **про що ми сповістили**, а `price_changed` — те, що сталося з оголошенням **після** сповіщення й нікуди не надсилалося.
      *
@@ -2462,6 +2462,74 @@ export interface components {
       last_delivery?: components["schemas"]["ChannelDeliveryState"] | null;
     };
     /**
+     * NotificationCheapPrice
+     * @description Проти чого ціна виявилася низькою — усе, на чому стоїть це твердження.
+     *
+     *     Береться з самої події (`notifications.event_key`), а не з поточного стану
+     *     агрегатів: межі кошика пливуть із часом, а рядок історії має показувати те,
+     *     про що ми справді сповістили. Той самий принцип, що в
+     *     `NotificationPriceDrop`.
+     *
+     *     🔴 **Межі кошика доїжджають нерозмитими, і зводити їх в одне число не
+     *     можна.** `median_low` і `median_high` — це та точність, з якою медіана
+     *     відома (`app/services/price_aggregates.py`, `median_from_buckets`);
+     *     `(median_low + median_high) / 2` було б твердженням про точність, якої в
+     *     даних немає. Клієнт друкує обидві межі.
+     *
+     *     🔴 **`median_high: null` означає «і вище»**, а не «даних немає»: останній
+     *     кошик шкали не має стелі. Стану «даних немає» тут не буває взагалі —
+     *     подія без даних не створюється (`app/services/cheap_price.py`).
+     *
+     *     🔴 **`scope` показувати обов'язково.** «Дешевше за типову в Києві» і
+     *     «дешевше за типову по Україні» — твердження різної ваги, і надрукувати їх
+     *     однаково означало б ввести людину в оману.
+     * @example {
+     *       "currency": "UAH",
+     *       "median_high": "31622.78",
+     *       "median_low": "23713.74",
+     *       "percent": "24.1",
+     *       "price": "18000.00",
+     *       "scope": "city"
+     *     }
+     */
+    NotificationCheapPrice: {
+      /**
+       * Price
+       * @description Ціна оголошення — те, що порівнювали
+       * @example 18000.00
+       */
+      price: string;
+      /**
+       * Median Low
+       * @description Нижня межа кошика, у якому лежить медіана сегмента
+       * @example 23713.74
+       */
+      median_low: string;
+      /**
+       * Median High
+       * @description Верхня межа того самого кошика, **виключна**. `null` означає «і вище»: останній кошик шкали не має стелі. ⚠️ Це не «даних немає».
+       * @example 31622.78
+       */
+      median_high?: string | null;
+      /**
+       * Currency
+       * @description Валюта оголошення, вона ж валюта розподілу: валюти не зводяться, перерахунку за курсом немає.
+       * @example UAH
+       */
+      currency: string;
+      /**
+       * @description Наскільки широкий зріз довелося взяти, щоб набрати даних. Показувати обов'язково: «в Києві» і «по Україні» — різні за вагою твердження.
+       * @example city
+       */
+      scope: components["schemas"]["SegmentScope"];
+      /**
+       * Percent
+       * @description На скільки відсотків ціна нижча за `median_low`
+       * @example 24.1
+       */
+      percent: string;
+    };
+    /**
      * NotificationDeliveryRead
      * @description Що сталося з подією в одному конкретному каналі.
      *
@@ -2704,7 +2772,7 @@ export interface components {
        */
       created_at: string;
       /**
-       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)
+       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`), `cheap_price` — ціна знайденого помітно нижча за типову для його сегмента (подробиці — у `cheap_price`)
        * @example new_listing
        */
       type: components["schemas"]["NotificationType"];
@@ -2793,6 +2861,12 @@ export interface components {
       description_changed: boolean;
       /** @description Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` (падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
       price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
+      /**
+       * @description Проти чого ціна виявилася низькою. `null` для всіх подій, крім `cheap_price`.
+       *
+       *     🔴 Межі медіанного кошика приходять **обома** числами й зводити їх в одне не можна: кошик — це та точність, з якою медіана відома. `median_high: null` означає «і вище» (останній кошик шкали), а не «даних немає». `scope` показувати обов'язково — «в Києві» і «по Україні» різні за вагою.
+       */
+      cheap_price?: components["schemas"]["NotificationCheapPrice"] | null;
       /**
        * Removed Grace Period Seconds
        * @description Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра.
@@ -2992,7 +3066,7 @@ export interface components {
        */
       created_at: string;
       /**
-       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)
+       * @description Що сталося: `new_listing` — знайдено нове оголошення, `price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`), `cheap_price` — ціна знайденого помітно нижча за типову для його сегмента (подробиці — у `cheap_price`)
        * @example new_listing
        */
       type: components["schemas"]["NotificationType"];
@@ -3082,6 +3156,12 @@ export interface components {
       /** @description Про яку зміну ціни ми сповістили. `null` для всіх подій, крім `price_drop` (падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). ⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** сповіщення, а це — те, про що сповіщення й було. */
       price_drop?: components["schemas"]["NotificationPriceDrop"] | null;
       /**
+       * @description Проти чого ціна виявилася низькою. `null` для всіх подій, крім `cheap_price`.
+       *
+       *     🔴 Межі медіанного кошика приходять **обома** числами й зводити їх в одне не можна: кошик — це та точність, з якою медіана відома. `median_high: null` означає «і вище» (останній кошик шкали), а не «даних немає». `scope` показувати обов'язково — «в Києві» і «по Україні» різні за вагою.
+       */
+      cheap_price?: components["schemas"]["NotificationCheapPrice"] | null;
+      /**
        * Removed Grace Period Seconds
        * @description Скільки ще перевіряємо зняте оголошення, секунди. **Обчислюється при читанні з `REMOVED_GRACE_PERIOD`, у БД не зберігається** — як `warnings` у фільтра.
        *
@@ -3155,7 +3235,7 @@ export interface components {
      *     раз на фільтр, `price_drop` — на кожне падіння ціни, про яке варто написати
      *     (правила — в `app/services/price_drop.py`).
      *
-     *     Джерел події два, і типи між ними не перетинаються: перші два належать
+     *     Джерел події два, і типи між ними не перетинаються: перші **три** належать
      *     **фільтрам**, останні чотири — **стеженням** за окремим оголошенням
      *     (`listing_watches`). Рівно одне з двох джерел заповнене в кожному рядку —
      *     за цим стежить `CHECK (num_nonnulls(filter_id, watch_id) = 1)`.
@@ -3164,6 +3244,7 @@ export interface components {
     NotificationType:
       | "new_listing"
       | "price_drop"
+      | "cheap_price"
       | "price_change"
       | "content_change"
       | "listing_removed"
