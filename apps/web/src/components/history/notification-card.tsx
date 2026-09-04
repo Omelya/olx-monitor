@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import type {
   ChannelType,
   DeliveryStatus as DeliveryStatusValue,
+  NotificationCheapPrice,
   NotificationListingRead,
   NotificationPriceDrop,
   NotificationRead,
@@ -34,6 +35,7 @@ import type {
 } from "@/lib/api/types";
 import { formatMoney, plural, priceDirection } from "@/lib/format";
 import { listingStatusLabel } from "@/lib/listings/status";
+import { cheapPriceText } from "@/lib/notifications/cheap-price";
 import { eventBadgeText, type EventBadgeTone } from "@/lib/notifications/event-badge";
 import { CHANNELS_ROUTE, historyListingRoute, watchAnchor } from "@/lib/routes";
 import { formatGracePeriod } from "@/lib/watches/grace";
@@ -148,6 +150,7 @@ function EventBody({ item }: { item: HistoryItem }) {
   const version = item.version ?? null;
   const previous = item.previous ?? null;
   const drop = item.price_drop ?? null;
+  const cheap = item.cheap_price ?? null;
   const title = version?.title ?? listing.title;
   const priceNow = formatMoney(listing.price, listing.currency);
   const priceThen = formatMoney(item.price_at_notification, item.currency_at_notification);
@@ -243,6 +246,10 @@ function EventBody({ item }: { item: HistoryItem }) {
 
         {drop ? (
           <DropPrice drop={drop} />
+        ) : cheap ? (
+          // Подія про ринок, а не про час: «було» в неї немає й бути не може,
+          // натомість є те, проти чого ціна виявилася низькою.
+          <CheapPrice cheap={cheap} />
         ) : item.price_changed_here ? (
           // Ціну змінили саме тут, але окремої події про це не було
           // (`content_change` у стеження міняє й ціну теж). Обидва кінці —
@@ -268,8 +275,9 @@ function EventBody({ item }: { item: HistoryItem }) {
 
         {/*
           ⚠️ **Ціна тут одна, і це ціна події, а не сьогоднішня.** Блоків, які
-          можуть її показати, три, і вони взаємовиключні: `DropPrice` — коли
-          подія сама про зміну ціни й несе обидва числа; `VersionPrice` — коли
+          можуть її показати, чотири, і вони взаємовиключні: `DropPrice` — коли
+          подія сама про зміну ціни й несе обидва числа; `CheapPrice` — коли
+          подія порівнює ціну з ринком і несе власну; `VersionPrice` — коли
           ціну змінили в цій події, але події про це не було; і цей рядок —
           коли ціна в події просто стояла й нікуди не рухалася.
 
@@ -278,7 +286,7 @@ function EventBody({ item }: { item: HistoryItem }) {
           і рядок про подію тижневої давнини називав сьогоднішню ціну — саме
           через це історія й виглядала однаковою.
         */}
-        {drop || item.price_changed_here ? null : (
+        {drop || cheap || item.price_changed_here ? null : (
           <p className="text-sm font-medium">{priceThen ?? priceNow ?? "Ціну не вказано"}</p>
         )}
 
@@ -401,6 +409,47 @@ function DropPrice({ drop }: { drop: NotificationPriceDrop }) {
         </span>
       ) : null}
     </p>
+  );
+}
+
+/**
+ * «На скільки й проти чого» — подробиці події про низьку ціну.
+ *
+ * Форма навмисно та сама, що в `DropPrice` поруч: ціна великим, різниця
+ * кольоровим значком біля неї. Дві події в одній стрічці, показані по-різному,
+ * виглядали б із різних продуктів — а різняться вони не виглядом, а змістом:
+ * `price_drop` каже про **час** («було дорожче»), `cheap_price` — про **ринок**
+ * («дорожче в інших»). Тому замість закресленого «було» тут стоїть речення про
+ * типову ціну сегмента.
+ *
+ * 🔴 **Що тут ніколи не з'явиться** (те саме, що на сторінці оголошення, і з
+ * тих самих причин — §7.32): одне число замість двох меж кошика, прочерк
+ * замість «і вище» і мовчання про зріз. Увесь текст збирається в
+ * `lib/notifications/cheap-price.ts`, щоб бути під юніт-тестом; тут — сама
+ * лише розкладка.
+ *
+ * Смуги-кошика (`components/history/price-benchmark.tsx`) тут немає навмисно:
+ * у стрічці історії рядок мусить лишатися рядком, а не розростатися в блок на
+ * пів картки. Геометрія й так нічого не додає до двох меж, надрукованих
+ * словами.
+ */
+function CheapPrice({ cheap }: { cheap: NotificationCheapPrice }) {
+  const { price, benchmark, discount } = cheapPriceText(cheap);
+
+  return (
+    <div className="space-y-0.5">
+      <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="text-base font-semibold">{price ?? "ціну не вказано"}</span>
+        {discount === null ? null : (
+          <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+            {discount}
+          </span>
+        )}
+      </p>
+      {benchmark === null ? null : (
+        <p className="text-muted-foreground text-xs leading-relaxed">{benchmark}</p>
+      )}
+    </div>
   );
 }
 
