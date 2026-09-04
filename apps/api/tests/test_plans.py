@@ -20,6 +20,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
@@ -28,8 +30,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.models.user import DEFAULT_PLAN, PLANS, Plan
 from app.schemas.user import UserPlan
+from app.services import plans as plans_module
 from app.services.plans import (
     FREE_MAX_ACTIVE_FILTERS,
+    FREE_MAX_ACTIVE_WATCHES,
     FREE_MIN_CHECK_INTERVAL_SECONDS,
     PLAN_LIMITS,
     PlanLimits,
@@ -55,6 +59,19 @@ async def set_plan(session: AsyncSession, email: str, plan: Plan) -> None:
     )
     await session.commit()
     session.expire_all()
+
+
+@pytest.fixture
+def forget_warned_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Забути, про які полиці вже кричали в лог.
+
+    ⚠️ Обов'язкова, а не косметична: множина `_warned_plans` — **модульний**
+    стан, спільний на весь прогін. Без скидання порядок тестів вирішував би,
+    гучним буде перший рядок чи тихим, і тест «перший раз гучно» падав би
+    залежно від того, хто зачепив ту саму назву раніше. Той самий прийом, що
+    `fresh_warning` у `tests/test_delivery_composition.py`.
+    """
+    monkeypatch.setattr(plans_module, "_warned_plans", set())
 
 
 # ═══ 1. Словник полиць ═══════════════════════════════════════════════
@@ -107,6 +124,7 @@ def test_paid_plan_is_exactly_todays_global_limits() -> None:
 
     assert limits == PlanLimits(
         max_active_filters=settings.max_active_filters_per_user,
+        max_active_watches=settings.max_active_watches_per_user,
         min_check_interval_seconds=settings.min_check_interval_seconds,
     )
 
@@ -119,23 +137,27 @@ def test_paid_plan_follows_the_ceiling_when_it_moves(monkeypatch: pytest.MonkeyP
     зобов'язана зсунутись разом з нею.
     """
     monkeypatch.setattr(settings, "max_active_filters_per_user", 7)
+    monkeypatch.setattr(settings, "max_active_watches_per_user", 11)
     monkeypatch.setattr(settings, "min_check_interval_seconds", 900)
 
     limits = PlanLimits.resolve(Plan.PAID)
 
     assert limits.max_active_filters == 7
+    assert limits.max_active_watches == 11
     assert limits.min_check_interval_seconds == 900
 
 
-def test_free_plan_is_three_filters_and_an_hour() -> None:
+def test_free_plan_is_three_filters_seven_watches_and_an_hour() -> None:
     """Безкоштовна полиця — власні числа, не похідні від конфіга."""
     limits = PlanLimits.resolve(Plan.FREE)
 
     assert limits == PlanLimits(
         max_active_filters=FREE_MAX_ACTIVE_FILTERS,
+        max_active_watches=FREE_MAX_ACTIVE_WATCHES,
         min_check_interval_seconds=FREE_MIN_CHECK_INTERVAL_SECONDS,
     )
     assert limits.max_active_filters == 3
+    assert limits.max_active_watches == 7
     assert limits.min_check_interval_seconds == 3600
 
 
@@ -147,11 +169,13 @@ def test_free_plan_ignores_the_global_ceiling(monkeypatch: pytest.MonkeyPatch) -
     продукт вирішив віддавати.
     """
     monkeypatch.setattr(settings, "max_active_filters_per_user", 100)
+    monkeypatch.setattr(settings, "max_active_watches_per_user", 200)
     monkeypatch.setattr(settings, "min_check_interval_seconds", 5)
 
     limits = PlanLimits.resolve(Plan.FREE)
 
     assert limits.max_active_filters == FREE_MAX_ACTIVE_FILTERS
+    assert limits.max_active_watches == FREE_MAX_ACTIVE_WATCHES
     assert limits.min_check_interval_seconds == FREE_MIN_CHECK_INTERVAL_SECONDS
 
 
@@ -161,6 +185,7 @@ def test_free_is_slower_and_smaller_than_paid() -> None:
     paid = PlanLimits.resolve(Plan.PAID)
 
     assert free.max_active_filters < paid.max_active_filters
+    assert free.max_active_watches < paid.max_active_watches
     assert free.min_check_interval_seconds > paid.min_check_interval_seconds
 
 
@@ -177,6 +202,82 @@ def test_unknown_plan_falls_back_to_paid() -> None:
 def test_resolve_accepts_the_raw_column_value() -> None:
     """Колонка типізована як `str`, тож `resolve()` має розуміти рядок."""
     assert PlanLimits.resolve("free") == PlanLimits.resolve(Plan.FREE)
+
+
+def test_unknown_plan_leaves_a_trace(
+    forget_warned_plans: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """🔴 Fail-open — так, але не мовчки.
+
+    Борг №33 був не в самому рішенні віддати платні ліміти (воно свідоме й
+    обґрунтоване в докстрінгу `resolve()`), а в тому, що випадок не лишав
+    **жодного** сліду: одруківка `paid_` виглядала б як нормальна робота й не
+    була б помічена ніколи. Тут пінимо саме слід — і те, що назва полиці в
+    ньому названа, бо без неї рядок не веде до `UPDATE`, яким це лікується.
+    """
+    with caplog.at_level(logging.WARNING, logger=plans_module.logger.name):
+        limits = PlanLimits.resolve("paid_")
+
+    assert limits == PlanLimits.resolve(Plan.PAID), "поведінка не змінилася: ліміти платні"
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert "paid_" in caplog.text
+
+
+def test_known_plans_leave_no_trace(
+    forget_warned_plans: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Тиша за нормальної роботи — половина цінності сигналу.
+
+    Рядок, який пишеться й тоді, коли все гаразд, не є сигналом. Перевіряємо
+    обидві відомі полиці, і на рівні `DEBUG`: попередження не має ховатися
+    просто тому, що рівень лога вищий.
+    """
+    with caplog.at_level(logging.DEBUG, logger=plans_module.logger.name):
+        for plan in PLANS:
+            PlanLimits.resolve(plan)
+            PlanLimits.resolve(plan.value)
+
+    assert caplog.records == []
+
+
+def test_unknown_plan_shouts_once_then_whispers(
+    forget_warned_plans: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """🔴 Одна зіпсована полиця — один гучний рядок, а не тисячі однакових.
+
+    `resolve()` кличеться на **кожну** перевірку ліміту й на кожен `GET /me`,
+    тож рядок на виклик поховав би решту лога під собою — і сигнал, який
+    засмічує лог, вимикають разом з логом. Далі подія не зникає зовсім, а
+    йде в `debug`: на ввімкненому `DEBUG` має бути видно, що стан **ще діє**,
+    а не «колись був».
+    """
+    with caplog.at_level(logging.DEBUG, logger=plans_module.logger.name):
+        PlanLimits.resolve("paid_")
+        first = [record.levelno for record in caplog.records]
+        caplog.clear()
+        PlanLimits.resolve("paid_")
+        PlanLimits.resolve("paid_")
+        rest = [record.levelno for record in caplog.records]
+
+    assert first == [logging.WARNING]
+    assert rest == [logging.DEBUG, logging.DEBUG]
+
+
+def test_each_typo_gets_its_own_shout(
+    forget_warned_plans: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Друга одруківка не ховається за першою.
+
+    Саме тому глушник — множина назв, а не один прапорець: `paid_` і `pald` —
+    це дві різні поламані правки БД, і мовчання про другу означало б, що її
+    полагодять лише випадково.
+    """
+    with caplog.at_level(logging.WARNING, logger=plans_module.logger.name):
+        PlanLimits.resolve("paid_")
+        PlanLimits.resolve("pald")
+
+    assert [record.levelno for record in caplog.records] == [logging.WARNING] * 2
+    assert "pald" in caplog.text
 
 
 # ═══ 3. Полиця в базі: наявні користувачі нічого не втрачають ═════════
@@ -201,6 +302,7 @@ async def test_existing_user_keeps_exactly_the_limits_they_had(
 
     limits = PlanLimits.resolve(plan)
     assert limits.max_active_filters == settings.max_active_filters_per_user == 20
+    assert limits.max_active_watches == settings.max_active_watches_per_user == 50
     assert limits.min_check_interval_seconds == settings.min_check_interval_seconds == 180
 
 
@@ -416,10 +518,20 @@ async def test_paid_user_still_gets_twenty_filters_and_three_minutes(
 
 
 @pytest.mark.parametrize(
-    ("plan", "expected_filters", "expected_interval"),
+    ("plan", "expected_filters", "expected_watches", "expected_interval"),
     [
-        (Plan.PAID, settings.max_active_filters_per_user, settings.min_check_interval_seconds),
-        (Plan.FREE, FREE_MAX_ACTIVE_FILTERS, FREE_MIN_CHECK_INTERVAL_SECONDS),
+        (
+            Plan.PAID,
+            settings.max_active_filters_per_user,
+            settings.max_active_watches_per_user,
+            settings.min_check_interval_seconds,
+        ),
+        (
+            Plan.FREE,
+            FREE_MAX_ACTIVE_FILTERS,
+            FREE_MAX_ACTIVE_WATCHES,
+            FREE_MIN_CHECK_INTERVAL_SECONDS,
+        ),
     ],
 )
 async def test_profile_tells_the_truth_about_your_own_shelf(
@@ -427,6 +539,7 @@ async def test_profile_tells_the_truth_about_your_own_shelf(
     db_session: AsyncSession,
     plan: Plan,
     expected_filters: int,
+    expected_watches: int,
     expected_interval: int,
 ) -> None:
     """`GET /me` віддає числа **цієї** людини, а не глобальні.
@@ -445,6 +558,7 @@ async def test_profile_tells_the_truth_about_your_own_shelf(
     body = response.json()
     assert body["plan"] == plan.value
     assert body["max_active_filters"] == expected_filters
+    assert body["max_active_watches"] == expected_watches
     assert body["min_check_interval_seconds"] == expected_interval
 
 
@@ -458,8 +572,10 @@ async def test_profile_limits_follow_the_ceiling_when_it_moves(
     """
     tokens = await create_user_with_tokens(client, "plan-ceiling@example.com")
     monkeypatch.setattr(settings, "max_active_filters_per_user", 7)
+    monkeypatch.setattr(settings, "max_active_watches_per_user", 11)
     monkeypatch.setattr(settings, "min_check_interval_seconds", 42)
 
     body = (await client.get("/me", headers=auth_headers(tokens["access_token"]))).json()
 
     assert (body["max_active_filters"], body["min_check_interval_seconds"]) == (7, 42)
+    assert body["max_active_watches"] == 11

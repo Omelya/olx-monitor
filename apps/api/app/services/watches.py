@@ -17,6 +17,12 @@
 
 ## CRUD (`WatchService`)
 
+**Ліміт активних стежень — потарифний** і читається з полиці власника
+(`PlanLimits.resolve()`, `app/services/plans.py`), а не з глобального
+`settings.max_active_watches_per_user`, який лишився **стелею платної полиці**.
+Полицю сервіс дістає сам, за `user_id` (`_limits_for()`), тому сигнатури не
+змінилися жодною — рівно як це зробили фільтри.
+
 Головне правило те саме, що у `app/services/filters.py`: **жоден метод не
 приймає просто `watch_id`** — лише пару `(user_id, watch_id)`, і власник
 входить у `WHERE` кожного запиту, а не перевіряється `if`-ом після вибірки.
@@ -160,6 +166,7 @@ from app.models import (
     User,
     WatchStatus,
 )
+from app.models.user import DEFAULT_PLAN
 from app.notifications import Price, prices_comparable
 from app.olx import (
     Offer,
@@ -172,6 +179,7 @@ from app.olx import (
 )
 from app.schemas.watch import CARD_PHOTO_SIZE, WatchCreate, WatchListing, WatchRead, WatchUpdate
 from app.services.listings import ListingStore, StoredListing
+from app.services.plans import PlanLimits
 from app.services.price_drop import ARROW
 from app.services.tracking import CheckCooldown, OfferChecker, RequestGate
 
@@ -495,6 +503,15 @@ class WatchService:
         if not any(notify.values()):
             raise WatchSilentError
 
+        # Ввімкнення призупиненого стеження займає слот, тож і перевіряється як
+        # створення — інакше «призупинити → створити нове → ввімкнути назад» був
+        # би обхідним шляхом повз полицю. Умова саме `було вимкнене → стає
+        # ввімкненим`, а не просто `is_active`: інакше редагування вже активного
+        # стеження впиралося б у власний же слот (той самий доказ, що у фільтрів,
+        # `FilterService.update()`).
+        if changes.get("is_active") and not watch.is_active:
+            await self._ensure_slot(user_id)
+
         for field, value in changes.items():
             setattr(watch, field, value)
 
@@ -550,8 +567,23 @@ class WatchService:
         )
         return int(total or 0)
 
+    async def _limits_for(self, user_id: int) -> PlanLimits:
+        """Числа полиці, на якій сидить власник.
+
+        Копія `FilterService._limits_for()` за формою й за причинами: окремий
+        запит саме за колонкою `plan`, а не `select(User)`, бо сервісу потрібне
+        одне поле, а тягнути весь рядок означало б покласти користувача в
+        identity map сесії й потім гадати, свіжий він там чи ні.
+
+        `None` (користувача не існує) розбирати окремо не треба: сюди ходять
+        лише з-під автентифікації, а `resolve()` на невідомому значенні
+        fail-open повертає `paid`, тобто «як досі».
+        """
+        plan = await self._session.scalar(select(User.plan).where(User.id == user_id))
+        return PlanLimits.resolve(plan or DEFAULT_PLAN)
+
     async def _ensure_slot(self, user_id: int) -> None:
-        limit = settings.max_active_watches_per_user
+        limit = (await self._limits_for(user_id)).max_active_watches
         if await self.count_active(user_id) >= limit:
             raise WatchLimitError(limit)
 

@@ -76,8 +76,9 @@ class UserRead(BaseModel):
     plan: UserPlan = Field(
         default=DEFAULT_PLAN.value,
         description=(
-            "Полиця: `free` — 3 фільтри, перевірка не частіше ніж раз на годину; "
-            "`paid` — 20 фільтрів і 3 хвилини. Змінюється поки що лише вручну в БД: "
+            "Полиця: `free` — 3 фільтри, 7 стежень, перевірка не частіше ніж раз на "
+            "годину; `paid` — 20 фільтрів, 50 стежень і 3 хвилини. Змінюється поки що "
+            "лише вручну в БД: "
             "оплати в сервісі ще немає. Самі числа — в полях нижче, і брати "
             "їх треба звідти, а не тлумачити назву полиці на клієнті."
         ),
@@ -89,6 +90,14 @@ class UserRead(BaseModel):
             "Вимкнені не рахуються. Перевищення — `409 active_filter_limit_reached`."
         ),
         examples=[20],
+    )
+    max_active_watches: int = Field(
+        description=(
+            "Скільки стежень за окремими оголошеннями **цій людині** дозволено тримати "
+            "увімкненими одночасно. Призупинені не рахуються. Перевищення — "
+            "`409 watch_limit_reached`, і воно ж на ввімкнення призупиненого."
+        ),
+        examples=[50],
     )
     min_check_interval_seconds: int = Field(
         description=(
@@ -106,9 +115,9 @@ class UserRead(BaseModel):
         """Профіль разом із числами полиці.
 
         🔴 Обов'язковий шлях побудови `UserRead`: `model_validate(user)` тут не
-        спрацює — `max_active_filters` і `min_check_interval_seconds` не є
-        колонками, вони **обчислюються** з `plan` (`PlanLimits.resolve()`), і
-        модель їх не має.
+        спрацює — `max_active_filters`, `max_active_watches` і
+        `min_check_interval_seconds` не є колонками, вони **обчислюються** з
+        `plan` (`PlanLimits.resolve()`), і модель їх не має.
 
         Числа лежать у профілі, а не в окремому `GET /me/limits`, з тієї ж
         причини, з якої `plan` лежить тут: клієнт і так тягне профіль на
@@ -136,6 +145,7 @@ class UserRead(BaseModel):
             list_view=cast(ListView, user.list_view),
             plan=cast(UserPlan, user.plan),
             max_active_filters=limits.max_active_filters,
+            max_active_watches=limits.max_active_watches,
             min_check_interval_seconds=limits.min_check_interval_seconds,
             created_at=user.created_at,
         )
