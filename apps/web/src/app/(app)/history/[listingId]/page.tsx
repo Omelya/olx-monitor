@@ -5,9 +5,11 @@ import { notFound } from "next/navigation";
 
 import { ApiErrorState } from "@/components/api-error-state";
 import { NotificationEventCard } from "@/components/history/notification-card";
+import { PriceBenchmark } from "@/components/history/price-benchmark";
 import { RetentionNotice } from "@/components/history/retention-notice";
 import { Badge } from "@/components/ui/badge";
 import { formatMoney, plural } from "@/lib/format";
+import { readListingPriceBenchmark } from "@/lib/listings/data";
 import { listingStatusLabel } from "@/lib/listings/status";
 import { listListingNotifications } from "@/lib/notifications/data";
 import { HISTORY_ROUTE } from "@/lib/routes";
@@ -48,7 +50,12 @@ export default async function ListingHistoryPage({
     notFound();
   }
 
-  const page = await listListingNotifications(id);
+  // Бенчмарк їде в тому ж `Promise.all`, що й історія: це два незалежні
+  // читання однієї сторінки, і послідовно вони лише додали б їй затримки.
+  const [page, benchmark] = await Promise.all([
+    listListingNotifications(id),
+    readListingPriceBenchmark(id),
+  ]);
   if (!page.ok) {
     if (page.failure.status === 404) {
       notFound();
@@ -99,6 +106,14 @@ export default async function ListingHistoryPage({
           <Badge variant={status.variant}>{status.label}</Badge>
           <span className="text-sm font-medium">{price ?? "Ціну не вказано"}</span>
         </div>
+
+        {/*
+          Бенчмарк — доповнення до ціни, а не сама сторінка. Якщо він не
+          приїхав, історія все одно має відкритися, тому помилка тут ковтається
+          мовчки: «Порівняти нема з чим» від сервісу — це відповідь, а збій
+          мережі — ні, і видавати одне за одне не можна.
+        */}
+        {benchmark.ok ? <PriceBenchmark benchmark={benchmark.data} /> : null}
 
         <p className="text-muted-foreground text-sm">
           {total} {plural(total, "подія", "події", "подій")} — найновіші згори.
