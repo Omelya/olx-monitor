@@ -1,3 +1,4 @@
+import type { LucideIcon } from "lucide-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -10,6 +11,7 @@ import {
   LayersIcon,
   MailIcon,
   PencilLineIcon,
+  PiggyBankIcon,
   RotateCcwIcon,
   SendIcon,
   TrendingDownIcon,
@@ -27,10 +29,12 @@ import type {
   NotificationPriceDrop,
   NotificationRead,
   NotificationSourceRef,
+  NotificationType,
   NotificationVersion,
 } from "@/lib/api/types";
 import { formatMoney, plural, priceDirection } from "@/lib/format";
 import { listingStatusLabel } from "@/lib/listings/status";
+import { eventBadgeText, type EventBadgeTone } from "@/lib/notifications/event-badge";
 import { CHANNELS_ROUTE, historyListingRoute, watchAnchor } from "@/lib/routes";
 import { formatGracePeriod } from "@/lib/watches/grace";
 
@@ -286,85 +290,76 @@ function EventBody({ item }: { item: HistoryItem }) {
   );
 }
 
+/** Класи бейджа під кожен тон. `Record`, бо тон приходить із чистого модуля. */
+const TONE_CLASSES: Record<EventBadgeTone, string> = {
+  neutral: "",
+  good: "gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500",
+  warn: "gap-1 border-transparent bg-amber-600 text-white dark:bg-amber-500",
+  bad: "gap-1",
+  info: "gap-1 border-transparent bg-sky-600 text-white dark:bg-sky-500",
+  outline: "gap-1",
+  highlight: "gap-1 border-transparent bg-violet-600 text-white dark:bg-violet-500",
+};
+
+/**
+ * Значок під кожен тип події. `Record`, а не `switch` — і це головне тут.
+ *
+ * Іконки лежать окремо від підписів (`lib/notifications/event-badge.ts`) з
+ * однієї причини: `lucide-react` не можна затягнути в чистий модуль, який
+ * тестує `node --test`. Повнота від цього не страждає — обидва словники
+ * ключовані одним і тим самим об'єднанням, тож новий тип події ламає збірку
+ * двічі.
+ *
+ * `null` — тип, якому іконка не потрібна: у «знайдено нове» значок сірий і без
+ * іконки навмисно, бо це переважна більшість історії, і підписувати кожен
+ * рядок яскраво означало б утопити в шумі ті кілька, які справді інші.
+ */
+const TYPE_ICONS: Record<NotificationType, LucideIcon | null> = {
+  new_listing: null,
+  price_drop: TrendingDownIcon,
+  cheap_price: PiggyBankIcon,
+  price_change: TrendingDownIcon,
+  content_change: PencilLineIcon,
+  listing_removed: CircleSlashIcon,
+  listing_restored: RotateCcwIcon,
+};
+
 /**
  * Про що було сповіщення.
  *
- * ⚠️ **Тип розбирається переліком, а не через «усе, що не `price_drop`».**
- * Саме такий здогад тут і стояв: чотири типи подій стеження малювалися як
- * «Знайдено нове», тобто історія брехала про кожну з них — «оголошення знято»
- * виглядало як знахідка. Тому `switch` із явним `default`: новий тип події
- * має або отримати свій значок, або впасти в очі як неописаний, а не тихо
- * прикинутися новинкою.
+ * 🔴 **Тип розбирається `Record`-ом по всьому об'єднанню, і це не стиль, а
+ * гейт.** Тут двічі сталася та сама помилка. Спершу чотири типи подій стеження
+ * малювалися як «Знайдено нове» — історія брехала про кожну з них, і
+ * «оголошення знято» виглядало як знахідка. Полагодили це `switch`-ем із
+ * `default`, а над ним стояв коментар, що новий тип тепер «впаде в очі як
+ * неописаний».
  *
- * У «знайдено нове» значок сірий і без іконки навмисно: це переважна більшість
- * історії, і підписувати кожен рядок яскраво означало б утопити в шумі ті
- * кілька, які справді інші.
+ * **Не падав.** `default:` повертав валідний гарний бейдж «Знайдено нове», тож
+ * восьмий тип не впадав в очі, а рівно навпаки — прикидався новинкою. Саме так
+ * тут опинився `cheap_price`. Тому `default`-у більше немає: підписи й іконки
+ * лежать у двох `Record<NotificationType, …>`, і пропущений член об'єднання
+ * ламає `pnpm typecheck`, а не чекає, поки хтось прочитає докстрінг.
+ *
+ * Текст бейджів живе в `lib/notifications/event-badge.ts` — там він під
+ * тестом, бо `node --test` React не піднімає.
  */
 function EventBadge({ item }: { item: HistoryItem }) {
-  switch (item.type) {
-    case "price_drop":
-      return (
-        <Badge className="gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500">
-          <TrendingDownIcon aria-hidden data-icon="inline-start" />
-          Ціна впала
-        </Badge>
-      );
-    case "price_change":
-      // Напрямок несе сама подія (`price_drop` у відповіді), а не поточна ціна:
-      // поки подія стояла в черзі, оголошення могло змінитися ще раз.
-      return <PriceChangeBadge item={item} />;
-    case "content_change":
-      return (
-        <Badge variant="outline" className="gap-1">
-          <PencilLineIcon aria-hidden data-icon="inline-start" />
-          Опис змінено
-        </Badge>
-      );
-    case "listing_removed":
-      return (
-        <Badge variant="destructive" className="gap-1">
-          <CircleSlashIcon aria-hidden data-icon="inline-start" />
-          Оголошення знято
-        </Badge>
-      );
-    case "listing_restored":
-      return (
-        <Badge className="gap-1 border-transparent bg-sky-600 text-white dark:bg-sky-500">
-          <RotateCcwIcon aria-hidden data-icon="inline-start" />
-          Оголошення повернулося
-        </Badge>
-      );
-    default:
-      return <Badge variant="secondary">Знайдено нове</Badge>;
-  }
-}
+  // Напрямок несе сама подія (`price_drop` у відповіді), а не поточна ціна:
+  // поки подія стояла в черзі, оголошення могло змінитися ще раз. Ключ не
+  // прочитався — лишається нейтральне «Ціна змінилася», а не вигаданий напрямок.
+  const shift = item.type === "price_change" ? (item.price_drop ?? null) : null;
+  const rose = shift === null ? null : Number(shift.now) > Number(shift.was);
 
-/**
- * «Ціна змінилася» у стеження — на відміну від `price_drop`, у будь-який бік.
- *
- * Напрямок береться з `price_drop` **самої події** (обидві ціни приходять із
- * `event_key`), а не з розбіжності зрізів: подія могла постояти в черзі, і
- * значок має відповідати тому, що поїхало в Telegram. Ключ не прочитався —
- * лишається нейтральне «Ціна змінилася», а не вигаданий напрямок.
- */
-function PriceChangeBadge({ item }: { item: HistoryItem }) {
-  const shift = item.price_drop ?? null;
-  const rose = shift !== null && Number(shift.now) > Number(shift.was);
+  const { label, tone } = eventBadgeText(item.type, rose);
+  const Icon = rose === true ? TrendingUpIcon : TYPE_ICONS[item.type];
 
   return (
     <Badge
-      className={
-        rose
-          ? "gap-1 border-transparent bg-amber-600 text-white dark:bg-amber-500"
-          : "gap-1 border-transparent bg-emerald-600 text-white dark:bg-emerald-500"
-      }
+      variant={tone === "neutral" ? "secondary" : tone === "bad" ? "destructive" : undefined}
+      className={TONE_CLASSES[tone] || undefined}
     >
-      {rose ? (
-        <TrendingUpIcon aria-hidden data-icon="inline-start" />
-      ) : (
-        <TrendingDownIcon aria-hidden data-icon="inline-start" />
-      )}
-      {shift === null ? "Ціна змінилася" : rose ? "Ціна зросла" : "Ціна впала"}
+      {Icon === null ? null : <Icon aria-hidden data-icon="inline-start" />}
+      {label}
     </Badge>
   );
 }

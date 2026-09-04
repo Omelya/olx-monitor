@@ -100,10 +100,9 @@ from app.models import (
     NotificationChannel,
     NotificationDelivery,
     NotificationSourceKind,
-    NotificationType,
     User,
 )
-from app.notifications import PriceShift
+from app.notifications import PriceShift, event_detail
 from app.services.channels import ChannelService
 from app.services.cheap_price import CheapPrice
 from app.services.price_drop import PriceDrop
@@ -686,7 +685,7 @@ def _price_drop(notification: Notification) -> PriceDrop | None:
     Нечитабельний ключ — не привід не доставити: повідомлення піде як звичайне,
     а рядок у лозі покаже, що саме зламалося.
     """
-    if notification.type is not NotificationType.PRICE_DROP:
+    if event_detail(notification.type) != "price_drop":
         return None
     drop = PriceDrop.parse(notification.event_key)
     if drop is None:
@@ -710,7 +709,7 @@ def _price_shift(notification: Notification) -> PriceShift | None:
     покаже, що саме зламалося. Мовчазна втрата сповіщення коштувала б людині
     більше, ніж повідомлення без цінового блоку.
     """
-    if notification.type is not NotificationType.PRICE_CHANGE:
+    if event_detail(notification.type) != "price_shift":
         return None
     shift = PriceShift.parse(notification.event_key)
     if shift is None:
@@ -735,8 +734,13 @@ def _cheap_price(notification: Notification) -> CheapPrice | None:
     Нечитабельний ключ — **не привід не доставити**: повідомлення піде в
     загальному вигляді (без блоку порівняння), а рядок у лозі покаже, що саме
     зламалося. Мовчазна втрата сповіщення коштувала б людині більше.
+
+    ⚠️ Свій тип ця функція більше не називає сама: яка подія який блок несе —
+    вирішує `event_detail()` (`app/notifications/events.py`), і саме там стоїть
+    гейт повноти. Три власні `if`-и на три функції не мали жодного місця, де
+    було б видно нерозібраний тип.
     """
-    if notification.type is not NotificationType.CHEAP_PRICE:
+    if event_detail(notification.type) != "cheap_price":
         return None
     cheap = CheapPrice.parse(notification.event_key)
     if cheap is None:

@@ -53,7 +53,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Final
+from typing import Final, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -620,6 +620,52 @@ class NotificationRead(BaseModel):
         ),
         examples=[REMOVED_GRACE_PERIOD_SECONDS],
     )
+
+
+def _check_detail_fields_complete() -> None:
+    """Гейт повноти контракту: кожен тип події названий у полях `NotificationRead`.
+
+    🔴 **Тут немає жодного `if` по типу події — і саме тому гейт потрібен
+    окремий.** Схема декларативна: тип події приїжджає полем `type`, а
+    подробиці лежать у полях, чий опис обіцяє «`null` для всіх подій, крім
+    X». Обіцянка ця тримається виключно на тому, що хтось прочитав опис:
+    восьмий тип події не змінив би тут **нічого**, а `type` мовчки почав би
+    віддавати значення, про яке в контракті не написано ні слова. Рівно так
+    у документованій сімці колись бракувало опису `cheap_price`.
+
+    Тому перелік «тип → поле з подробицями» стоїть явно й розбирається
+    `match`-ем **без** `case _`: при `warn_unreachable = true` mypy доводить,
+    що названі всі члени `NotificationType`, і новий тип падає на `mypy
+    --strict` — тобто автор нового типу мусить сюди прийти й вирішити, чи
+    потрібне йому власне поле подробиць і що написати в описі `type`.
+
+    ⚠️ **Імпорту тут немає навмисно**: `app/schemas/*` не може тягнути
+    `app.services.*` на рівні модуля (цикл падає аж при завантаженні
+    `tests/conftest.py`), а дублювати сюди `event_detail` означало б завести
+    другий діалект того самого переліку. Тому перевірка локальна й перевіряє
+    рівно те, що є в цьому файлі, — назви полів контракту.
+
+    Функція не викликається ніде й не повинна: її робота вся відбувається в
+    mypy. `# pragma: no cover` — саме тому.
+    """
+    for type_ in NotificationType:  # pragma: no cover — працює лише в mypy
+        match type_:
+            case NotificationType.PRICE_DROP | NotificationType.PRICE_CHANGE:
+                assert "price_drop" in NotificationRead.model_fields
+            case NotificationType.CHEAP_PRICE:
+                assert "cheap_price" in NotificationRead.model_fields
+            case NotificationType.LISTING_REMOVED:
+                assert "removed_grace_period_seconds" in NotificationRead.model_fields
+            case (
+                NotificationType.NEW_LISTING
+                | NotificationType.CONTENT_CHANGE
+                | NotificationType.LISTING_RESTORED
+            ):
+                # Подробиць у контракті не мають: подія вичерпується власним
+                # типом плюс спільними полями рядка.
+                pass
+            case _:
+                assert_never(type_)
 
 
 class NotificationListingRead(NotificationRead):

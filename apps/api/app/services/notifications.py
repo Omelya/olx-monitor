@@ -145,7 +145,7 @@ from app.models import (
     NotificationSourceKind,
     NotificationType,
 )
-from app.notifications import PriceShift
+from app.notifications import PriceShift, event_detail
 from app.olx import render_photo_url
 from app.schemas.notification import (
     CARD_PHOTO_SIZE,
@@ -917,7 +917,8 @@ def _price_drop(
     `PriceShift`, а не `PriceDrop` (чому типів два — у докстрінгу
     `app/notifications/events.py`).
     """
-    if notification_type is NotificationType.PRICE_DROP:
+    detail = event_detail(notification_type)
+    if detail == "price_drop":
         drop = PriceDrop.parse(event_key)
         if drop is None:
             return None
@@ -929,7 +930,7 @@ def _price_drop(
             percent=drop.percent,
         )
 
-    if notification_type is NotificationType.PRICE_CHANGE:
+    if detail == "price_shift":
         shift = PriceShift.parse(event_key)
         if shift is None:
             return None
@@ -964,8 +965,13 @@ def _cheap_price(
 
     Ключ, який не читається (створений старішим кодом або руками), — не привід
     зламати сторінку: подія лишається в історії без подробиць.
+
+    ⚠️ Свій тип ця функція більше не називає сама: яка подія який блок несе —
+    вирішує `event_detail()` (`app/notifications/events.py`), і саме там стоїть
+    гейт повноти. Він же й тримає цю пару однаковою з доставкою: обидві сторони
+    питають один перелік, а не два власні.
     """
-    if notification_type is not NotificationType.CHEAP_PRICE:
+    if event_detail(notification_type) != "cheap_price":
         return None
     cheap = CheapPrice.parse(event_key)
     if cheap is None:
