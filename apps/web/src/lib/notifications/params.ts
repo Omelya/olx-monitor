@@ -42,26 +42,42 @@ export interface HistoryQuery {
 
 export type SearchParams = Record<string, string | string[] | undefined>;
 
-const TYPES = [
-  "new_listing",
-  "price_drop",
-  "price_change",
-  "content_change",
-  "listing_removed",
-  "listing_restored",
-] as const satisfies NotificationType[];
-// ⚠️ Перелік мусить лишатися **повним**, а `satisfies` цього не стереже: він
-// перевіряє лише те, що кожен член належить об'єднанню, а не те, що всі члени
-// на місці. Саме так звідси й випав `archived` — `?listing_status=archived`
-// мовчки відкидався й показував повну історію замість архівної.
-const LISTING_STATUSES = [
-  "active",
-  "removed",
-  "archived",
-  "unknown",
-] as const satisfies ListingStatus[];
-const CHANGES = ["any", "price", "description"] as const satisfies ListingChange[];
-const DELIVERY_STATUSES = ["pending", "sent", "failed"] as const satisfies DeliveryStatus[];
+/**
+ * Перелік дозволених значень з **повного** словника по об'єднанню.
+ *
+ * 🔴 **`Record<T, true>`, а не `as const satisfies T[]` — і різниця тут не
+ * стилістична: перше гейт, друге коментар.** `satisfies` перевіряє лише те, що
+ * кожен елемент масиву **належить** до об'єднання, і мовчить про те, чи всі
+ * члени на місці. Саме через це звідси одного разу вже випав `archived` —
+ * `?listing_status=archived` тихо відкидався й показував повну історію замість
+ * архівної, — а потім так само випав `cheap_price` у `TYPES`, і фільтр історії
+ * за новим типом події не працював, нічого про це не кажучи.
+ *
+ * Тепер новий член об'єднання ламає `pnpm typecheck` тут-таки: у `Record`
+ * бракуватиме ключа. Той самий прийом, що в `lib/listings/benchmark.ts` і в
+ * `lib/notifications/event-badge.ts`.
+ */
+function allOf<T extends string>(members: Record<T, true>): readonly T[] {
+  return Object.keys(members) as T[];
+}
+
+const TYPES = allOf<NotificationType>({
+  new_listing: true,
+  price_drop: true,
+  cheap_price: true,
+  price_change: true,
+  content_change: true,
+  listing_removed: true,
+  listing_restored: true,
+});
+const LISTING_STATUSES = allOf<ListingStatus>({
+  active: true,
+  removed: true,
+  archived: true,
+  unknown: true,
+});
+const CHANGES = allOf<ListingChange>({ any: true, price: true, description: true });
+const DELIVERY_STATUSES = allOf<DeliveryStatus>({ pending: true, sent: true, failed: true });
 
 export const EMPTY_QUERY: HistoryQuery = {
   filterId: null,
@@ -180,6 +196,20 @@ export const HISTORY_VIEWS: readonly HistoryView[] = [
     id: "price_drop",
     label: "Ціна впала",
     type: "price_drop",
+    listingStatus: null,
+    changed: null,
+    deliveryStatus: null,
+  },
+  {
+    // ⚠️ Стоїть одразу за «Ціна впала» навмисно, і підпис відрізняється не
+    // словом, а **предметом**: «впала» — це зміна в часі (у надісланому
+    // оголошенні подешевшало), «дешевше за типову» — порівняння з ринком у
+    // момент знахідки. Назвати цей зріз «Вигідні» чи «Ціна нижча» означало б
+    // сплутати його з сусіднім, а це рівно та помилка, через яку історія вже
+    // одного разу брехала про власні події.
+    id: "cheap_price",
+    label: "Дешевше за типову",
+    type: "cheap_price",
     listingStatus: null,
     changed: null,
     deliveryStatus: null,

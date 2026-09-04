@@ -31,7 +31,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Final
+from typing import Final, Literal, assert_never
 
 from app.models import REMOVED_GRACE_PERIOD, NotificationType
 from app.notifications.content import format_amount, format_percent
@@ -202,23 +202,34 @@ def _side(raw: str, shared: str | None) -> Price:
 
 
 def is_watch_event(type_: NotificationType) -> bool:
-    """Чи це подія стеження — на відміну від двох подій фільтра.
+    """Чи це подія стеження — на відміну від трьох подій фільтра.
 
     Питання ставиться переліком, а не «усе, що не `new_listing`»: саме такий
     здогад у задачі 556 змусив історію малювати «Знайдено нове» на всьому
     підряд, включно з подіями, яких тоді ще не існувало.
+
+    🔴 **Перелік звіряється з enum'ом механічно, а не обіцянкою в коментарі.**
+    Тут стоїть `match` **без** `case _`: при `warn_unreachable = true` mypy
+    доводить, що розібрані всі члени, і восьмий тип події зламає `mypy
+    --strict` рівно тут, а не мовчки поїде у «не стеження». Обраний саме
+    `match`, а не словник із перевіркою на імпорті: помилка потрібна на етапі
+    перевірки типів, а не при завантаженні модуля в проді, і читається розбір
+    як таблиця «тип → джерело» — те, чим він і є.
     """
-    return type_ in _WATCH_EVENTS
-
-
-_WATCH_EVENTS: Final = frozenset(
-    {
-        NotificationType.PRICE_CHANGE,
-        NotificationType.CONTENT_CHANGE,
-        NotificationType.LISTING_REMOVED,
-        NotificationType.LISTING_RESTORED,
-    }
-)
+    match type_:
+        case (
+            NotificationType.PRICE_CHANGE
+            | NotificationType.CONTENT_CHANGE
+            | NotificationType.LISTING_REMOVED
+            | NotificationType.LISTING_RESTORED
+        ):
+            return True
+        case (
+            NotificationType.NEW_LISTING
+            | NotificationType.PRICE_DROP
+            | NotificationType.CHEAP_PRICE
+        ):
+            return False
 
 
 def format_grace_period() -> str:
@@ -251,22 +262,72 @@ def _declension(count: int, one: str, few: str, many: str) -> str:
     return many
 
 
-#: Що сказати про кожну подію стеження — одним рядком, без розмітки.
+#: Позначка й підпис кожної події — одним рядком, без розмітки.
 #:
 #: ⚠️ Позначки тут навмисно **різні для кожної події**: перше, що людина бачить
 #: у сповіщенні, — це саме вона, і «знято» під значком 🆕 читалося б як
 #: «знайшли нове». Решта макета при цьому не змінюється — див. докстрінг
 #: `app/telegram/messages.py`.
-_TITLES: Final[dict[NotificationType, tuple[str, str]]] = {
+#:
+#: 🔴 **Словник повний по enum'у, і саме тому він `dict[NotificationType, ...]`
+#: з усіма сімома ключами, а не з тими, у кого підпис є.** Раніше він був
+#: частковий, а `.get()` мовчки віддавав `🆕` і `None` усьому, чого в ньому
+#: немає, — тобто новий тип події ставав «новинкою» без жодної помилки. Тепер
+#: «підпису немає» записане явним `None`, а перевірку повноти робить
+#: `_check_titles_complete()` нижче: на етапі `mypy --strict` через
+#: `assert_never`.
+_Marked = tuple[str, str | None]
+
+_TITLES: Final[dict[NotificationType, _Marked]] = {
+    # У цих двох підпис — це сам заголовок оголошення, і додавати над ним
+    # «Знайдено нове» означало б підписати очевидне. `None` тут — рішення, а не
+    # прогалина.
+    NotificationType.NEW_LISTING: ("🆕", None),
+    NotificationType.PRICE_DROP: ("🆕", None),
+    # Подія фільтра, а не стеження. Підпис їй потрібен на відміну від двох
+    # вище: без нього «дешевше за типову» неможливо відрізнити від звичайної
+    # новинки, а вся цінність події саме в цьому твердженні.
+    NotificationType.CHEAP_PRICE: ("💰", "Дешевше за типову ціну"),
+    # Позначку `price_change` добирає `event_mark()` за напрямком: 📉 і 📈
+    # розрізняються з одного погляду. Тут — те, що показується, коли напрямку
+    # немає.
+    NotificationType.PRICE_CHANGE: ("📉", "Ціна змінилася"),
     NotificationType.CONTENT_CHANGE: ("📝", "Опис змінено"),
     NotificationType.LISTING_REMOVED: ("🔴", "Оголошення знято"),
     NotificationType.LISTING_RESTORED: ("✅", "Оголошення повернулося"),
-    # Подія фільтра, а не стеження, — тому в `_WATCH_EVENTS` її немає. Підпис
-    # їй потрібен на відміну від `new_listing` і `price_drop`: без нього
-    # «дешевше за типову» неможливо відрізнити від звичайної новинки, а вся
-    # цінність події саме в цьому твердженні.
-    NotificationType.CHEAP_PRICE: ("💰", "Дешевше за типову ціну"),
 }
+
+
+def _check_titles_complete() -> None:
+    """Гейт повноти `_TITLES`: `mypy --strict` падає, якщо тип не описаний.
+
+    🔴 **Це не тест і не перевірка на рантаймі — це помилка типізації.**
+    Ключі `dict` mypy не звіряє з enum'ом ніяк, тож словник міг би мовчки
+    втратити член; `assert_never` у гілці, до якої дійде нерозібраний тип,
+    робить ту саму перевірку на етапі, коли її ще можна полагодити безкоштовно.
+
+    Обрано саме `assert_never`, а не `TypedDict` чи перевірку на імпорті: він
+    називає в помилці **конкретний** нерозібраний член (`Argument 1 has
+    incompatible type "Literal[NotificationType.…]"`), тоді як перевірка на
+    імпорті впала б у проді, а `TypedDict` не працює з ключами-enum'ами.
+
+    Функція не викликається ніде й не повинна: її робота вся відбувається в
+    mypy. `# pragma: no cover` — саме тому.
+    """
+    for type_ in NotificationType:  # pragma: no cover — працює лише в mypy
+        match type_:
+            case (
+                NotificationType.NEW_LISTING
+                | NotificationType.PRICE_DROP
+                | NotificationType.CHEAP_PRICE
+                | NotificationType.PRICE_CHANGE
+                | NotificationType.CONTENT_CHANGE
+                | NotificationType.LISTING_REMOVED
+                | NotificationType.LISTING_RESTORED
+            ):
+                assert type_ in _TITLES
+            case _:
+                assert_never(type_)
 
 
 def event_mark(type_: NotificationType, shift: PriceShift | None = None) -> str:
@@ -278,8 +339,7 @@ def event_mark(type_: NotificationType, shift: PriceShift | None = None) -> str:
     """
     if type_ is NotificationType.PRICE_CHANGE:
         return "📈" if shift is not None and shift.is_rise else "📉"
-    marked = _TITLES.get(type_)
-    return marked[0] if marked else "🆕"
+    return _TITLES[type_][0]
 
 
 def event_title(type_: NotificationType, shift: PriceShift | None = None) -> str | None:
@@ -302,8 +362,7 @@ def event_title(type_: NotificationType, shift: PriceShift | None = None) -> str
         if shift.currency_changed:
             return "Ціну перевиставлено в іншій валюті"
         return "Ціна зросла" if shift.is_rise else "Ціна впала"
-    titled = _TITLES.get(type_)
-    return titled[1] if titled else None
+    return _TITLES[type_][1]
 
 
 #: Як назвати зріз, у якому рахували медіану. 🔴 Показувати обов'язково:
@@ -366,3 +425,49 @@ def removal_notice() -> str:
     Насправді перевірка триває — і сказати про це має кожен канал.
     """
     return f"Перевірятимемо ще {format_grace_period()} — раптом оголошення повернеться."
+
+
+#: Який блок подробиць несе подія — і чи несе взагалі.
+EventDetail = Literal["price_drop", "price_shift", "cheap_price", None]
+
+
+def event_detail(type_: NotificationType) -> EventDetail:
+    """Що саме треба розібрати з `event_key` цієї події.
+
+    🔴 **Спільний гейт повноти для двох парних місць** — доставки
+    (`app/services/delivery.py`) і історії (`app/services/notifications.py`).
+    Обидва розбирають `event_key` на блок подробиць, і обидва раніше робили це
+    ланцюжком власних `if notification.type is not …: return None`. У такої
+    конструкції немає жодного місця, де було б видно, що тип **не описаний
+    ніде**: восьмий тип події проїхав би крізь усі перевірки й опинився і в
+    каналі, і в історії без блоку подробиць, не зронивши ні помилки, ні рядка
+    в лозі. Рівно так тут і опинився `cheap_price` на боці фронтенду.
+
+    Тому питання ставиться один раз і тут, `match`-ем **без** `case _`: при
+    `warn_unreachable = true` mypy доводить, що розібрані всі члени
+    `NotificationType`, і новий тип падає на `mypy --strict`. Одне місце, а не
+    два, ще й тому, що ці двоє мусять лишатися однаковими: розбіжність між ними
+    дає подію, яку або не видно в історії, або не доставлено.
+
+    Обрано `match`, а не словник із перевіркою повноти: ключі-enum'и в `dict`
+    mypy не звіряє з переліком узагалі, тобто словник був би тим самим
+    коментарем, лише у вигляді коду.
+
+    `None` — подія без власного блоку: у `new_listing` подробиць немає, а
+    подіям стеження за текстом (`content_change`) і за наявністю
+    (`listing_removed`, `listing_restored`) розбирати з ключа нічого.
+    """
+    match type_:
+        case NotificationType.PRICE_DROP:
+            return "price_drop"
+        case NotificationType.PRICE_CHANGE:
+            return "price_shift"
+        case NotificationType.CHEAP_PRICE:
+            return "cheap_price"
+        case (
+            NotificationType.NEW_LISTING
+            | NotificationType.CONTENT_CHANGE
+            | NotificationType.LISTING_REMOVED
+            | NotificationType.LISTING_RESTORED
+        ):
+            return None
