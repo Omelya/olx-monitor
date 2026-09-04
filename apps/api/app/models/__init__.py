@@ -35,6 +35,7 @@ from app.models.notification import Notification
 from app.models.notification_channel import NotificationChannel
 from app.models.notification_delivery import NotificationDelivery
 from app.models.poll_run import PollRun
+from app.models.price_aggregate import PriceAggregate
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
 
@@ -62,6 +63,7 @@ __all__ = [
     "NotificationType",
     "PollRun",
     "PollRunStatus",
+    "PriceAggregate",
     "TelegramAccount",
     "User",
     "WatchStatus",

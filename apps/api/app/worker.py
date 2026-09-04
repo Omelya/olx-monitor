@@ -34,6 +34,7 @@ celery_app = Celery(
         "app.tasks.accounts",
         "app.tasks.telemetry",
         "app.tasks.lifecycle",
+        "app.tasks.price_aggregates",
     ],
 )
 
@@ -128,6 +129,16 @@ celery_app.conf.update(
             "task": "app.tasks.lifecycle.run_listing_lifecycle",
             "schedule": float(settings.listing_lifecycle_interval_seconds),
             "options": {"expires": settings.listing_lifecycle_interval_seconds},
+        },
+        # Цінові агрегати «категорія + гео + дата» (місія М8). Джерело —
+        # ЖИВІ оголошення, тому прохід ходить раз на годину, а не раз на добу:
+        # оголошення живе в базі скінченно, і зріз має бути знятий, поки воно
+        # ще є. Прохід ідемпотентний (`ON CONFLICT DO UPDATE`), тож зайвий тік
+        # лише переписує ті самі числа (`app/services/price_aggregates.py`).
+        "build-price-aggregates": {
+            "task": "app.tasks.price_aggregates.build_price_aggregates",
+            "schedule": float(settings.price_aggregate_interval_seconds),
+            "options": {"expires": settings.price_aggregate_interval_seconds},
         },
         # Прибирання акаунтів, у яких вийшов строк відновлення (14 днів).
         # Раз на добу тут не «щоб не навантажувати», а тому, що частіше просто
