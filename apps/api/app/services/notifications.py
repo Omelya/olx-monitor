@@ -151,6 +151,7 @@ from app.schemas.notification import (
     CARD_PHOTO_SIZE,
     DEFAULT_PAGE_SIZE,
     ListingChange,
+    NotificationCheapPrice,
     NotificationDeliveryRead,
     NotificationListing,
     NotificationListingPage,
@@ -161,6 +162,7 @@ from app.schemas.notification import (
     NotificationSourceRef,
     NotificationVersion,
 )
+from app.services.cheap_price import CheapPrice
 from app.services.filters import FilterService
 from app.services.price_drop import PriceDrop
 
@@ -847,6 +849,7 @@ def _to_read(row: Row[Any]) -> NotificationRead:
         price_changed=row.price_changed,
         description_changed=row.description_changed,
         price_drop=_price_drop(row.type, row.event_key),
+        cheap_price=_cheap_price(row.type, row.event_key),
         # Відстрочку обіцяє рівно одна подія — див. поле в `NotificationRead`.
         removed_grace_period_seconds=(
             REMOVED_GRACE_PERIOD_SECONDS if row.type is NotificationType.LISTING_REMOVED else None
@@ -942,6 +945,39 @@ def _price_drop(
         )
 
     return None
+
+
+def _cheap_price(
+    notification_type: NotificationType, event_key: str
+) -> NotificationCheapPrice | None:
+    """Твердження «дешевше за типову» з ключа події — без жодного запиту.
+
+    Дослівно те саме рішення, що в `_price_drop()` вище, і **навмисно** те саме:
+    подія несе в собі все, на чому стоїть твердження, тож рядок історії показує
+    рівно те, що поїхало в канал. Пара цих двох місць — історія і доставка
+    (`app/services/delivery.py`) — мусить лишатися однаковою: одне без другого
+    дає подію, яку або не видно в історії, або не доставлено.
+
+    🔴 Межі кошика переносяться **обидві й нерозмито**, а `median_high is None`
+    лишається `None` — це «і вище», а не «даних немає». Зводити їх в одне число
+    тут не можна (`app/services/cheap_price.py`).
+
+    Ключ, який не читається (створений старішим кодом або руками), — не привід
+    зламати сторінку: подія лишається в історії без подробиць.
+    """
+    if notification_type is not NotificationType.CHEAP_PRICE:
+        return None
+    cheap = CheapPrice.parse(event_key)
+    if cheap is None:
+        return None
+    return NotificationCheapPrice(
+        price=cheap.price,
+        median_low=cheap.median_low,
+        median_high=cheap.median_high,
+        currency=cheap.currency,
+        scope=cheap.scope,
+        percent=cheap.percent,
+    )
 
 
 def _failure(

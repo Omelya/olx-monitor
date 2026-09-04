@@ -117,6 +117,7 @@ class WebhookChannelSender:
             photo_url=payload.photo_url,
             price_drop=payload.price_drop,
             price_shift=payload.price_shift,
+            cheap_price=payload.cheap_price,
         )
         # Мітка часу береться один раз на подію, а не на спробу: ретраї
         # надсилають рівно те саме, і підпис має лишатися тим самим.

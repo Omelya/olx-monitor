@@ -105,6 +105,7 @@ from app.models import (
 )
 from app.notifications import PriceShift
 from app.services.channels import ChannelService
+from app.services.cheap_price import CheapPrice
 from app.services.price_drop import PriceDrop
 
 logger = logging.getLogger(__name__)
@@ -661,6 +662,7 @@ def _payload(notification: Notification) -> NotificationPayload:
         photo_url=_first_photo(notification.listing),
         price_drop=_price_drop(notification),
         price_shift=_price_shift(notification),
+        cheap_price=_cheap_price(notification),
     )
 
 
@@ -718,6 +720,32 @@ def _price_shift(notification: Notification) -> PriceShift | None:
             notification.event_key,
         )
     return shift
+
+
+def _cheap_price(notification: Notification) -> CheapPrice | None:
+    """Твердження «дешевше за типову» з ключа події — і жодного запиту в базу.
+
+    Дослівно те саме рішення, що в `_price_drop()` і `_price_shift()` вище, і
+    навмисно те саме: подія несе в `event_key` усе, на чому стоїть твердження —
+    ціну, обидві межі кошика, валюту й зріз, — тож канал складає текст, не
+    питаючи ні агрегатів, ні бенчмарку вдруге. Це ще й єдиний спосіб лишитися
+    чесним: межі кошика пливуть із часом, і повідомлення має показувати те, що
+    ми вирішили надіслати, а не те, що стало правдою, поки воно стояло в черзі.
+
+    Нечитабельний ключ — **не привід не доставити**: повідомлення піде в
+    загальному вигляді (без блоку порівняння), а рядок у лозі покаже, що саме
+    зламалося. Мовчазна втрата сповіщення коштувала б людині більше.
+    """
+    if notification.type is not NotificationType.CHEAP_PRICE:
+        return None
+    cheap = CheapPrice.parse(notification.event_key)
+    if cheap is None:
+        logger.warning(
+            "Подія %s: ключ низької ціни %r не читається — шлю як звичайне сповіщення",
+            notification.id,
+            notification.event_key,
+        )
+    return cheap
 
 
 def _first_photo(listing: Listing) -> str | None:

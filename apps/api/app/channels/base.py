@@ -47,6 +47,7 @@ from app.models import (
     NotificationType,
 )
 from app.notifications import PriceShift
+from app.services.cheap_price import CheapPrice
 from app.services.price_drop import PriceDrop
 
 
@@ -93,6 +94,12 @@ class NotificationPayload:
     #: порогами проти спаму, тут зміна в **будь-який** бік у стеження. Ціни так
     #: само приходять із самої події, а не з оголошення.
     price_shift: PriceShift | None = None
+    #: Проти чого ціна виявилася низькою — лише для `cheap_price`. Третє окреме
+    #: поле, бо це третє твердження: не «стало дешевше, ніж було» (`price_drop`)
+    #: і не «змінилося» (`price_shift`), а «дешевше за типову для сегмента».
+    #: 🔴 Межі кошика тут лежать нерозмитими, і канал друкує **обидві**:
+    #: середини в кошика немає (`app/services/cheap_price.py`).
+    cheap_price: CheapPrice | None = None
 
 
 class ChannelSender(Protocol):

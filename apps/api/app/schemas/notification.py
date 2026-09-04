@@ -67,6 +67,12 @@ from app.models import (
     NotificationType,
 )
 
+# ⚠️ Сусідній модуль **контракту**, а не сервісу: `SegmentScope` — голий
+# `StrEnum` без залежностей, і живе він тут саме тому (докстрінг
+# `app/services/price_benchmark.py`). Імпорт з `app.services.*` на рівні модуля
+# тут замкнув би цикл і впав би аж при завантаженні `tests/conftest.py`.
+from app.schemas.price_benchmark import SegmentScope
+
 #: Скільки рядків віддається без явного `limit` і скільки максимум.
 DEFAULT_PAGE_SIZE: Final = 20
 MAX_PAGE_SIZE: Final = 100
@@ -209,6 +215,78 @@ class NotificationPriceDrop(BaseModel):
         default=None,
         description="На скільки змінилася у відсотках. `null` — з тієї ж причини, що `amount`",
         examples=["5.8"],
+    )
+
+
+class NotificationCheapPrice(BaseModel):
+    """Проти чого ціна виявилася низькою — усе, на чому стоїть це твердження.
+
+    Береться з самої події (`notifications.event_key`), а не з поточного стану
+    агрегатів: межі кошика пливуть із часом, а рядок історії має показувати те,
+    про що ми справді сповістили. Той самий принцип, що в
+    `NotificationPriceDrop`.
+
+    🔴 **Межі кошика доїжджають нерозмитими, і зводити їх в одне число не
+    можна.** `median_low` і `median_high` — це та точність, з якою медіана
+    відома (`app/services/price_aggregates.py`, `median_from_buckets`);
+    `(median_low + median_high) / 2` було б твердженням про точність, якої в
+    даних немає. Клієнт друкує обидві межі.
+
+    🔴 **`median_high: null` означає «і вище»**, а не «даних немає»: останній
+    кошик шкали не має стелі. Стану «даних немає» тут не буває взагалі —
+    подія без даних не створюється (`app/services/cheap_price.py`).
+
+    🔴 **`scope` показувати обов'язково.** «Дешевше за типову в Києві» і
+    «дешевше за типову по Україні» — твердження різної ваги, і надрукувати їх
+    однаково означало б ввести людину в оману.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "price": "18000.00",
+                    "median_low": "23713.74",
+                    "median_high": "31622.78",
+                    "currency": "UAH",
+                    "scope": "city",
+                    "percent": "24.1",
+                }
+            ]
+        }
+    )
+
+    price: Decimal = Field(
+        description="Ціна оголошення — те, що порівнювали", examples=["18000.00"]
+    )
+    median_low: Decimal = Field(
+        description="Нижня межа кошика, у якому лежить медіана сегмента",
+        examples=["23713.74"],
+    )
+    median_high: Decimal | None = Field(
+        default=None,
+        description=(
+            "Верхня межа того самого кошика, **виключна**. `null` означає «і вище»: "
+            "останній кошик шкали не має стелі. ⚠️ Це не «даних немає»."
+        ),
+        examples=["31622.78"],
+    )
+    currency: str = Field(
+        description=(
+            "Валюта оголошення, вона ж валюта розподілу: валюти не зводяться, "
+            "перерахунку за курсом немає."
+        ),
+        examples=["UAH"],
+    )
+    scope: SegmentScope = Field(
+        description=(
+            "Наскільки широкий зріз довелося взяти, щоб набрати даних. Показувати "
+            "обов'язково: «в Києві» і «по Україні» — різні за вагою твердження."
+        ),
+        examples=["city"],
+    )
+    percent: Decimal = Field(
+        description="На скільки відсотків ціна нижча за `median_low`", examples=["24.1"]
     )
 
 
@@ -404,7 +482,9 @@ class NotificationRead(BaseModel):
     type: NotificationType = Field(
         description=(
             "Що сталося: `new_listing` — знайдено нове оголошення, "
-            "`price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`)"
+            "`price_drop` — у вже надісланому впала ціна (подробиці — у `price_drop`), "
+            "`cheap_price` — ціна знайденого помітно нижча за типову для його сегмента "
+            "(подробиці — у `cheap_price`)"
         ),
         examples=[NotificationType.NEW_LISTING],
     )
@@ -513,6 +593,17 @@ class NotificationRead(BaseModel):
             "(падіння у фільтра) і `price_change` (зміна в будь-який бік у стеження). "
             "⚠️ Не плутати з `price_changed`: той каже, що ціна змінилася **після** "
             "сповіщення, а це — те, про що сповіщення й було."
+        ),
+    )
+    cheap_price: NotificationCheapPrice | None = Field(
+        default=None,
+        description=(
+            "Проти чого ціна виявилася низькою. `null` для всіх подій, крім "
+            "`cheap_price`.\n\n"
+            "🔴 Межі медіанного кошика приходять **обома** числами й зводити їх в одне "
+            "не можна: кошик — це та точність, з якою медіана відома. `median_high: "
+            "null` означає «і вище» (останній кошик шкали), а не «даних немає». `scope` "
+            "показувати обов'язково — «в Києві» і «по Україні» різні за вагою."
         ),
     )
     removed_grace_period_seconds: int | None = Field(

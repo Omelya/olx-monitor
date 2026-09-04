@@ -119,6 +119,7 @@ from app.olx import (
     ShouldContinue,
 )
 from app.schemas.filter import FilterParams, SortBy
+from app.services.cheap_price import CheapPriceNotifier
 from app.services.exclusions import matched_exclusion
 from app.services.listings import ListingStore, StoredListing
 from app.services.poll_runs import elapsed_ms, record_poll_runs
@@ -179,6 +180,10 @@ class PollResult:
     #: фільтрам: ціна впала для всіх, кому це оголошення надсилали, а не лише
     #: для того, чиїм проходом ми її побачили.
     price_drops: int = 0
+    #: Скільки створено подій «ціна нижча за типову для сегмента». На відміну
+    #: від `price_drops`, ці завжди належать саме цьому фільтру: твердження
+    #: про ринок робиться для того, кому оголошення щойно надіслали.
+    cheap_prices: int = 0
     #: Інтервал фільтра — база для бекофу при невдачі.
     interval_seconds: int = 0
     error: str | None = None
@@ -258,6 +263,7 @@ class FilterPoller:
         self._listings = ListingStore(session)
         self._duplicates = DuplicateDetector(session)
         self._prices = PriceDropNotifier(session)
+        self._cheap = CheapPriceNotifier(session)
 
     async def poll(self, filter_id: int) -> PollResult:
         """Прохід по фільтру — і рядок у `poll_runs` про те, як він минув.
@@ -507,6 +513,7 @@ class FilterPoller:
         notifications = 0
         suppressed = 0
         price_drops = 0
+        cheap_prices = 0
         if new_for_filter and not seeding:
             fresh = [
                 item for item in stored if item.listing_id in new_for_filter and _is_fresh(item)
@@ -519,6 +526,16 @@ class FilterPoller:
             price_drops = len(
                 await self._prices.announce_cheaper_reposts(
                     filter_id=instance.id, user_id=instance.user_id, listing_ids=sorted(seen)
+                )
+            )
+            # «Дешевше за типову для сегмента» — друге твердження про те саме
+            # оголошення, а не заміна першому, тому тут той самий набір, що
+            # щойно поїхав у `new_listing`. Заглушені перепости сюди не
+            # потрапляють навмисно: про них цьому фільтру вже писали, і довідка
+            # про ринок услід була б повідомленням нізвідки.
+            cheap_prices = len(
+                await self._cheap.announce(
+                    filter_id=instance.id, user_id=instance.user_id, stored=worth_sending
                 )
             )
         # Подешевшало щось із записаного? Це подія для всіх, кому це оголошення
@@ -541,12 +558,13 @@ class FilterPoller:
             duplicates=duplicates,
             suppressed=suppressed,
             price_drops=price_drops,
+            cheap_prices=cheap_prices,
             interval_seconds=instance.check_interval_seconds,
         )
         logger.info(
             "Фільтр %s «%s»: сторінок=%s, оголошень=%s, нових у базі=%s, зі змінами=%s, "
             "нових для фільтра=%s, перепостів=%s, сповіщень=%s (заглушено дублів=%s, "
-            "подешевшало=%s)%s",
+            "подешевшало=%s, дешевше за типову=%s)%s",
             result.filter_id,
             instance.name,
             result.pages,
@@ -558,6 +576,7 @@ class FilterPoller:
             result.notifications,
             result.suppressed,
             result.price_drops,
+            result.cheap_prices,
             " (перший прохід — тихе засіяння)" if seeding else "",
         )
         return result

@@ -34,6 +34,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from app.models import REMOVED_GRACE_PERIOD, NotificationType
+from app.notifications.content import format_amount, format_percent
 
 #: Роздільник цін у ключі події. Стрілка, а не дефіс: у самій ціні її не буває.
 #:
@@ -260,6 +261,11 @@ _TITLES: Final[dict[NotificationType, tuple[str, str]]] = {
     NotificationType.CONTENT_CHANGE: ("📝", "Опис змінено"),
     NotificationType.LISTING_REMOVED: ("🔴", "Оголошення знято"),
     NotificationType.LISTING_RESTORED: ("✅", "Оголошення повернулося"),
+    # Подія фільтра, а не стеження, — тому в `_WATCH_EVENTS` її немає. Підпис
+    # їй потрібен на відміну від `new_listing` і `price_drop`: без нього
+    # «дешевше за типову» неможливо відрізнити від звичайної новинки, а вся
+    # цінність події саме в цьому твердженні.
+    NotificationType.CHEAP_PRICE: ("💰", "Дешевше за типову ціну"),
 }
 
 
@@ -298,6 +304,58 @@ def event_title(type_: NotificationType, shift: PriceShift | None = None) -> str
         return "Ціна зросла" if shift.is_rise else "Ціна впала"
     titled = _TITLES.get(type_)
     return titled[1] if titled else None
+
+
+#: Як назвати зріз, у якому рахували медіану. 🔴 Показувати обов'язково:
+#: «дешевше за типову в цьому місті» й «дешевше за типову по Україні» —
+#: твердження різної ваги, і надрукувати їх однаково означало б ввести людину в
+#: оману (§7.32). Місто й область не називаються поіменно навмисно: зріз
+#: береться з гео **оголошення**, і воно поруч у тій самій картці.
+_SCOPE_NAMES: Final[dict[str, str]] = {
+    "city": "в цьому місті",
+    "region": "в цій області",
+    "country": "по Україні",
+}
+
+
+def cheap_price_notice(
+    price: Decimal,
+    *,
+    median_low: Decimal,
+    median_high: Decimal | None,
+    currency: str | None,
+    scope: str,
+    percent: Decimal,
+) -> str:
+    """«Дешевше за типову ціну <зріз> на 24,1%: типова 23 700–31 600 грн».
+
+    Єдине формулювання цього твердження на всі канали — рівно з тієї ж причини,
+    що й решта цього модуля: без спільного місця Telegram сказав би «нижче
+    ринку», лист — «вигідна пропозиція», а push промовчав би про зріз.
+
+    🔴 **Обидві межі кошика друкуються, і зводити їх в одне число не можна.**
+    Ані `(low + high) / 2`, ані «≈ 27 000»: кошик і є та точність, з якою
+    медіана відома (`app/services/price_aggregates.py`,
+    `median_from_buckets`). Одне число на його місці було б обіцянкою
+    точності, якої в даних немає.
+
+    🔴 **`median_high is None` — це «і вище», а не «даних немає».** Останній
+    кошик шкали не має стелі, тому там друкується «від 56 200 грн», а не
+    діапазон із вигаданою правою межею й не «невідомо».
+
+    ⚠️ Валюта — оголошення, і в тексті вона одна на всі три числа: розподіл
+    рахувався лише за рядками цієї валюти, без перерахунку за курсом.
+    """
+    where = _SCOPE_NAMES.get(scope, "")
+    head = f"Дешевше за типову ціну {where}".rstrip()
+    if median_high is None:
+        # Останній кошик шкали: стелі немає, і вигадувати її не можна.
+        typical = f"від {format_amount(median_low, currency)}"
+    else:
+        # Валюта одна на обидві межі, тож при нижній вона зайва: розподіл
+        # рахувався лише в валюті оголошення, змішаних діапазонів не буває.
+        typical = f"{format_amount(median_low, None)}–{format_amount(median_high, currency)}"
+    return f"{head} на {format_percent(percent)}%: типова {typical}"
 
 
 def removal_notice() -> str:

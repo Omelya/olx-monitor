@@ -114,6 +114,7 @@ class EmailChannelSender:
                 event_type=payload.type,
                 price_drop=payload.price_drop,
                 price_shift=payload.price_shift,
+                cheap_price=payload.cheap_price,
             )
             for payload in batch
         ]

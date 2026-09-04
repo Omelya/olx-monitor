@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     # значенням, а не з класом.
     from app.models import Listing, NotificationSourceKind, NotificationType
     from app.notifications import PriceShift
+    from app.services.cheap_price import CheapPrice
     from app.services.price_drop import PriceDrop
 
 #: Версія конверта. Змінюється, лише коли ключ змінює **значення**; додавання
@@ -67,6 +68,7 @@ def build_listing_webhook(
     photo_url: str | None = None,
     price_drop: PriceDrop | None = None,
     price_shift: PriceShift | None = None,
+    cheap_price: CheapPrice | None = None,
 ) -> bytes:
     """Готове тіло запиту.
 
@@ -85,6 +87,7 @@ def build_listing_webhook(
         "source": {"kind": str(source_kind), "name": source_name},
         "listing": _listing(listing, photo_url=photo_url),
         "price_change": _price_change(price_drop, price_shift),
+        "price_benchmark": _price_benchmark(cheap_price),
     }
     # `ensure_ascii=False` — кирилиця в заголовку оголошення має лишитися
     # кирилицею: `Київ` формально коректний, але читати
@@ -157,6 +160,34 @@ def _price_change(drop: PriceDrop | None, shift: PriceShift | None) -> dict[str,
             "percent": _decimal(shift.percent),
         }
     return None
+
+
+def _price_benchmark(cheap: CheapPrice | None) -> dict[str, Any] | None:
+    """Ціна проти типової для сегмента — окремим конвертом, а не в `price_change`.
+
+    Твердження тут інше: `price_change` про те, як ціна змінилася **в часі**, а
+    це — про те, як вона стоїть **проти ринку**. Склеїти їх в один конверт
+    означало б змусити отримувача розрізняти їх за тим, які поля заповнені.
+
+    🔴 **Межі кошика їдуть обома числами.** `median_high: null` означає «і
+    вище» (останній кошик шкали не має стелі), а не «даних немає»: події без
+    даних не буває взагалі. Зводити межі в одне число не можна — кошик і є та
+    точність, з якою медіана відома (`app/services/cheap_price.py`).
+
+    `scope` (`city`/`region`/`country`) — обов'язкова частина твердження, а не
+    метадані: «дешевше за типову в місті» й «по країні» різні за вагою.
+    """
+    if cheap is None:
+        return None
+    return {
+        "verdict": "below",
+        "price": _decimal(cheap.price),
+        "median_low": _decimal(cheap.median_low),
+        "median_high": _decimal(cheap.median_high),
+        "currency": cheap.currency,
+        "scope": str(cheap.scope),
+        "percent": _decimal(cheap.percent),
+    }
 
 
 def _decimal(value: Decimal | None) -> str | None:
