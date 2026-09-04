@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from app.api.deps import get_mail_transport, get_webhook_transport, get_webpush_transport
 from app.core.config import settings
-from app.core.db import get_session
+from app.core.db import CONNECT_ARGS, get_session
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.redis import get_redis
 from app.core.token_store import TokenDenylist, get_token_denylist
@@ -107,7 +107,10 @@ def _upgrade_to_head(connection: Connection) -> None:
 async def db_engine() -> AsyncIterator[AsyncEngine]:
     """Engine до тестової бази зі схемою, розгорнутою міграціями."""
     await _ensure_database_exists()
-    engine = create_async_engine(TEST_DATABASE_URL, poolclass=None)
+    # `connect_args` — той самий набір, що й у движка застосунку (`app/core/db.py`):
+    # тести ходять у базу своїм з'єднанням, і без цього прогін на машині, де
+    # сервер віддає не UTC, перевіряв би не той пояс, у якому працює прод.
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=None, connect_args=CONNECT_ARGS)
     async with engine.begin() as connection:
         await connection.run_sync(_upgrade_to_head)
     yield engine

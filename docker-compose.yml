@@ -144,6 +144,18 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-olx}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olx}
       POSTGRES_DB: ${POSTGRES_DB:-olx_monitor}
+      # 🔴 Пояс сервера — явно UTC, а не «як вийде». Офіційний образ і так
+      # дефолтиться в UTC, тому сьогодні цей рядок нічого не міняє — він тут,
+      # щоб зміна образу (чи базовий образ із власним /etc/localtime) не зсунула
+      # межі доби мовчки: `day` у price_aggregates рахується зі `timestamptz`, і
+      # в іншому поясі те саме вікно дає інший набір рядків (розкид до +24%).
+      #
+      # ⚠️ Це третій рубіж, найслабший з трьох: на керованій БД цього файлу
+      # взагалі немає. Справжнє закріплення — у самому виразі
+      # (`price_aggregates.day_expression`) і в `connect_args` движка
+      # (`app/core/db.py`), і саме їх стереже `tests/test_session_timezone.py`.
+      TZ: UTC
+      PGTZ: UTC
       # Дані лежать у підкаталозі, щоб іменований том не конфліктував із lost+found.
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
