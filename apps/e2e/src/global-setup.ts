@@ -1,6 +1,7 @@
 import { chromium, request, type BrowserContext, type FullConfig } from "@playwright/test";
 
 import { createAccount, createFilter, type Account, PASSWORD, uniqueEmail } from "./backend";
+import { seedFilterListing, seedNotificationRow, verificationToken, closeDb } from "./db";
 
 /**
  * Дочекатися застосунку й прогріти маршрути перед прогоном.
@@ -24,17 +25,75 @@ import { createAccount, createFilter, type Account, PASSWORD, uniqueEmail } from
  * треба за TLS, і це окрема задача.
  */
 
-const ROUTES = ["/login", "/register", "/filters", "/filters/new", "/channels", "/history"];
+const ROUTES = [
+  "/login",
+  "/register",
+  "/filters",
+  "/filters/new",
+  "/channels",
+  "/history",
+  // Ті самі захищені сторінки під сесією: без них перший тест, що йде на
+  // /watches чи /settings, компілював би маршрут посеред прогону — і саме на
+  // цьому «підвисали» account-email.spec.ts (/settings) і settings.spec.ts.
+  "/watches",
+  "/settings",
+];
 
 /**
- * Сторінка редагування — окремо: це динамічний маршрут (`/filters/[id]`), і
- * прогріти його можна лише справжнім id. Без цього `next dev` компілює його
- * посеред прогону, у найгірший момент — коли поруч уже працює браузер.
+ * Динамічні маршрути — окремо: `next dev` компілює кожен параметризований
+ * маршрут при першому зверненні зі **справжнім** id, тож прогріти їх можна лише
+ * посіявши під warmup-акаунт реальні дані. Без цього маршрут збирається посеред
+ * прогону, у найгірший момент — коли поруч уже працює браузер, — і клік у нього
+ * не вкладається в таймаут (це й ловили filter-listings та history).
+ *
+ * Прогрівається саме сторінка (`waitUntil: "load"`), а не серверна половина
+ * HTTP-запитом: клієнтські чанки динамічного маршруту компілюються окремо, і
+ * без справжнього рендера в браузері вони лишилися б на перший тест.
  */
-async function warmupFilterRoute(context: BrowserContext, account: Account): Promise<void> {
+async function warmupDynamicRoutes(context: BrowserContext, account: Account): Promise<void> {
   const filter = await createFilter(account, "Прогрів", { query: "warmup" });
+  // Стрічка фільтра (`/filters/[id]/listings`) показує посіяні збіги, тож для
+  // повного рендера кладемо один рядок.
+  await seedFilterListing({ filterId: filter.id, title: "Прогрів стрічки", price: 1000 });
+  // Історія оголошення (`/history/[id]`) відкривається за id оголошення, який
+  // повертає `seedNotificationRow`.
+  const seeded = await seedNotificationRow({
+    userId: account.id,
+    filterId: filter.id,
+    title: "Прогрів історії",
+    price: 1000,
+    currency: "UAH",
+  });
+
+  const routes = [
+    `/filters/${filter.id}`,
+    `/filters/${filter.id}/listings`,
+    `/history/${seeded.listingId}`,
+  ];
   const page = await context.newPage();
-  await page.goto(`/filters/${filter.id}`, { timeout: 180_000, waitUntil: "load" });
+  for (const route of routes) {
+    await page.goto(route, { timeout: 180_000, waitUntil: "load" }).catch(() => undefined);
+  }
+  await page.close();
+}
+
+/**
+ * `/email/verify` — гостьовий маршрут із токеном у query. Компілюється теж при
+ * першому зверненні, а першим до нього доходив account-email.spec.ts і платив
+ * компіляцію в тесті. Прогрів палить токен, тому йде на **окремому** акаунті,
+ * якого жоден тест не чіпає, і в **гостьовому** контексті — сторінка розрахована
+ * на невходженого користувача.
+ */
+async function warmupVerifyRoute(guest: BrowserContext): Promise<void> {
+  const throwaway = await createAccount("warmup-verify");
+  const token = await verificationToken(throwaway.email);
+  const page = await guest.newPage();
+  await page
+    .goto(`/email/verify?token=${encodeURIComponent(token)}`, {
+      timeout: 180_000,
+      waitUntil: "load",
+    })
+    .catch(() => undefined);
   await page.close();
 }
 
@@ -93,9 +152,21 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
       // хай краще впаде конкретний тест зі своїм зрозумілим слідом.
       await page.goto(route, { timeout: 180_000, waitUntil: "load" }).catch(() => undefined);
     }
-    await warmupFilterRoute(context, account).catch(() => undefined);
+    await page.close();
+    await warmupDynamicRoutes(context, account).catch(() => undefined);
+
+    // `/email/verify` — гостьовий, тож окремий контекст без сесії.
+    const guest = await browser.newContext({ baseURL });
+    try {
+      await warmupVerifyRoute(guest).catch(() => undefined);
+    } finally {
+      await guest.close();
+    }
   } finally {
     await context.close();
     await browser.close();
+    // Прогрів сіяв дані напряму в Postgres — закриваємо пул, інакше процес
+    // setup висів би на відкритому з'єднанні.
+    await closeDb();
   }
 }
