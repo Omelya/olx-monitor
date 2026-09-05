@@ -272,7 +272,12 @@ class FilterPoller:
     """
 
     def __init__(
-        self, session: AsyncSession, olx: OlxSearcher, source: ListingSource = ListingSource.OLX
+        self,
+        session: AsyncSession,
+        olx: OlxSearcher,
+        source: ListingSource = ListingSource.OLX,
+        *,
+        record_runs: bool = True,
     ) -> None:
         self._session = session
         self._olx = olx
@@ -280,6 +285,24 @@ class FilterPoller:
         #: і в усі вибірки «а чи бачили ми вже це оголошення» — див.
         #: `_is_known`. Дефолт — OLX, тож наявні виклики не змінилися.
         self._source = source
+        #: Чи лишати по собі рядок у `poll_runs`.
+        #:
+        #: 🔴 **Єдиний випадок, коли `False`, — другий прохід другим джерелом**
+        #: (`app/tasks/polling.py`, прапорець `AUTORIA_ENABLED`). Причина не в
+        #: економії рядків, а в тому, що `poll_runs` **не має колонки джерела**:
+        #: `poll_stats` рахує частку успішних по всій таблиці без розрізнення
+        #: (`app/services/telemetry.py:346`), а з неї живе сторож
+        #: `app/services/poll_health.py`, який на падінні частки пише адміну й
+        #: світить `degraded` в `GET /health`. Тобто рядок від зламаного
+        #: AUTO.RIA псував би вимір **першого** джерела й будив би чергового
+        #: словами «частка успішних походів у OLX впала» — рівно те, чого
+        #: критерій М10 забороняє (§2.5, «не зачепивши перше»).
+        #:
+        #: Ціна названа чесно: проходи другого джерела не видно в телеметрії
+        #: взагалі. Знімається вона колонкою `poll_runs.source` і розрізом по
+        #: ній у `poll_stats` — окрема робота, яку ця задача не замовляла
+        #: (роадмап §2.5.2, крок 8).
+        self._record_runs = record_runs
         self._listings = ListingStore(session, source)
         self._duplicates = DuplicateDetector(session)
         self._prices = PriceDropNotifier(session)
@@ -363,7 +386,12 @@ class FilterPoller:
         Збій запису сюди не долітає: `record_poll_runs` пише попередження й
         повертає `False` — телеметрія не має права ламати похід
         (`app/services/poll_runs.py`).
+
+        Прохід із `record_runs=False` не лишає рядка зовсім — чому саме, див.
+        `self._record_runs` у конструкторі.
         """
+        if not self._record_runs:
+            return
         finished_at = datetime.now(UTC)
         await record_poll_runs(
             self._session,

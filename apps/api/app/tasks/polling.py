@@ -32,6 +32,19 @@
 записуються саме звідси: сервіс про них не знає, бо не запускався. Без них
 частка невдач брехала б у кращий бік — у знаменнику лишилися б тільки ті
 проходи, які до OLX дійшли.
+
+──────────────────────────── друге джерело ────────────────────────────
+
+Тут же живе **єдиний у проєкті вибір джерела** — `_run_second_source`, за
+прапорцем `AUTORIA_ENABLED` (роадмап §2.5.2, крок 8; критерій М10 «друге
+джерело можна вимкнути одним прапорцем, не зачепивши перше»). Вимкнений за
+замовчуванням, і не з обережності: до першого робочого проходу мають бути
+зняті два блокери від людини — зворотне посилання на AUTO.RIA і правова
+оцінка оферти (`app/core/config.py`, `autoria_enabled`).
+
+Форма вибору — **не** «замість», а «після»: OLX ходить завжди й першим, його
+підсумок і є підсумком задачі. Друге джерело — окремий, повністю ізольований
+прохід, який не може ні змінити цей підсумок, ні впасти назовні.
 """
 
 from __future__ import annotations
@@ -44,6 +57,7 @@ from typing import Any
 from celery import shared_task
 from celery.exceptions import MaxRetriesExceededError
 
+from app.autoria import AutoRiaClient
 from app.core.config import settings
 from app.core.db import session_factory
 from app.core.locks import (
@@ -55,7 +69,7 @@ from app.core.locks import (
 )
 from app.core.loop import run_async
 from app.core.redis import redis_client
-from app.models import PollRun, PollRunStatus
+from app.models import ListingSource, PollRun, PollRunStatus
 from app.olx import OlxClient
 from app.services.poll_runs import elapsed_ms, purge_poll_runs, record_poll_runs
 from app.services.polling import FilterPoller, PollResult, PollStatus, select_due_filter_ids
@@ -170,7 +184,62 @@ async def _run_poll(filter_id: int) -> PollResult:
     # власну паузу ввічливості, а спільний стан між задачами тут не потрібен —
     # частоту й так обмежує слот.
     async with OlxClient() as olx, session_factory() as session:
-        return await FilterPoller(session, olx).poll(filter_id)
+        result = await FilterPoller(session, olx).poll(filter_id)
+    if settings.autoria_enabled:
+        await _run_second_source(filter_id)
+    return result
+
+
+async def _run_second_source(filter_id: int) -> None:
+    """Той самий фільтр другим джерелом — AUTO.RIA (роадмап §2.5.2, крок 8).
+
+    🔴 **Головне про цю функцію — те, чого вона не може зробити.** Друге
+    джерело існує як страховка від зупинки першого (§12.2), тож воно не має
+    права стати другою точкою відмови. Звідси три властивості, і кожна з них
+    закрита тестом (`tests/test_second_source.py`):
+
+    * **її взагалі немає, поки прапорець вимкнений.** Перевірка стоїть у
+      викликачі, до створення клієнта: при `AUTORIA_ENABLED=false` прохід іде
+      рівно в OLX і байт-у-байт так, як до появи прапорця — `AutoRiaClient` не
+      створюється, жодного запиту, жодного рядка;
+    * **вона нічого не повертає й ніщо з неї не долітає нагору.** Підсумок
+      проходу — це підсумок OLX; від нього залежать бекоф і `last_checked_at`,
+      і чуже джерело не має права на них впливати;
+    * **`except Exception` — свідомо найширший.** 403, таймаут, зміна розмітки,
+      падіння парсера — усе це має лишитися рядком у логах. Виняток, випущений
+      звідси, дійшов би до `_poll`, а той поставив би на бекоф **весь фільтр**,
+      тобто зламане друге джерело зупинило б перше. Саме це критерій М10
+      і забороняє.
+
+    ⚠️ **Окрема сесія й окремий `async with`, а не продовження попередніх.**
+    Сесію OLX-проходу вже закрито (він міг закінчитися відкотом), а клієнт OLX
+    відпущено — тримати їх заради другого джерела означало б розтягнути чужу
+    транзакцію на час чужих запитів.
+
+    📌 **Рядка в `poll_runs` цей прохід не лишає** (`record_runs=False`) — у
+    таблиці немає колонки джерела, і рядок звідси псував би вимір першого
+    джерела. Розгорнуто — у конструкторі `FilterPoller`.
+    """
+    try:
+        async with AutoRiaClient() as autoria, session_factory() as session:
+            result = await FilterPoller(
+                session, autoria, ListingSource.AUTO_RIA, record_runs=False
+            ).poll(filter_id)
+    except Exception:
+        logger.exception(
+            "Фільтр %s: друге джерело (AUTO.RIA) впало — прохід у OLX не чіпаю", filter_id
+        )
+        return
+    logger.info(
+        "Фільтр %s, друге джерело (AUTO.RIA): статус=%s, оголошень=%s, нових у базі=%s, "
+        "нових для фільтра=%s, сповіщень=%s",
+        filter_id,
+        result.status.value,
+        result.offers,
+        result.listings_created,
+        result.matches,
+        result.notifications,
+    )
 
 
 async def _record_missed_poll(
