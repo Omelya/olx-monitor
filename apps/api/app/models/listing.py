@@ -1,4 +1,9 @@
-"""Оголошення OLX — глобально дедупльована сутність."""
+"""Оголошення — глобально дедупльована сутність.
+
+Джерело записане в колонці `source`, і разом із `olx_id` воно й утворює
+ключ оголошення. До міграції `f9a2c47b8e13` джерело було рівно одне (OLX)
+і в схемі не називалося ніяк.
+"""
 
 from __future__ import annotations
 
@@ -6,11 +11,27 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import BigInteger, Boolean, Double, ForeignKey, Index, Integer, String, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Double,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
-from app.models.enums import LISTING_STATUS_ENUM, ListingStatus, pg_enum
+from app.models.enums import (
+    LISTING_SOURCE_ENUM,
+    LISTING_STATUS_ENUM,
+    ListingSource,
+    ListingStatus,
+    pg_enum,
+)
 from app.models.mixins import IdMixin
 
 if TYPE_CHECKING:
@@ -22,7 +43,7 @@ if TYPE_CHECKING:
 
 
 class Listing(IdMixin, Base):
-    """Оголошення, яке ми хоч раз побачили у видачі OLX.
+    """Оголошення, яке ми хоч раз побачили у видачі джерела.
 
     Зберігається **один раз на весь сервіс**, а не по копії на користувача:
     те саме оголошення зазвичай підходить під фільтри різних людей. Зв'язок
@@ -34,6 +55,24 @@ class Listing(IdMixin, Base):
 
     __tablename__ = "listings"
     __table_args__ = (
+        # Ключ оголошення — **складений**: «джерело + його власний id». До
+        # міграції `f9a2c47b8e13` унікальним був голий `olx_id`, і цим схема
+        # стверджувала, що джерело рівно одне. Лічильники сайтів незалежні,
+        # тож збіг числових id між OLX і AUTO.RIA — питання часу, а не
+        # ймовірності; при голому `UNIQUE` друге з двох таких оголошень просто
+        # не записалося б.
+        #
+        # Ім'я задане явно: конвенція `uq` (`app/models/base.py`) бере лише
+        # першу колонку й дала б `uq_listings_source` — ім'я, за яким не видно,
+        # що ключ складений.
+        #
+        # ⚠️ Порядок колонок значущий. `source` попереду, бо саме такий префікс
+        # обслуговує ще й вибірки «все з одного джерела» (`WHERE source = …`) —
+        # окремий індекс під них не потрібен. У зворотному порядку
+        # (`olx_id, source`) індекс для цих вибірок був би марний, а користі
+        # від нього рівно стільки ж: обидва однаково закривають upsert, який
+        # завжди приходить з обома колонками.
+        UniqueConstraint("source", "olx_id", name="uq_listings_source_olx_id"),
         # Нечітке порівняння описів для майбутньої дедуплікації:
         # `WHERE description_normalized % $1` / `similarity(...) > 0.8`.
         Index(
@@ -104,9 +143,27 @@ class Listing(IdMixin, Base):
     )
 
     # ── Ідентифікація ────────────────────────────────────────────────────
-    #: `data.id` з OLX API. BIGINT: id уже близькі до 10^9 і ростуть, а
-    #: id фотографій (та сама шкала лічильників) вже перевищили int32.
-    olx_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
+    #: Сайт, з якого прийшло оголошення. `NOT NULL` з дефолтом `'olx'`: усі
+    #: рядки, накопичені до появи другого джерела, — з OLX за побудовою, і
+    #: дефолт лишається чинним для поллера OLX, який про цю колонку не знає
+    #: нічого (`app/services/listings.py`).
+    source: Mapped[ListingSource] = mapped_column(
+        pg_enum(ListingSource, LISTING_SOURCE_ENUM),
+        server_default=ListingSource.OLX.value,
+        nullable=False,
+    )
+    #: Id оголошення **у його джерелі** — `data.id` з OLX API для `source='olx'`.
+    #: BIGINT: id уже близькі до 10^9 і ростуть, а id фотографій (та сама шкала
+    #: лічильників) вже перевищили int32.
+    #:
+    #: ⚠️ **Ім'я історичне й ширше за себе.** Сам по собі не унікальний — див.
+    #: `uq_listings_source_olx_id` вище; унікальна пара з `source`. Для другого
+    #: джерела тут лежатиме id AUTO.RIA, а не OLX, і назва колонки цього не
+    #: показує. Перейменування на `external_id` свідомо відкладене (роадмап
+    #: §2.5.2, крок 2): воно зачіпає три публічні схеми відповіді, ключ
+    #: вихідного вебхука й згенерований `schema.d.ts` — окрема правка з власною
+    #: ціною. Названо технічним боргом у §7.9.
+    olx_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     url: Mapped[str] = mapped_column(nullable=False)
 
     # ── Вміст ────────────────────────────────────────────────────────────
@@ -204,4 +261,6 @@ class Listing(IdMixin, Base):
     )
 
     def __repr__(self) -> str:
-        return f"<Listing id={self.id} olx_id={self.olx_id} status={self.status}>"
+        return (
+            f"<Listing id={self.id} source={self.source} olx_id={self.olx_id} status={self.status}>"
+        )

@@ -57,7 +57,7 @@
 ≥500 ₴», лише зниження і лише для тих фільтрів, які вже сповіщали про це
 оголошення — `core/config.py:255,260`). Від стеження за конкретним оголошенням:
 `price_change` (будь-який напрямок і зміна валюти), `content_change`,
-`listing_removed`, `listing_restored` (`apps/api/app/models/enums.py:116-141`).
+`listing_removed`, `listing_restored` (`apps/api/app/models/enums.py:145-170`).
 
 **Канали** — Telegram, e-mail, web-push, рівноправні: подія розводиться на всі
 активні, падіння одного не блокує решти (`apps/api/app/services/delivery.py`).

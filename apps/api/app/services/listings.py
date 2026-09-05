@@ -7,12 +7,18 @@
 
 Три рішення, які варто пояснити.
 
-**Upsert за `olx_id`, а не «спочатку SELECT, потім INSERT або UPDATE».**
-`listings` глобальні: те саме оголошення одночасно бачать фільтри різних
-користувачів, і два воркери легко зайдуть сюди з одним `olx_id`. `INSERT ...
-ON CONFLICT (olx_id) DO UPDATE` робить це атомарним; `first_seen_at` у списку
-оновлюваних колонок навмисно немає — «коли ми побачили його вперше» не
-переписується ніколи.
+**Upsert за ключем `(source, olx_id)`, а не «спочатку SELECT, потім INSERT
+або UPDATE».** `listings` глобальні: те саме оголошення одночасно бачать
+фільтри різних користувачів, і два воркери легко зайдуть сюди з одним id.
+`INSERT ... ON CONFLICT (source, olx_id) DO UPDATE` робить це атомарним;
+`first_seen_at` у списку оновлюваних колонок навмисно немає — «коли ми
+побачили його вперше» не переписується ніколи.
+
+⚠️ **Ключ складений, бо число id саме по собі оголошення не визначає.**
+Лічильники OLX і AUTO.RIA незалежні, тож той самий `olx_id` у двох джерелах —
+це два різні оголошення (міграція `f9a2c47b8e13`, роадмап §2.5.2). Джерело
+екземпляр знає одне — те, з яким його створили, — і в жоден запит воно не
+приходить ззовні.
 
 **Попередній стан читається одним запитом на всю пачку.** Він потрібен лише
 щоб вирішити, чи писати зліпок в історію: порівнювати треба з тим, що було
@@ -43,7 +49,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Listing, ListingPhoto, ListingSnapshot, ListingStatus
+from app.models import Listing, ListingPhoto, ListingSnapshot, ListingSource, ListingStatus
 from app.olx import Offer
 
 logger = logging.getLogger(__name__)
@@ -88,10 +94,17 @@ class _Snapshot:
 
 
 class ListingStore:
-    """Збереження оголошень у спільну таблицю `listings`."""
+    """Збереження оголошень у спільну таблицю `listings`.
 
-    def __init__(self, session: AsyncSession) -> None:
+    Один екземпляр працює з одним джерелом: `source` задається при створенні й
+    входить у ключ кожного запису (`uq_listings_source_olx_id`). Дефолт — OLX,
+    тому жоден із наявних викликів не змінився; друге джерело (М10) створить
+    свій екземпляр із власним значенням, а не додаватиме гілку сюди.
+    """
+
+    def __init__(self, session: AsyncSession, source: ListingSource = ListingSource.OLX) -> None:
         self._session = session
+        self._source = source
 
     async def save_many(self, offers: Sequence[Offer]) -> list[StoredListing]:
         """Зберегти пачку оголошень; порядок результату збігається зі вхідним.
@@ -107,12 +120,18 @@ class ListingStore:
         return [await self._save(offer, previous.get(offer.id)) for offer in offers]
 
     async def _save(self, offer: Offer, previous: _Snapshot | None) -> StoredListing:
-        values = _listing_values(offer)
+        values = _listing_values(offer, self._source)
         insertion = pg_insert(Listing).values(**values)
         upsert = insertion.on_conflict_do_update(
-            index_elements=[Listing.olx_id],
+            # Ціль конфлікту — складений ключ, а не голий `olx_id`: з другим
+            # джерелом те саме число більше не означає те саме оголошення
+            # (`uq_listings_source_olx_id`, міграція `f9a2c47b8e13`).
+            index_elements=[Listing.source, Listing.olx_id],
             # `first_seen_at` не оновлюємо ніколи — це мітка першої зустрічі.
-            set_={key: insertion.excluded[key] for key in values if key != "olx_id"},
+            # Колонки ключа теж: вони й так дорівнюють тому, по чому знайшли рядок.
+            set_={
+                key: insertion.excluded[key] for key in values if key not in ("source", "olx_id")
+            },
         ).returning(Listing.id)
         listing_id = await self._session.scalar(upsert)
         if listing_id is None:  # pragma: no cover — RETURNING завжди дає рядок
@@ -187,7 +206,12 @@ class ListingStore:
         return True
 
     async def _load_previous(self, olx_ids: Iterable[int]) -> dict[int, _Snapshot]:
-        """Стан відомих оголошень до запису — одним запитом на всю пачку."""
+        """Стан відомих оголошень до запису — одним запитом на всю пачку.
+
+        Вибірка звужена джерелом цього екземпляра: без цього оголошення
+        AUTO.RIA зі збіжним числом виглядало б як «уже відоме» й гасило б
+        сповіщення про справді нове (`created` рахується саме звідси).
+        """
         ids = set(olx_ids)
         if not ids:
             return {}
@@ -200,7 +224,7 @@ class ListingStore:
                 Listing.price,
                 Listing.currency,
                 Listing.status,
-            ).where(Listing.olx_id.in_(ids))
+            ).where(Listing.source == self._source, Listing.olx_id.in_(ids))
         )
         return {
             row.olx_id: _Snapshot(
@@ -307,8 +331,12 @@ class ListingStore:
             )
 
 
-def _listing_values(offer: Offer) -> dict[str, Any]:
+def _listing_values(offer: Offer, source: ListingSource) -> dict[str, Any]:
     """`Offer` → колонки `listings`.
+
+    `source` приходить параметром, а не з самого `Offer`: модель оголошення
+    описує те, що віддав сайт, і знати, як цей сайт називається в нашій
+    схемі, їй нізвідки.
 
     `last_seen_at` ставиться завжди: сам факт появи у видачі означає, що
     оголошення живе. `status` з тієї ж причини — `active`: у пошук потрапляють
@@ -328,6 +356,7 @@ def _listing_values(offer: Offer) -> dict[str, Any]:
     price = offer.price
     location = offer.location
     return {
+        "source": source,
         "olx_id": offer.id,
         "url": offer.url,
         "title": offer.title,

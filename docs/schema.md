@@ -278,7 +278,7 @@ Telegram-чат, прив'язаний до облікового запису.
 
 | Група | Колонки |
 | --- | --- |
-| Ідентифікація | `olx_id` (bigint **UNIQUE**), `url` |
+| Ідентифікація | `source` (enum, **NOT NULL DEFAULT `olx`**), `olx_id` (bigint), `url` — унікальна **пара** `(source, olx_id)`, не сам `olx_id` |
 | Вміст | `title`, `description`, `price` (numeric 14,2), `currency` (varchar 3), `published_at`, `refreshed_at`, `category_id`, `category_type` |
 | Локація | `region_id`, `region_name`, `city_id`, `city_name`, `district_id`, `district_name`, `latitude`, `longitude` (double) |
 | Продавець | `seller_id` (bigint), `seller_name`, `seller_is_business` |
@@ -289,6 +289,17 @@ Telegram-чат, прив'язаний до облікового запису.
 
 Деталі, які легко проґавити:
 
+* **Ключ оголошення складений — `(source, olx_id)`, а не голий `olx_id`.**
+  До міграції `f9a2c47b8e13` унікальним був сам `olx_id`, і цим схема
+  стверджувала, що джерело рівно одне. Лічильники id на різних сайтах
+  незалежні, тож збіг числа між OLX і AUTO.RIA — питання часу, а не
+  ймовірності: при голому `UNIQUE` друге з двох таких оголошень просто не
+  записалося б. Фундамент М10, роадмап §2.5.2.
+* ⚠️ **`olx_id` для не-OLX джерела містить id не з OLX** — ім'я колонки
+  історичне. Перейменування на `external_id` свідомо відкладене (§2.5.2,
+  крок 2): воно зачіпає три публічні схеми відповіді, ключ вихідного вебхука
+  й згенерований `apps/web/src/lib/api/schema.d.ts`. Це названий технічний
+  борг, а не недогляд.
 * `published_at` (`created_time`) ≠ `refreshed_at` (`last_refresh_time`).
   OLX сортує видачу за **другим**, тому «найновіша» стрічка наполовину складається
   з піднятих старих оголошень — це виміряно в розвідці OLX API
@@ -641,7 +652,7 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 
 | Індекс | Таблиця | Під який запит |
 | --- | --- | --- |
-| `uq_listings_olx_id` | listings | `WHERE olx_id = ?` — головний upsert-запит fetcher-а |
+| `uq_listings_source_olx_id` | listings | `ON CONFLICT (source, olx_id)` — головний upsert-запит fetcher-а. Префіксом `source` обслуговує ще й вибірки «все з одного джерела», тому окремого індексу під `source` немає |
 | `ix_listings_description_normalized_trgm` | listings | GIN + `gin_trgm_ops`: `WHERE description_normalized % ?`, `similarity(...) > 0.8` — нечітке порівняння описів для дедуплікації |
 | `ix_listings_status_last_seen_at` | listings | `WHERE status = 'active' AND last_seen_at < ?` — прибиральник, який позначає зниклі |
 | `ix_listings_duplicate_of_id` *(частковий)* | listings | усі клони одного оригіналу; `WHERE duplicate_of_id IS NOT NULL`, бо решта — суцільний NULL |
@@ -689,8 +700,8 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 
 ### Нативні enum, а не varchar + CHECK
 
-Обрано **нативні PostgreSQL enum** (`listing_status`, `watch_status`,
-`notification_channel_type`, `notification_delivery_status`,
+Обрано **нативні PostgreSQL enum** (`listing_status`, `listing_source`,
+`watch_status`, `notification_channel_type`, `notification_delivery_status`,
 `notification_type`, `notification_delivery_failure`, `poll_run_status`).
 
 * Значення валідує сама БД — жоден скрипт чи ручний `INSERT` не покладе в
@@ -742,6 +753,16 @@ of enum type`). Alembic виконує міграцію в транзакції,
 застосунку — `ListView` і `UserPlan` (`apps/api/app/schemas/user.py`),
 а БД тримає `NOT NULL` і дефолт. `users.is_admin` тут ні до чого: це `bool`,
 а не словник.
+
+⚠️ **`listings.source` за цією межею — enum, і не тому, що «значень мало».**
+Джерело не є ні станом життєвого циклу, ні продуктовим рішенням: це
+**технічний факт про походження рядка**, який після запису не змінюється
+ніколи. Головне ж — він **входить в унікальний ключ** `(source, olx_id)`, а
+ключ мусить спиратися на значення, яке валідує сама БД: рядок-одрук
+(`'OLX'` замість `'olx'`) у `varchar` створив би «третє джерело» на рівному
+місці й тихо розвів би одне оголошення на два. Розширення набору тут теж
+не продуктове рішення, а поява нового парсера — тобто подія, яка й так коштує
+міграції коду.
 
 ### `phash` як `bigint`, а не `bit(64)`
 
