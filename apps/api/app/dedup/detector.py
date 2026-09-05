@@ -22,6 +22,53 @@ Postgres (`bit_count(a::bit(64) # b::bit(64))`), схожість тексту �
 **3. Вердикт — правилами з `app/dedup/signals.py`.** Тут його немає навмисно:
 рішення має читатися й тестуватися без бази.
 
+## 🔴 Що дедуплікація робить із двома джерелами
+
+**Вона працює в межах одного джерела.** Кандидати шукаються тільки серед
+оголошень із тим самим `listings.source`, що й у вхідного; оголошення з OLX і
+оголошення з AUTO.RIA не порівнюються між собою **ніколи**, навіть якщо це те
+саме авто того самого продавця з тими самими фотографіями. Наслідок для
+користувача названий прямо: **міжджерельні дублі він побачить** — про одне авто
+на двох сайтах прийде два сповіщення.
+
+Це рішення, а не пропуск. Три з восьми ознак у `Signals` — це **непрозорі
+ідентифікатори з нумерації OLX**, які між сайтами не означають нічого:
+
+* `seller_id` — `user.id` з API OLX (`app/services/listings.py:378`). Продавець
+  на AUTO.RIA має власний id із власного лічильника, і рівність двох таких
+  чисел — **збіг, а не той самий продавець**. А `same_seller` — умова в трьох
+  правилах із чотирьох (`app/dedup/signals.py`), тобто хибне `True` тут не
+  послаблює доказ, а підробляє його. Той самий `seller_id` ще й веде окрему
+  вибірку кандидатів (`_by_seller`), тож без звуження вона тягла б у пару
+  випадкових чужих оголошень із другого сайта.
+* `category_id`, `city_id`/`district_id` — таксономія OLX. `same_category` і
+  `same_location` між джерелами так само перетворюються на лотерею.
+
+Лишаються фото й текст, і на них порогів **ніхто не міряв**: `phash`-поріг 6
+калібрований на реальних перепостах усередині OLX (перепост дає рівно 0,
+найближча пара різних фото — 12), а між сайтами та сама картинка проходить
+через два різні конвеєри перестиснення, і скільки бітів вона там втрачає — не
+виміряно, бо з AUTO.RIA у базі немає жодного рядка.
+
+**Чому саме в цей бік.** Ціна помилки несиметрична, і про це вся
+`app/dedup/signals.py`: зайвий дубль у стрічці — роздратування, схлопнуте
+оголошення — **ненадіслане сповіщення**, тобто тиха втрата того, заради чого
+користувач прийшов. Пускати на непоміряних порогах ознаки, три з яких свідомо
+брешуть, означало б купувати «менше дублів» за «іноді не приходить».
+
+⚠️ **Роадмап §2.5.2, крок 3 формулює це інакше** («саме міжджерельний випадок
+і є цінним») — і як опис *цінності* це правда: те саме авто на двох сайтах
+справді один товар. Але написано це до того, як хтось подивився, з чого
+складаються ознаки. Схлопувати можна буде тоді, коли з'явиться те, чим
+міжджерельну пару взагалі можна довести — нормалізований VIN або держномер із
+AUTO.RIA, тобто ознака, яка не залежить від нумерації сайта, — і коли на
+живій вибірці з обох джерел буде поміряно, скільки бітів `phash` коштує чуже
+перестиснення. Ні першого, ні другого сьогодні немає.
+
+**Де це закріплено.** Звуження стоїть у пошуку кандидатів (`_candidate_ids` і
+всі три запити під ним), тобто пара з різних джерел не доходить навіть до
+підрахунку ознак. Тест — `tests/test_dedup_sources.py`.
+
 **`address_normalized` навмисно НЕ шукається trigram-ом**, тому GIN-індексу за
 ним не додано. `map.lat/lon` в OLX розмиті до району (є `radius`), а сама
 колонка — це «область, місто, район»: у Києві під неї підпадають десятки тисяч
@@ -46,7 +93,7 @@ from sqlalchemy.orm import aliased
 
 from app.core.config import settings
 from app.dedup.signals import Signals, verdict
-from app.models import Listing, ListingPhoto, Notification
+from app.models import Listing, ListingPhoto, ListingSource, Notification
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +153,9 @@ class _Subject:
     """Оголошення, для якого шукаємо оригінал."""
 
     id: int
+    #: Сайт, з якого воно прийшло. Не ознака схожості, а **межа пошуку**:
+    #: кандидати беруться тільки з цього ж джерела (див. докстрінг модуля).
+    source: ListingSource
     title: str
     description_normalized: str | None
     seller_id: int | None
@@ -268,6 +318,11 @@ class DuplicateDetector:
         П'ятий рубіж новизни поверх чотирьох із `app/services/polling.py`.
         Ключове слово — «цьому фільтру»: інший користувач цього оголошення ще
         не бачив, і глушити його ми не маємо права.
+
+        Джерело тут не згадується й не потрібне: група збирається обходом
+        `duplicate_of_id`, а таке посилання може виникнути тільки всередині
+        одного джерела (`_candidate_ids`). Тобто глушіння успадковує межу
+        пошуку — міжджерельне сповіщення заглушити нічим.
         """
         if not listing_ids:
             return set()
@@ -301,6 +356,7 @@ class DuplicateDetector:
             await self._session.execute(
                 select(
                     Listing.id,
+                    Listing.source,
                     Listing.title,
                     Listing.description_normalized,
                     Listing.seller_id,
@@ -371,15 +427,28 @@ class DuplicateDetector:
         )
 
     async def _candidate_ids(self, subject: _Subject, own_hashes: Sequence[int]) -> list[int]:
-        """Кандидати з трьох індексованих вибірок, кожна зі своєю стелею."""
+        """Кандидати з трьох індексованих вибірок, кожна зі своєю стелею.
+
+        🔴 **Усі три звужені до `subject.source`** — і це єдине місце, де
+        рішення «дедуплікація працює в межах одного джерела» перетворюється
+        на код. Воно стоїть саме тут, а не в правилах: пара з різних джерел не
+        доходить навіть до підрахунку ознак, тож жодне правило не може її
+        підтвердити ані сьогодні, ані після зсуву будь-якого порога. Чому
+        так — у докстрінгу модуля.
+        """
         limit = settings.dedup_max_candidates
+        source = subject.source
         found: set[int] = set()
         if own_hashes:
-            found |= set(await self._session.scalars(_by_photo(subject.id, own_hashes, limit)))
+            found |= set(
+                await self._session.scalars(_by_photo(subject.id, source, own_hashes, limit))
+            )
 
         if subject.seller_id is not None:
             found |= set(
-                await self._session.scalars(_by_seller(subject.id, subject.seller_id, limit))
+                await self._session.scalars(
+                    _by_seller(subject.id, source, subject.seller_id, limit)
+                )
             )
 
         description = subject.description_normalized
@@ -392,7 +461,7 @@ class DuplicateDetector:
                 text(f"SET LOCAL pg_trgm.similarity_threshold = {_threshold()}")
             )
             found |= set(
-                await self._session.scalars(_by_description(subject.id, description, limit))
+                await self._session.scalars(_by_description(subject.id, source, description, limit))
             )
 
         found.discard(subject.id)
@@ -426,38 +495,69 @@ def _threshold() -> str:
     return f"{float(settings.dedup_description_similar):.4f}"
 
 
-def _by_photo(listing_id: int, own_hashes: Sequence[int], limit: int) -> Select[tuple[int]]:
-    """Оголошення, у яких є фото з таким самим `phash`.
+def _by_photo(
+    listing_id: int, source: ListingSource, own_hashes: Sequence[int], limit: int
+) -> Select[tuple[int]]:
+    """Оголошення **того самого джерела**, у яких є фото з таким самим `phash`.
 
     Точний збіг, а не відстань: він лягає на btree-індекс, а наближені пари
     все одно порахуються потім — але вже на звуженому наборі кандидатів.
     Хеші приходять уже без банерів магазину (`_own_hashes`).
+
+    Єдина з трьох вибірок, якій джерело коштує джойна: `phash` живе в
+    `listing_photos`, а `source` — у `listings`. Джойн тут дешевий — по PK на
+    вже звужений `ix_listing_photos_phash` набір, — і платити за нього
+    доводиться саме тому, що фотографія сама по собі найсильніший вхід:
+    прогледіти джерело тут означало б пустити міжджерельну пару далі.
     """
     return (
         select(ListingPhoto.listing_id)
         .distinct()
-        .where(ListingPhoto.phash.in_(own_hashes), ListingPhoto.listing_id != listing_id)
+        .join(Listing, Listing.id == ListingPhoto.listing_id)
+        .where(
+            ListingPhoto.phash.in_(own_hashes),
+            ListingPhoto.listing_id != listing_id,
+            Listing.source == source,
+        )
         .limit(limit)
     )
 
 
-def _by_seller(listing_id: int, seller_id: int, limit: int) -> Select[tuple[int]]:
-    """Свіжі оголошення того самого продавця — найчастіший вид перепосту."""
+def _by_seller(
+    listing_id: int, source: ListingSource, seller_id: int, limit: int
+) -> Select[tuple[int]]:
+    """Свіжі оголошення того самого продавця — найчастіший вид перепосту.
+
+    ⚠️ Звуження джерелом тут не оптимізація, а **виправлення**: `seller_id` —
+    це `user.id` із нумерації самого сайта, тож без нього вибірка збирала б
+    оголошення чужих людей, у яких на другому сайті випадково той самий номер.
+    """
     return (
         select(Listing.id)
-        .where(Listing.seller_id == seller_id, Listing.id != listing_id)
+        .where(
+            Listing.seller_id == seller_id,
+            Listing.id != listing_id,
+            Listing.source == source,
+        )
         .order_by(Listing.id.desc())
         .limit(limit)
     )
 
 
-def _by_description(listing_id: int, description: str, limit: int) -> Select[tuple[int]]:
-    """Оголошення зі схожим описом — через GIN-індекс за `pg_trgm`."""
+def _by_description(
+    listing_id: int, source: ListingSource, description: str, limit: int
+) -> Select[tuple[int]]:
+    """Оголошення того самого джерела зі схожим описом — GIN-індексом `pg_trgm`.
+
+    Порядок предикатів у плані обирає Postgres; `source` тут — це доважок до
+    вже індексованого `%`, а не окремий прохід.
+    """
     similarity = func.similarity(Listing.description_normalized, description)
     return (
         select(Listing.id)
         .where(
             Listing.id != listing_id,
+            Listing.source == source,
             Listing.description_normalized.op("%")(description),
         )
         .order_by(similarity.desc())
@@ -509,6 +609,11 @@ def _attributes(subject: _Subject, candidate_ids: Sequence[int]) -> Select[Any]:
     тобто «не схоже», а не `NULL`, який довелося б розбирати окремою гілкою на
     кожному використанні. Довжина при цьому теж 0, і текстова ознака вимикається
     порогом `dedup_min_description_length`.
+
+    `source` у `WHERE` — другий рубіж, а не перший: усі `candidate_ids` уже
+    прийшли з вибірок, звужених джерелом (`_candidate_ids`). Умова коштує
+    нічого (id вже відомі) і робить інваріант локальним: щоб ознаки
+    порахувалися для міжджерельної пари, зламатися має і тут, і там.
     """
     description = subject.description_normalized or ""
     return select(
@@ -528,7 +633,7 @@ def _attributes(subject: _Subject, candidate_ids: Sequence[int]) -> Select[Any]:
         func.least(
             func.coalesce(func.length(Listing.description_normalized), 0), literal(len(description))
         ).label("description_length"),
-    ).where(Listing.id.in_(candidate_ids))
+    ).where(Listing.id.in_(candidate_ids), Listing.source == subject.source)
 
 
 def _signals(subject: _Subject, row: Row[Any], *, photo: _PhotoSignals, own_photos: int) -> Signals:
