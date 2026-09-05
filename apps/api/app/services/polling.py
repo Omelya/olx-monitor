@@ -103,6 +103,7 @@ from app.models import (
     Filter,
     FilterMatch,
     Listing,
+    ListingSource,
     Notification,
     NotificationType,
     PollRun,
@@ -257,10 +258,16 @@ class FilterPoller:
     брокера.
     """
 
-    def __init__(self, session: AsyncSession, olx: OlxSearcher) -> None:
+    def __init__(
+        self, session: AsyncSession, olx: OlxSearcher, source: ListingSource = ListingSource.OLX
+    ) -> None:
         self._session = session
         self._olx = olx
-        self._listings = ListingStore(session)
+        #: Джерело, з яким працює цей поллер. Воно ж іде в ключ кожного запису
+        #: і в усі вибірки «а чи бачили ми вже це оголошення» — див.
+        #: `_is_known`. Дефолт — OLX, тож наявні виклики не змінилися.
+        self._source = source
+        self._listings = ListingStore(session, source)
         self._duplicates = DuplicateDetector(session)
         self._prices = PriceDropNotifier(session)
         self._cheap = CheapPriceNotifier(session)
@@ -457,12 +464,21 @@ class FilterPoller:
         return pages, list(offers.values())
 
     async def _is_known(self, filter_id: int, olx_id: int) -> bool:
-        """Чи цей фільтр уже бачив оголошення з таким `olx_id`."""
+        """Чи цей фільтр уже бачив оголошення з таким `olx_id` у цьому джерелі.
+
+        Джерело в умові обов'язкове: `olx_id` унікальний лише в парі з ним
+        (`uq_listings_source_olx_id`), тож без нього збіг чисел між OLX і
+        AUTO.RIA видав би чуже оголошення за вже бачене.
+        """
         return bool(
             await self._session.scalar(
                 select(FilterMatch.id)
                 .join(Listing, Listing.id == FilterMatch.listing_id)
-                .where(FilterMatch.filter_id == filter_id, Listing.olx_id == olx_id)
+                .where(
+                    FilterMatch.filter_id == filter_id,
+                    Listing.source == self._source,
+                    Listing.olx_id == olx_id,
+                )
                 .limit(1)
             )
         )

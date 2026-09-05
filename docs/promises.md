@@ -59,7 +59,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 - **Код:** `apps/api/app/dedup/detector.py:265` (`already_notified` — які
   оголошення цьому фільтру вже показували), застосування —
-  `apps/api/app/services/polling.py:592` (`_drop_seen_duplicates`).
+  `apps/api/app/services/polling.py:627` (`_drop_seen_duplicates`).
 - **Перевірка:** `tests/test_dedup.py:485` —
   `test_duplicate_is_matched_but_not_notified`.
 - **Межа обіцянки:** тиша діє тільки для **вашого** фільтра. Інший користувач
@@ -139,8 +139,8 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 - **Код:** `apps/api/app/services/exclusions.py:63` (`matched_exclusion`;
   межа слова — обгортання пробілами в `_tokenized`, `:52`); відсів стоїть між
-  походом в OLX і записом у базу — `apps/api/app/services/polling.py:464`
-  (`_drop_excluded`, викликається з `:319`).
+  походом в OLX і записом у базу — `apps/api/app/services/polling.py:486`
+  (`_drop_excluded`, викликається з `:332`).
 - **Перевірка:** `tests/test_exclude_words.py:37`
   (`test_word_boundary_saves_the_tiger`), `:120`
   (`test_excluded_offer_creates_no_match`), `:141`
@@ -426,7 +426,7 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
   лишається тут, а не переїхав у список обіцянок. М1 звузила питання (у
   `listings.raw` лишились тільки `id` і `params` — `docs/roadmap.md`,
   розділ 7.2), а хвиля 1 місії 2 закрила його в коді: `listings.seller_name`
-  (`apps/api/app/models/listing.py:113`) стирається через **14 днів** після
+  (`apps/api/app/models/listing.py:200`) стирається через **14 днів** після
   того, як оголошення зникло з OLX (`apps/api/app/services/lifecycle.py:102`),
   а сам рядок видаляється ще через 90 днів (`:169`). Обіцянки тут поки немає
   з іншої причини, ніж раніше: **формулювання про приватність — це юридичний
