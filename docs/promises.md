@@ -57,7 +57,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 > Продавець зняв і виставив те саме заново, перепостив в іншу категорію або
 > перекупник узяв ті самі фото — ви отримаєте про це одне сповіщення, а не три.
 
-- **Код:** `apps/api/app/dedup/detector.py:265` (`already_notified` — які
+- **Код:** `apps/api/app/dedup/detector.py:315` (`already_notified` — які
   оголошення цьому фільтру вже показували), застосування —
   `apps/api/app/services/polling.py:627` (`_drop_seen_duplicates`).
 - **Перевірка:** `tests/test_dedup.py:485` —
