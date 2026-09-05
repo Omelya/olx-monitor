@@ -94,8 +94,8 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 - **Код:** `apps/api/app/services/price_drop.py:163` (`worth_sending` — пороги
   приходять аргументом саме тому, що «варте сповіщення» тепер не має відповіді
-  без питання «кому»); дефолти — `apps/api/app/core/config.py:291`
-  (`price_drop_min_percent = 5`) і `apps/api/app/core/config.py:296`
+  без питання «кому»); дефолти — `apps/api/app/core/config.py:319`
+  (`price_drop_min_percent = 5`) і `apps/api/app/core/config.py:324`
   (`price_drop_min_amount = 500`); власні пороги фільтра —
   `apps/api/app/models/filter.py:138`, а `NULL → дефолт` розбирається в одному
   місці — `apps/api/app/services/price_drop.py:125` (`DropThresholds.resolve`).
@@ -107,7 +107,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   (`test_filter_without_own_thresholds_behaves_exactly_as_before`).
 - **Межа обіцянки:** поріг у гривнях рахується у валюті оголошення, курсів
   у сервісі немає, тож для $ і € він виходить суворішим — тобто помилка йде
-  в бік мовчання (`apps/api/app/core/config.py:296`, коментар там же).
+  в бік мовчання (`apps/api/app/core/config.py:324`, коментар там же).
 
 ### 1.4. У сповіщенні про здешевлення видно стару ціну поруч із новою
 
@@ -215,18 +215,30 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 ---
 
-## 2. Полиця частоти: 180 секунд — це дозвіл, а не час доставки
+## 2. Полиця частоти: 180 секунд — це дозвіл платної полиці, а не час доставки
 
-Найменший інтервал, який можна поставити фільтру, — **180 секунд**.
+Найменший інтервал, який можна поставити фільтру, — **180 секунд на платній
+полиці**. На безкоштовній мінімум інший — **6 годин**.
 
-- **Код:** `apps/api/app/core/config.py:606`
-  (`min_check_interval_seconds = 180`); межа заходить у схему як `ge` —
-  `apps/api/app/schemas/filter.py:454` (`CheckInterval`), і в текст для
-  користувача — `apps/api/app/api/routes/filters.py:115`. Значення за
-  замовчуванням у нового фільтра — 300 с (`apps/api/app/schemas/filter.py:498`).
+🔴 **Це дві різні обіцянки, і плутати їх не можна.** Сітку полиць задав
+власник продукту 04.09.2026 (`docs/roadmap.md`, §7.9 п. 36 і §7.18,
+рішення 4); до того 180 с справді були спільними для всіх, і саме тому цей
+розділ раніше стверджував протилежне.
+
+- **Код:** межа платної полиці — `apps/api/app/core/config.py:644`
+  (`min_check_interval_seconds = 180`); межа безкоштовної —
+  `apps/api/app/services/plans.py:136` (`FREE_MIN_CHECK_INTERVAL_SECONDS`,
+  6 годин). Яку з двох застосувати, вирішує полиця користувача, а не
+  глобальна настройка: `apps/api/app/services/filters.py:221` бере
+  `min_check_interval_seconds` з `PlanLimits` за `user_id`. Схема тримає
+  лише **абсолютну** нижню межу як `ge` —
+  `apps/api/app/schemas/filter.py:467` (`CheckInterval`), і в текст для
+  користувача межа заходить через
+  `apps/api/app/api/routes/filters.py:115`. Значення за замовчуванням у
+  нового фільтра — 300 с (`apps/api/app/schemas/filter.py:511`).
 
 **Формулювання, яке можна писати:** «мінімальний дозволений інтервал перевірки
-— 3 хвилини».
+— 3 хвилини **на платній полиці**; на безкоштовній — 6 годин».
 
 **Формулювання, якого писати не можна:** «ми повідомляємо за 3 хвилини».
 
@@ -258,8 +270,12 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 (`docs/competitors.md:271`), Visualping $35 (`docs/competitors.md:272`),
 Wachete ~$50 (`docs/competitors.md:273`). У Sniping Tool наші 180 с лягають
 між тарифами Starter €9 (15 хв) і Pro €19 (1 хв) —
-`docs/competitors.md:308`. Ми віддаємо цю полицю безкоштовно й ніде про це не
-пишемо.
+`docs/competitors.md:308`. Тобто наша **платна** полиця стоїть там, де ринок
+бере $35–50, — і це орієнтир саме для платної полиці, а не твердження, що ми
+роздаємо її безкоштовно. Безкоштовна полиця з її 6 годинами в цьому
+порівнянні не бере участі взагалі: 6 год — це нижче за будь-який із
+перелічених платних тарифів, і продавати її як «п'ятихвилинну полицю
+задарма» було б неправдою.
 
 ⚠️ **Це чужі цифри, не наш вимір**, і вони різної якості: прайс Sniping Tool
 перевірений першоджерелом (`docs/competitors.md:898`), а Wachete — ні,
@@ -305,7 +321,7 @@ docker compose -f docker-compose.prod.yml exec api \
    (`apps/api/scripts/telemetry_report.py:154`) — і це не нуль, а відсутність
    даних.
 2. **Вікно не ширше 30 днів.** Сліди проходів живуть
-   `poll_run_retention_days = 30` (`apps/api/app/core/config.py:110`) і
+   `poll_run_retention_days = 30` (`apps/api/app/core/config.py:138`) і
    прибираються щоденною задачею; `--days 90` звіт прийме й попередить, але
    даних за квартал не буде за побудовою (`docs/roadmap.md`, розділ 7.9, п. 6).
 3. **Число буде по конкретному каналу, а не «в середньому».** Спільної медіани
@@ -346,8 +362,10 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 свідомо консервативний режим походу, і всі три числа — конфіг, а не тимчасове
 обмеження, яке колись «оптимізують»:
 
-- не частіше ніж раз на 180 с на фільтр — `apps/api/app/core/config.py:606`;
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:633`
+- не частіше ніж раз на 180 с на фільтр навіть на платній полиці —
+  `apps/api/app/core/config.py:644` (на безкоштовній — 6 год,
+  `apps/api/app/services/plans.py:136`);
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:679`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).
