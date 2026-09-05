@@ -746,6 +746,137 @@ async def test_missing_creation_date_never_notifies(db_session: AsyncSession) ->
     assert result.notifications == 0
 
 
+# ───────────────── сторож на зникнення часу публікації ─────────────────
+# §2.5.2, крок 7. Уся суть — у різниці між двома проходами, які ззовні дають
+# однаковий нуль сповіщень: «свіжого нема» (норма, мовчимо) і «картки є, а дат
+# у них немає» (злам розмітки джерела, падаємо гучно).
+
+
+async def test_cards_without_publication_date_fail_the_poll(db_session: AsyncSession) -> None:
+    """Картки є, часу публікації немає в жодній — прохід не успішний.
+
+    Це рівно та пастка, заради якої сторож і заводився: `_is_fresh` відповів би
+    «ні» на кожне оголошення, сповіщень не було б, і без цього рубежу прохід
+    відзвітував би `ok` із нулем нових — тобто повна тиша.
+    """
+    user = await make_user(db_session, "undated@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)  # засіяння, щоб наступний прохід був робочим
+
+    undated = [offer_payload(2002), offer_payload(2003)]
+    for payload in undated:
+        payload.pop("created_time")
+    olx.set_pages(search_payload(undated))
+    result = await poller.poll(instance.id)
+
+    assert result.status is PollStatus.FAILED
+    assert result.error is not None
+    assert "часу публікації" in result.error
+    # Робота проходу не викидається: оголошення записані, збіги теж — падає
+    # лише вердикт про те, чи можна цьому проходу вірити.
+    assert result.offers == 2
+    assert result.matches == 2
+    assert result.notifications == 0
+    assert await count(db_session, Listing) == 3
+
+    run = (await poll_runs(db_session))[-1]
+    assert run.status is PollRunStatus.FAILED
+    assert run.error is not None and "часу публікації" in run.error
+    assert (run.offers, run.matches, run.notifications) == (2, 2, 0)
+
+
+async def test_an_empty_feed_is_not_a_broken_source(db_session: AsyncSession) -> None:
+    """Порожня стрічка — нормальна робоча ситуація, а не привід кричати.
+
+    Другий бік того самого рубежу і головне, що він мусить розрізняти: якби
+    «нуль карток» вважався зламом, сторож шумів би щогодини на кожному вузькому
+    фільтрі — тобто його б вимкнули.
+    """
+    user = await make_user(db_session, "quiet@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    olx.set_pages(search_payload([]))
+    result = await poller.poll(instance.id)
+
+    assert result.status is PollStatus.OK
+    assert result.error is None
+    assert (result.offers, result.matches, result.notifications) == (0, 0, 0)
+    assert (await poll_runs(db_session))[-1].status is PollRunStatus.OK
+
+
+async def test_a_dated_card_among_undated_keeps_the_poll_healthy(
+    db_session: AsyncSession,
+) -> None:
+    """Одна картка з датою — і скарги немає: поріг за дефолтом «в жодній».
+
+    Дефолт `1.0` навмисно не спрацьовує на окремому оголошенні без дати: такі
+    трапляються і в живій видачі OLX, і поріг нижче одиниці зробив би сторожа
+    шумним рівно там, де він має мовчати.
+    """
+    user = await make_user(db_session, "mixed@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    undated = offer_payload(2002)
+    undated.pop("created_time")
+    olx.set_pages(search_payload([undated, offer_payload(2003)]))
+    result = await poller.poll(instance.id)
+
+    assert result.status is PollStatus.OK
+    assert result.error is None
+    # Датована картка сповіщення дає, недатована — ні: сам `_is_fresh` не
+    # послаблено, сторож лише робить видимим випадок, коли він мовчить весь.
+    assert result.matches == 2
+    assert result.notifications == 1
+
+
+async def test_the_undated_threshold_is_configurable(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Поріг — настройка: джерело з відомою часткою без дати можна затягнути."""
+    monkeypatch.setattr(settings, "poll_undated_share_threshold", 0.5)
+    user = await make_user(db_session, "threshold@example.com")
+    instance = await make_filter(db_session, user)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    undated = offer_payload(2002)
+    undated.pop("created_time")
+    olx.set_pages(search_payload([undated, offer_payload(2003)]))
+    result = await poller.poll(instance.id)
+
+    assert result.status is PollStatus.FAILED
+    assert result.error is not None and "50%" in result.error
+
+
+async def test_a_seeding_pass_without_dates_also_complains(db_session: AsyncSession) -> None:
+    """Тихий перший прохід теж мусить скаржитися.
+
+    Засіяння навмисно не створює сповіщень, тож нуль у ньому не доводить нічого
+    — і саме тому зламане джерело сховалося б у ньому найкраще. Розбирається
+    тут не «скільки надіслали», а «чи можна взагалі вирішити, що свіже».
+    """
+    user = await make_user(db_session, "seed-undated@example.com")
+    instance = await make_filter(db_session, user)
+    undated = offer_payload(1001)
+    undated.pop("created_time")
+    olx = FakeOlx(search_payload([undated]))
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.seeding is True
+    assert result.status is PollStatus.FAILED
+    assert result.error is not None and "часу публікації" in result.error
+
+
 # ────────────────────────── координація в задачі ──────────────────────────
 # Сама Celery-задача синхронна й крутить власний event loop, тож перевіряємо
 # те, що вона робить до й після виклику сервісу, — `_poll`. Ні брокер, ні
