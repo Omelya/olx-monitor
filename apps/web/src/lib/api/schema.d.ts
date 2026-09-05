@@ -1061,6 +1061,34 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/admin/users/{user_id}/plan": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Виставити користувачеві полицю
+     * @description Переставляє людину на вказану полицю (`free` або `paid`). **Єдиний спосіб змінити тариф через API** — і він адмінський: оплати в сервісі немає, самостійно полицю собі ніхто не міняє.
+     *
+     *     У відповіді — **увесь профіль тієї людини** після зміни, разом з обчисленими числами полиці (`max_active_filters`, `max_active_watches`, `min_check_interval_seconds`, `webhook_allowed`). Тобто результат видно одразу, без другого запиту й без тлумачення назви полиці на клієнті.
+     *
+     *     **Ідемпотентно**: та сама полиця вдруге — знову `200`, а не помилка.
+     *
+     *     ⚠️ **Ліміти не застосовуються заднім числом.** Переведення на вужчу полицю нічого не вимикає й не видаляє: у людини з 15 фільтрами всі 15 лишаються робочими, просто наступний вона вже не створить і не ввімкне. Це чинна властивість сервісу (`app/services/plans.py`), а не особливість цього маршруту.
+     *
+     *     Невідома назва полиці або порожнє тіло — `422`. Неіснуючий `user_id` — `404`, але **тільки для адміністратора**: усім іншим маршрут відповідає `403 admin_required` незалежно від того, чи такий користувач є.
+     */
+    post: operations["set_user_plan"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -3371,6 +3399,40 @@ export interface components {
       new_password: string;
     };
     /**
+     * PlanAssignment
+     * @description Що саме адміністратор виставляє людині — рівно одне поле, назва полиці.
+     *
+     *     Конверт навколо одного рядка, а не голий `plan` у шляху чи в query, з тієї
+     *     ж причини, з якої тіло взагалі є тілом: зміна полиці — дія, а не навігація,
+     *     і її параметр не має лежати там, куди дивляться логи проксі й історія
+     *     браузера. Заразом конверт лишає місце для другого поля (наприклад,
+     *     причини зміни), не ламаючи клієнтів.
+     *
+     *     🔴 **Тип поля — той самий `UserPlan`, що й у `UserRead.plan`**, а не власний
+     *     перелік назв. Другий перелік — це рівно той клас помилки, який уся ця
+     *     місія обходить: два словники полиць розійшлися б мовчки, і маршрут почав
+     *     би приймати назву, якої модель не знає, або відмовляти в тій, яку знає.
+     *     Повноту самого `UserPlan` щодо `Plan` стереже
+     *     `tests/test_plans.py::test_plan_literal_matches_model`.
+     *
+     *     `extra="forbid"` — за зразком `UserPreferencesUpdate`: запит із помилковою
+     *     назвою поля (`plan_name`) має впасти `422`, а не мовчки нічого не змінити.
+     *     Поле обов'язкове: `PATCH`-семантики «не передав — не міняй» тут немає, бо
+     *     міняти більше нема чого, а порожнє тіло на `POST`, який існує заради однієї
+     *     зміни, — майже напевно помилка клієнта.
+     */
+    PlanAssignment: {
+      /**
+       * Plan
+       * @description Полиця, яку виставити цій людині. Допустимі значення — ті самі, що приходять у полі `plan` профілю й у довіднику `GET /plans`; невідома назва — `422`.
+       *
+       *     Виставлення тієї самої полиці вдруге — успіх, а не помилка: маршрут описує бажаний стан, а не перехід.
+       * @example paid
+       * @enum {string}
+       */
+      plan: "free" | "paid";
+    };
+    /**
      * PlanList
      * @description Сітка тарифів цілком.
      *
@@ -3776,7 +3838,7 @@ export interface components {
       list_view: "list" | "grid";
       /**
        * Plan
-       * @description Полиця: `free` — 3 фільтри, 3 стеження, перевірка не частіше ніж раз на 6 годин і без вебхука; `paid` — 10 фільтрів, 20 стежень, 3 хвилини і вебхук. Змінюється поки що лише вручну в БД: оплати в сервісі ще немає. Самі числа — в полях нижче, і брати їх треба звідти, а не тлумачити назву полиці на клієнті.
+       * @description Полиця: `free` — 3 фільтри, 3 стеження, перевірка не частіше ніж раз на 6 годин і без вебхука; `paid` — 10 фільтрів, 20 стежень, 3 хвилини і вебхук. Змінює її **адміністратор** (`POST /admin/users/{user_id}/plan`) — самостійно, з кабінету, полиця не міняється: оплати в сервісі ще немає. Самі числа — в полях нижче, і брати їх треба звідти, а не тлумачити назву полиці на клієнті.
        * @default paid
        * @example paid
        * @enum {string}
@@ -7693,6 +7755,107 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["PlanList"];
+        };
+      };
+    };
+  };
+  set_user_plan: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Кому міняємо полицю */
+        user_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PlanAssignment"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UserRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
         };
       };
     };

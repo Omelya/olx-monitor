@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.api.routes import (
+    admin,
     auth,
     channels,
     dictionaries,
@@ -26,3 +27,4 @@ api_router.include_router(channels.router)
 api_router.include_router(notifications.router)
 api_router.include_router(dictionaries.router)
 api_router.include_router(plans.router)
+api_router.include_router(admin.router)
