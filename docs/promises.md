@@ -59,7 +59,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 - **Код:** `apps/api/app/dedup/detector.py:315` (`already_notified` — які
   оголошення цьому фільтру вже показували), застосування —
-  `apps/api/app/services/polling.py:662` (`_drop_seen_duplicates`).
+  `apps/api/app/services/polling.py:690` (`_drop_seen_duplicates`).
 - **Перевірка:** `tests/test_dedup.py:485` —
   `test_duplicate_is_matched_but_not_notified`.
 - **Межа обіцянки:** тиша діє тільки для **вашого** фільтра. Інший користувач
@@ -139,8 +139,8 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 - **Код:** `apps/api/app/services/exclusions.py:63` (`matched_exclusion`;
   межа слова — обгортання пробілами в `_tokenized`, `:52`); відсів стоїть між
-  походом в OLX і записом у базу — `apps/api/app/services/polling.py:499`
-  (`_drop_excluded`, викликається з `:345`).
+  походом в OLX і записом у базу — `apps/api/app/services/polling.py:527`
+  (`_drop_excluded`, викликається з `:368`).
 - **Перевірка:** `tests/test_exclude_words.py:37`
   (`test_word_boundary_saves_the_tiger`), `:120`
   (`test_excluded_offer_creates_no_match`), `:141`
