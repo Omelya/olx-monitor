@@ -1035,6 +1035,32 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/plans": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Сітка тарифів
+     * @description Усі полиці сервісу з їхніми лімітами — щоб сторінку тарифів можна було намалювати, не тримаючи другої копії чисел у клієнті.
+     *
+     *     **Без автентифікації**: це прайс-лист, і людина має бачити його **до** реєстрації.
+     *
+     *     ⚠️ **Числа своєї полиці клієнт бере з `GET /me`, а не звідси.** Профіль уже містить готові `max_active_filters`, `max_active_watches`, `min_check_interval_seconds` і `webhook_allowed` — саме ті, що діють для цієї людини. Цей довідник — про сітку загалом; тлумачити `plan` із профілю через нього не треба, інакше правд стане дві й вони розійдуться мовчки (наприклад, щойно комусь виставлять індивідуальний ліміт).
+     *
+     *     **Ціни у відповіді немає** — і це не пропуск: платити в сервісі поки що нічим, полиця виставляється вручну в БД. Докладніше — в описі схеми.
+     */
+    get: operations["list_plans"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -3343,6 +3369,64 @@ export interface components {
        * @example correct-horse-battery
        */
       new_password: string;
+    };
+    /**
+     * PlanList
+     * @description Сітка тарифів цілком.
+     *
+     *     Конверт, а не голий масив, — з тієї ж причини, що й у `app/schemas/
+     *     dictionary.py`: у відповідь рано чи пізно доведеться додати поле поруч зі
+     *     списком (валюту, коли з'явиться білінг; позначку «ця полиця у вас зараз»),
+     *     і зробити це, не зламавши клієнтів, можна лише якщо кореневий об'єкт уже
+     *     об'єкт.
+     */
+    PlanList: {
+      /**
+       * Plans
+       * @description Усі полиці сервісу. Порядок — той, у якому вони оголошені в коді (`free`, потім `paid`), тобто від меншої до більшої; клієнт може малювати їх у ньому й не сортувати.
+       */
+      plans: components["schemas"]["PlanRead"][];
+    };
+    /**
+     * PlanRead
+     * @description Одна полиця сітки: назва й чотири осі, якими полиці різняться.
+     *
+     *     Поля навмисно названі так само, як однойменні поля `UserRead` — це ті самі
+     *     величини, і різниця лише в тому, про кого вони: там про конкретну людину,
+     *     тут про полицю як таку.
+     */
+    PlanRead: {
+      /**
+       * Name
+       * @description Машиночитна назва полиці — те саме значення, що приходить у полі `plan` профілю (`GET /me`). Показувати людині варто не її, а власний переклад: тут це ключ, а не підпис.
+       * @example paid
+       * @enum {string}
+       */
+      name: "free" | "paid";
+      /**
+       * Max Active Filters
+       * @description Скільки фільтрів дозволено тримати увімкненими одночасно на цій полиці. Вимкнені не рахуються.
+       * @example 10
+       */
+      max_active_filters: number;
+      /**
+       * Max Active Watches
+       * @description Скільки стежень за окремими оголошеннями дозволено тримати увімкненими одночасно на цій полиці. Призупинені не рахуються.
+       * @example 20
+       */
+      max_active_watches: number;
+      /**
+       * Min Check Interval Seconds
+       * @description Найчастіше, як на цій полиці можна перевіряти фільтр, секунди. Саме ця вісь, а не кількість фільтрів, і є різницею полиць по суті.
+       * @example 180
+       */
+      min_check_interval_seconds: number;
+      /**
+       * Webhook Allowed
+       * @description Чи дає ця полиця канал «вебхук». Решта каналів (Telegram, пошта, push) є на обох.
+       * @example true
+       */
+      webhook_allowed: boolean;
     };
     /**
      * PollHealthState
@@ -7589,6 +7673,26 @@ export interface operations {
            *     }
            */
           "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_plans: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PlanList"];
         };
       };
     };
