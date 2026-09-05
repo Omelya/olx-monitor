@@ -55,6 +55,20 @@ class UserRead(BaseModel):
         description="Деактивований користувач лишається в БД, але не логіниться",
         examples=[True],
     )
+    is_admin: bool = Field(
+        default=False,
+        description=(
+            "Чи має **ця людина** адміністративні права в сервісі. Береться з колонки "
+            "`users.is_admin`, яку поки що виставляють лише вручну в БД — ендпоінта, "
+            "що видає права, немає.\n\n"
+            "⚠️ Це **підказка для інтерфейсу**, а не дозвіл: поле каже, чи є сенс "
+            "малювати адмінський розділ, і більше нічого. Жодна дія не стає "
+            "дозволеною від того, що тут `true` — кожен адміністративний маршрут "
+            "перевіряє ознаку сам, на сервері (`AdminUser` у `app/api/deps.py`), і "
+            "відповідає `403 admin_required` незалежно від того, що показав клієнт."
+        ),
+        examples=[False],
+    )
     email_verified_at: datetime | None = Field(
         default=None,
         description=(
@@ -154,6 +168,7 @@ class UserRead(BaseModel):
             id=user.id,
             email=user.email,
             is_active=user.is_active,
+            is_admin=user.is_admin,
             email_verified_at=user.email_verified_at,
             list_view=cast(ListView, user.list_view),
             plan=cast(UserPlan, user.plan),
