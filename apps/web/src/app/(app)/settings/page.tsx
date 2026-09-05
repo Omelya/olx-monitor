@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { ChangePasswordForm } from "@/components/account/change-password-form";
 import { DeleteAccount } from "@/components/account/delete-account";
 import { EmailVerification } from "@/components/account/email-verification";
+import { PlanSummary } from "@/components/account/plan-summary";
 import { SettingsSection } from "@/components/account/settings-section";
 import { InfoNote } from "@/components/info-note";
 import { readMe } from "@/lib/auth/me";
@@ -28,6 +29,11 @@ export const dynamic = "force-dynamic";
  *
  * Профіль читаємо через `readMe()` — він у `React.cache()`, і layout уже зробив
  * цей запит, тож зайвого оберту до API тут немає.
+ *
+ * Секція «Ваша полиця» показує **числа цієї людини** з того самого профілю, а
+ * сітку обох полиць — окрема публічна сторінка `/plans`, куди веде посилання
+ * звідси. Свого пункту в шапці вона не отримала з тієї ж причини, що й
+ * видалення акаунта: запас ширини там від'ємний (`apps/web/README.md`).
  */
 export default async function SettingsPage() {
   const profile = await readMe();
@@ -48,6 +54,13 @@ export default async function SettingsPage() {
           <dt className="text-muted-foreground">Email</dt>
           <dd className="mt-0.5 font-medium break-all">{email ?? "—"}</dd>
         </dl>
+      </SettingsSection>
+
+      <SettingsSection
+        title="Ваша полиця"
+        description="Межі, які діють для вашого акаунта просто зараз."
+      >
+        <PlanSummary profile={profile ?? undefined} />
       </SettingsSection>
 
       <SettingsSection

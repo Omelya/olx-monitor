@@ -74,5 +74,9 @@ export type DictionarySource = components["schemas"]["DictionarySource"];
 export type TokenPair = components["schemas"]["TokenPair"];
 export type PasswordChangeRequest = components["schemas"]["PasswordChangeRequest"];
 export type UserRead = components["schemas"]["UserRead"];
+export type PlanList = components["schemas"]["PlanList"];
+export type PlanRead = components["schemas"]["PlanRead"];
+/** Машинна назва полиці — те саме об'єднання, що в `UserRead.plan` і `PlanRead.name`. */
+export type PlanName = PlanRead["name"];
 export type ErrorResponse = components["schemas"]["ErrorResponse"];
 export type ErrorDetail = components["schemas"]["ErrorDetail"];
