@@ -7,7 +7,9 @@
 
 Поруч — `VerifiedUser`: той самий користувач, але з підтвердженою поштою
 акаунта. Його просять маршрути, які щось **створюють**; решта лишається на
-`CurrentUser` (див. `get_verified_user`).
+`CurrentUser` (див. `get_verified_user`). І `AdminUser` — той самий
+`VerifiedUser` з ознакою `users.is_admin`, єдиний носій підвищених прав у
+проєкті (див. `get_admin_user`).
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_session
-from app.core.errors import AuthenticationError
+from app.core.errors import AdminRequiredError, AuthenticationError
 from app.core.rate_limit import (
     TELEGRAM_LINK_PER_IP,
     TELEGRAM_LINK_PER_USER,
@@ -255,6 +257,46 @@ async def get_verified_user(user: CurrentUser) -> User:
 
 
 VerifiedUser = Annotated[User, Depends(get_verified_user)]
+
+
+async def get_admin_user(user: VerifiedUser) -> User:
+    """Адміністратор сервісу: `users.is_admin` **плюс** підтверджена пошта.
+
+    🔴 Будується поверх `VerifiedUser`, а не поверх `CurrentUser`, і це не
+    економія рядка. Адміністратор із непідтвердженою поштою — це одне з двох:
+    або незавершена реєстрація (людина ще не довела, що скринька її), або
+    чужий вхід у чужий акаунт. У першому випадку права видавати рано, у
+    другому — не тому. Ціна помилки тут інша, ніж у гейта на створення:
+    невідновлюваний доступ до чужої скриньки — єдине, що стоїть між зловмисником
+    і відновленням пароля, тож саме адмінські маршрути мають вимагати
+    підтвердження найсуворіше, а не найм'якше. Незручність нульова: людина, яка
+    доросла до адмінських прав, точно може підтвердити свою пошту.
+
+    Порядок відмов із цього випливає: непідтверджена пошта дає `403
+    email_not_verified` (від `get_verified_user`) ще до того, як ознака взагалі
+    читається, — тобто адміністратор без підтвердження всередину не проходить.
+
+    Не адміністратор — `403 admin_required` з навмисно беззмістовним текстом:
+    він не розрізняє «ти не адміністратор» і «такого користувача немає» й не
+    згадує саму ознаку. Це знадобиться маршруту наступної хвилі
+    (`POST /admin/users/{user_id}/plan`), який прийматиме чужий `user_id`:
+    інакше різниця відповідей перетворила б його на оракул по чужих акаунтах.
+    Докладно — у докстрінгу `AdminRequiredError`.
+
+    ⚠️ Ознака **не** видається жодним маршрутом і не буде: перший адміністратор
+    з'являється лише `UPDATE users SET is_admin = true WHERE email = '…'` (див.
+    докстрінг `User.is_admin`).
+
+    `VerifiedUser` вирішується один раз: FastAPI кешує залежності в межах запиту.
+    """
+    if not user.is_admin:
+        raise AdminRequiredError
+    return user
+
+
+#: Публічний аліас поруч із `CurrentUser` і `VerifiedUser` — маршрут просить
+#: `AdminUser` і далі не думає про перевірку взагалі.
+AdminUser = Annotated[User, Depends(get_admin_user)]
 
 
 async def limit_telegram_link(request: Request, user: CurrentUser, limiter: RateLimiterDep) -> None:
