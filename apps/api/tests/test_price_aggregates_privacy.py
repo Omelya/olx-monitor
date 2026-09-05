@@ -217,7 +217,11 @@ async def test_aggregate_row_holds_no_trace_of_its_source(db_session: AsyncSessi
         city_id=268,
         seller_id=1529422445,
         seller_name="Олександр",
-        published_at=_noon(date.today()),
+        # 🔴 Доба UTC, а не місцева: вікно агрегації рахується від
+        # `datetime.now(UTC).date()` (`app/services/price_aggregates.py`), тож у
+        # EEST з півночі до третьої `date.today()` вже завтрашній — оголошення
+        # падало б за вікно, і `.one()` кидав би `NoResultFound` щоночі.
+        published_at=_noon(datetime.now(UTC).date()),
     )
     db_session.add(listing)
     await db_session.flush()

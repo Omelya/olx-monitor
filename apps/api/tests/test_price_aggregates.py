@@ -304,7 +304,16 @@ async def test_aggregate_survives_the_listing_cleanup(db_session: AsyncSession) 
 
     # Обидва кроки життєвого циклу: архівування, потім видалення назавжди.
     assert await archive_removed_listings(db_session, limit=100, now=NOW) == 3
-    later = NOW + timedelta(days=settings.listing_delete_after_days + 1)
+
+    # 🔴 Два різні годинники, і це навмисно. `archive_removed_listings` ставить
+    # `archived_at=func.now()` — годинником БД, спільним для всього проходу
+    # (`app/services/lifecycle.py`), а не переданим `now`. Тож «пізніше» треба
+    # рахувати від справжньої мітки, а не від замороженого `NOW`: інакше вікно
+    # видалення прив'язується до календарної дати й тест гниє від плину часу —
+    # рівно те, що сталося 05.09.2026 (§7.9 п. 47 `docs/roadmap.md`).
+    archived_at = await db_session.scalar(select(func.min(Listing.archived_at)))
+    assert archived_at is not None, "архівування не проставило `archived_at`"
+    later = archived_at + timedelta(days=settings.listing_delete_after_days + 1)
     assert await delete_archived_listings(db_session, limit=100, now=later) == 3
     assert await db_session.scalar(select(func.count()).select_from(Listing)) == 0
 
