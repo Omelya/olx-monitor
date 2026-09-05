@@ -8,6 +8,12 @@ export const WATCHES_ROUTE = "/watches";
 export const CHANNELS_ROUTE = "/channels";
 export const HISTORY_ROUTE = "/history";
 export const SETTINGS_ROUTE = "/settings";
+/**
+ * Сітка тарифів. Публічна навмисно — рівно з тієї ж причини, що й `GET /plans`
+ * у бекенді: прайс має бути видно **до** реєстрації, а не лише зсередини
+ * кабінету. Тому маршрут ще й у `PUBLIC_ROUTES` нижче.
+ */
+export const PLANS_ROUTE = "/plans";
 export const EMAIL_CONFIRM_ROUTE = "/email/confirm";
 /** Підтвердження пошти **акаунта** — не плутати з `/email/confirm` (адреса сповіщень). */
 export const EMAIL_VERIFY_ROUTE = "/email/verify";
@@ -48,6 +54,7 @@ export const SESSION_ENDED_REASONS = ["expired", "deleted"] as const;
  * `respondWith()` на навігацію — офлайн-сторінка просто не показалася б.
  */
 export const PUBLIC_ROUTES = [
+  PLANS_ROUTE,
   EMAIL_CONFIRM_ROUTE,
   EMAIL_VERIFY_ROUTE,
   EMAIL_UNSUBSCRIBE_ROUTE,

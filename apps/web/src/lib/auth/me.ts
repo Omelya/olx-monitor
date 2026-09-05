@@ -3,39 +3,14 @@ import "server-only";
 import { cache } from "react";
 
 import { apiQuery } from "@/lib/api/server";
-import { DEFAULT_LIST_VIEW, type ListView, toListView } from "@/lib/listings/view";
+import { DEFAULT_LIST_VIEW, type ListView } from "@/lib/listings/view";
 import { FALLBACK_MIN_CHECK_INTERVAL_SECONDS } from "@/lib/validation/filter";
 
-/** Профіль поточного користувача в тому обсязі, який потрібен інтерфейсу. */
-export interface AccountProfile {
-  email: string;
-  /** Коли підтверджено пошту акаунта (ISO, UTC). `null` — не підтверджено. */
-  emailVerifiedAt: string | null;
-  /** Яким виглядом показувати списки оголошень — вибір людини з профілю. */
-  listView: ListView;
-  /**
-   * Найчастіше, як **ця людина** може перевіряти фільтр, секунди — число її
-   * полиці (`free` — 21600, `paid` — 180).
-   *
-   * Береться саме з цього поля, а не тлумаченням `plan` на клієнті: полиць
-   * може стати більше, а числа платної живуть у конфізі бекенда й міняються
-   * без участі фронтенду.
-   */
-  minCheckIntervalSeconds: number;
-  /** Скільки фільтрів цій людині дозволено тримати увімкненими одночасно. */
-  maxActiveFilters: number;
-  /**
-   * Чи дає полиця цієї людини канал «вебхук» (`free` — ні, `paid` — так).
-   *
-   * Береться з поля відповіді, а не тлумаченням `plan` на клієнті, з тієї ж
-   * причини, що й `minCheckIntervalSeconds` вище: сітку полиць міняє бекенд.
-   *
-   * ⚠️ Прапорець про **створення**, а не про доставку: у людини з `false`
-   * цілком може бути живий вебхук, налаштований раніше, і він продовжує
-   * працювати. Що є — каже список каналів; що можна завести — це поле.
-   */
-  webhookAllowed: boolean;
-}
+import { toAccountProfile, type AccountProfile } from "./profile";
+
+// Форма профілю живе в чистому `./profile.ts` (щоб розкладку відповіді можна
+// було перевірити без мережі), але імпортують її з цього модуля — як і доти.
+export type { AccountProfile };
 
 /**
  * Профіль поточного користувача — те, що віддає `GET /me`.
@@ -49,16 +24,7 @@ export interface AccountProfile {
  */
 export const readMe = cache(async (): Promise<AccountProfile | null> => {
   const result = await apiQuery((client) => client.GET("/me"));
-  return result.ok
-    ? {
-        email: result.data.email,
-        emailVerifiedAt: result.data.email_verified_at ?? null,
-        listView: toListView(result.data.list_view),
-        minCheckIntervalSeconds: result.data.min_check_interval_seconds,
-        maxActiveFilters: result.data.max_active_filters,
-        webhookAllowed: result.data.webhook_allowed,
-      }
-    : null;
+  return result.ok ? toAccountProfile(result.data) : null;
 });
 
 /**
