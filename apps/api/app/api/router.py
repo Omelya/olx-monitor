@@ -10,6 +10,7 @@ from app.api.routes import (
     health,
     listings,
     notifications,
+    plans,
     users,
     watches,
 )
@@ -24,3 +25,4 @@ api_router.include_router(listings.router)
 api_router.include_router(channels.router)
 api_router.include_router(notifications.router)
 api_router.include_router(dictionaries.router)
+api_router.include_router(plans.router)
