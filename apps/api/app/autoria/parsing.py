@@ -1,0 +1,248 @@
+"""Розбір стрічки AUTO.RIA — і насамперед часу публікації.
+
+Джерело — «класичний» шаблон стрічки `https://auto.ria.com/uk/car/used/`. Чому
+саме він, а не сусідні два, вирішено не тут: роадмап §2.5.2 звів дві розвідки
+й обрав шлях A. Коротко, щоб не ходити:
+
+* `/uk/search/` (новий React-шаблон) віддає **відносний рядок** («17 годин
+  тому»), найдрібніша поділка — години. Для відсічки свіжості це непридатне;
+* сторінка самого оголошення не має дати **взагалі** — ні атрибутів, ні
+  `datePublished` у JSON-LD. Тобто збагачення деталями дату не поверне: якщо
+  її не забрали зі стрічки, її вже нізвідки взяти;
+* `/bff/*` закритий `robots.txt` і не чіпається.
+
+──────────────────────────── головне рішення ────────────────────────────
+
+🔴 **`data-add-date` → `published_at`, `data-update-date` → `refreshed_at`.**
+У кожній картці лежать два окремі атрибути:
+
+```html
+<span data-add-date="2026-09-03 18:10:07" data-update-date="2026-09-03 18:10:07">
+```
+
+Це рівно та сама пара, що `created_time` / `last_refresh_time` у OLX, і
+розкладається вона так само (`app/services/listings.py`). Переплутати їх —
+найдорожча помилка цього модуля, і вона **не ламає збірку**: вимір #774 знайшов
+**71 картку з 99 (72 %)** з різницею `update - add > 60 с`, тобто взявши
+`data-update-date` за час публікації, продукт слав би шквал сповіщень про
+«нове», яке новим не є. Тест на це розрізнення —
+`tests/autoria/test_parsing.py::test_published_at_comes_from_add_date`.
+
+──────────────────────────── часовий пояс ────────────────────────────
+
+⚠️ **Зсуву в рядку немає.** `2026-09-03 18:10:07` — це київський місцевий час,
+і пояс доводиться проставляти самим. Роадмап (§2.5.2, крок 5) називає це
+«місцем для помилки на годину двічі на рік», і саме так воно й є: наївний
+`datetime` + `timedelta(hours=3)` дає рік правильних дат і два зіпсовані дні.
+
+Тому — `ZoneInfo("Europe/Kyiv")` і `.astimezone(UTC)`: у БД, як і для OLX,
+лягає UTC. Обидва переходи перевірені тестами
+(`tests/autoria/test_parsing.py`, березень і жовтень).
+
+🔴 **Неоднозначну годину жовтневого переходу читаємо як `fold=0` — літній
+час**, тобто **ранішу** з двох можливих UTC-міток. Це не «як вийшло», а вибір:
+із двох прочитань свіжішого не буває, і помилитися в бік «оголошення старше,
+ніж насправді» безпечніше, ніж навпаки — старіше оголошення щонайбільше не
+дасть сповіщення, молодше дало б фальшиве. Ціна помилки та сама, що в
+`_is_fresh`, і напрямок обрано той самий.
+
+──────────────────────────── чого тут немає ────────────────────────────
+
+**Фото не віддаються — порожній список, свідомо.** `PhotoFetcher` знає рівно
+шаблон CDN OLX (`;s={width}x{height}`), а черга хешування джерела не розрізняє
+(докстрінг `app/dedup/photos.py`). Віддати сюди `cdn*.riastatic.com` означало б
+або зламати хешування, або розв'язувати розвилку `photos.py` у цій же задачі.
+Перша версія клієнта цього не робить — обмеження назване, а не забуте.
+
+**Опис береться зі стрічки як є.** У картці він уже обрізаний самим сайтом, і
+повного тексту без походу на сторінку оголошення не буде — а туди клієнт не
+ходить (див. вище: дати там однаково немає).
+
+⚠️ **`data-advertisement-id` мусить бути числом.** На кожній сторінці стрічки є
+рівно одна секція `ticket-item`, у якої в атрибутах стоять **плейсхолдери**
+(`data-advertisement-id="{id}"`) — це клієнтський шаблон, який сайт заповнює
+джаваскриптом. Дати в ньому немає ніколи. Якби парсер віддавав його як
+оголошення, кожен прохід приносив би одну картку без часу публікації — тобто
+рівно те, чого шукає сторож `_undated_breakdown`, тільки завжди. Тому нечислові
+id відсіюються мовчки, і на цьому стоїть окремий тест.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from html import unescape
+from typing import Final
+from zoneinfo import ZoneInfo
+
+from app.autoria.errors import AutoRiaParseError
+from app.olx.models import Offer, OfferLocation, OfferPrice
+
+logger = logging.getLogger(__name__)
+
+#: Пояс, у якому AUTO.RIA пише свої дати. Зсуву в рядку немає — див. докстрінг.
+KYIV: Final = ZoneInfo("Europe/Kyiv")
+
+#: Формат обох атрибутів дати: `YYYY-MM-DD HH:MM:SS`, точність до секунди.
+_DATE_FORMAT: Final = "%Y-%m-%d %H:%M:%S"
+
+#: Початок картки оголошення. Клас має пробіл на кінці не завжди (`ticket-item `
+#: у звичайних, `ticket-item new__ticket t paid` у промо нових авто), тому
+#: межа — саме `ticket-item` як окреме слово в атрибуті класу.
+_CARD_RE: Final = re.compile(r'<section\s+class="[^"]*\bticket-item\b[^"]*"[^>]*>')
+
+_ID_RE: Final = re.compile(r'data-advertisement-id="(\d+)"')
+_ADD_DATE_RE: Final = re.compile(r'data-add-date="([^"]*)"')
+_UPDATE_DATE_RE: Final = re.compile(r'data-update-date="([^"]*)"')
+_LINK_RE: Final = re.compile(r'<a\s+class="m-link-ticket"\s+href="([^"]+)"')
+_TITLE_RE: Final = re.compile(r'<a\b[^>]*\bclass="address"[^>]*\btitle="([^"]*)"')
+_PRICE_RE: Final = re.compile(r'data-main-currency="([^"]*)"\s+data-main-price="([^"]*)"')
+_SELLER_RE: Final = re.compile(r'data-user-id="(\d+)"')
+_LOCATION_RE: Final = re.compile(
+    r'<li class="item-char view-location js-location">.*?</i>\s*([^<]+?)\s*<', re.DOTALL
+)
+_DESCRIPTION_RE: Final = re.compile(
+    r'<p class="descriptions-ticket">\s*<span>(.*?)</span>', re.DOTALL
+)
+_TAG_RE: Final = re.compile(r"<[^>]+>")
+#: Ознака того, що наступна сторінка існує. Стрічка малює її посиланням
+#: «Вперед →» з класом `js-next`; на останній сторінці елемента немає.
+_NEXT_RE: Final = re.compile(r'class="page-link js-next\b')
+
+#: Хост, від якого добудовуються відносні посилання карток.
+BASE_URL: Final = "https://auto.ria.com"
+
+
+def parse_feed(html: str) -> tuple[list[Offer], bool]:
+    """Сторінка стрічки → оголошення й ознака «є наступна».
+
+    Кидає `AutoRiaParseError`, лише коли це **не стрічка взагалі**: сторінка без
+    жодної секції `ticket-item` і без блока пагінації — це або капча, або
+    редизайн, або чужий URL. Стрічка з нулем оголошень при цьому помилкою
+    **не** є: «нічого не знайдено» — нормальна відповідь, і плутати її зі зламом
+    не можна (та сама межа, що в `_undated_breakdown`).
+
+    ⚠️ Картка **без дати** теж не помилка на цьому рівні: вона віддається з
+    `created_time=None`, і рішення про те, чи це злам, ухвалює прохід. Тут ми
+    лише чесно кажемо, що знайшли.
+    """
+    starts = [match.start() for match in _CARD_RE.finditer(html)]
+    if not starts and 'id="pagination"' not in html and "searchResults" not in html:
+        raise AutoRiaParseError(
+            "Сторінка не схожа на стрічку AUTO.RIA: немає ані карток `ticket-item`, "
+            f"ані блока результатів (перші 200 символів: {html[:200]!r})"
+        )
+
+    offers: list[Offer] = []
+    bounds = [*starts, len(html)]
+    for index, start in enumerate(starts):
+        offer = _parse_card(html[start : bounds[index + 1]])
+        if offer is not None:
+            offers.append(offer)
+    return offers, bool(_NEXT_RE.search(html))
+
+
+def _parse_card(card: str) -> Offer | None:
+    """Одна секція `ticket-item` → `Offer`, або `None`, якщо це не оголошення.
+
+    `None` повертається мовчки рівно у двох випадках: id не числовий
+    (клієнтський шаблон — див. докстрінг модуля) або немає посилання й назви,
+    без яких оголошення безглузде. Обидва — не привід валити весь прохід.
+    """
+    id_match = _ID_RE.search(card)
+    if id_match is None:
+        # Шаблон-порожняк із `data-advertisement-id="{id}"`. Він є на кожній
+        # сторінці, і сказати про нього в лог означало б попередження щопрохід.
+        return None
+    offer_id = int(id_match.group(1))
+
+    url = _absolute(_first(_LINK_RE, card))
+    title = _first(_TITLE_RE, card)
+    if url is None or title is None:
+        logger.warning("Картка AUTO.RIA %s без посилання або назви — пропущено", offer_id)
+        return None
+
+    price_match = _PRICE_RE.search(card)
+    price = None
+    if price_match is not None:
+        price = _price(currency=price_match.group(1), amount=price_match.group(2))
+
+    seller_match = _SELLER_RE.search(card)
+    city = _first(_LOCATION_RE, card)
+    description = _text(_first(_DESCRIPTION_RE, card) or "")
+
+    return Offer(
+        id=offer_id,
+        url=url,
+        title=unescape(title),
+        description_html=description,
+        description=description,
+        # 🔴 Порядок цих двох рядків — усе, заради чого написаний модуль.
+        created_time=parse_kyiv_datetime(_first(_ADD_DATE_RE, card)),
+        last_refresh_time=parse_kyiv_datetime(_first(_UPDATE_DATE_RE, card)),
+        status="active",
+        seller_id=int(seller_match.group(1)) if seller_match is not None else None,
+        location=_location(city),
+        # Фото свідомо порожні — див. докстрінг модуля.
+        photos=(),
+        price=price,
+        raw={"id": offer_id},
+    )
+
+
+def parse_kyiv_datetime(value: str | None) -> datetime | None:
+    """`"2026-09-03 18:10:07"` (київський місцевий) → aware `datetime` в UTC.
+
+    Пояс проставляється тут і ніде більше. Повертає `None` на всьому, що не
+    розібралося, — саме `None` доносить до `_is_fresh` і `_undated_breakdown`
+    правду «часу публікації немає», і підміняти його `datetime.now()` не можна
+    ні за яких обставин: це перетворило б тиху сліпоту на шквал фальшивих
+    сповіщень.
+    """
+    if not value:
+        return None
+    try:
+        # Наївний навмисно: пояс проставляється рядком нижче, і зробити це
+        # мусить саме цей модуль — у джерелі зсуву немає.
+        naive = datetime.strptime(value.strip(), _DATE_FORMAT)
+    except ValueError:
+        logger.warning("Не вдалося розібрати дату AUTO.RIA: %r", value[:40])
+        return None
+    # `fold=0` явно: у неоднозначну годину жовтневого переходу це літній час,
+    # тобто **раніша** з двох UTC-міток. Обґрунтування — докстрінг модуля.
+    return naive.replace(tzinfo=KYIV, fold=0).astimezone(UTC)
+
+
+def _first(pattern: re.Pattern[str], text: str) -> str | None:
+    match = pattern.search(text)
+    return match.group(1) if match is not None else None
+
+
+def _absolute(href: str | None) -> str | None:
+    if not href:
+        return None
+    return href if href.startswith("http") else f"{BASE_URL}{href}"
+
+
+def _text(html: str) -> str:
+    """Обрізаний опис із картки → плаский текст."""
+    return unescape(_TAG_RE.sub(" ", html)).strip()
+
+
+def _price(*, currency: str, amount: str) -> OfferPrice | None:
+    try:
+        value = Decimal(amount)
+    except (InvalidOperation, ValueError):
+        return None
+    return OfferPrice(value=value, currency=currency.upper()[:3] or None)
+
+
+def _location(city: str | None) -> OfferLocation:
+    # Гео-id AUTO.RIA у стрічці немає, а чужі id тут були б гірші за їх
+    # відсутність: дедуплікація порівнює саме id (`app/dedup/signals.py`), і
+    # число з нумерації іншого сайта означало б «збіглися лічильники», а не «те
+    # саме місто». Лишається сама назва — її досить і для сповіщення, і для
+    # нормалізованої адреси.
+    return OfferLocation(city_name=unescape(city) if city else None)
