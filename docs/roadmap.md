@@ -140,7 +140,7 @@
 зміни полиці») було чинним рівно один день: ендпоінт зміни полиці з'явився —
 адмінський `POST /admin/users/{user_id}/plan`
 (`apps/api/app/api/routes/admin.py:75`), — а разом із ним публічний довідник
-`GET /plans` (`apps/api/app/api/routes/plans.py:65`) і веб, який полицю
+`GET /plans` (`apps/api/app/api/routes/plans.py:68`) і веб, який полицю
 нарешті показує (`apps/web/src/app/plans/page.tsx:31`,
 `apps/web/src/components/account/plan-summary.tsx:26`). 🔴 **Половина
 формулювання лишилась чинною: білінгу немає** — ні провайдера, ні підписок,
@@ -502,7 +502,7 @@ Xoler: 1 пошук / 4 год → безліміт / 5 хв. Webmon: 3 лінк
 (`apps/api/app/api/routes/admin.py:75`), адмінський: право дає колонка
 `users.is_admin` (`apps/api/app/models/user.py:103`), яку читає залежність
 `AdminUser` (`apps/api/app/api/deps.py:299`). Сітку обох полиць віддає
-публічний `GET /plans` (`apps/api/app/api/routes/plans.py:65`), а веб її
+публічний `GET /plans` (`apps/api/app/api/routes/plans.py:68`), а веб її
 показує — блок «Ваша полиця» в налаштуваннях
 (`apps/web/src/components/account/plan-summary.tsx:26`) і публічна сторінка
 `/plans` (`apps/web/src/app/plans/page.tsx:31`). Борги ж пп. 31–33 закриті
@@ -3997,7 +3997,7 @@ id = …`); `PATCH /me` приймає лише `list_view`, тобто `plan` �
   створить. Це властивість сервісу (`apps/api/app/services/plans.py`), а не
   цього маршруту, і перевірена вона з обох боків окремими тестами.
 
-**Довідник полиць теж є — `GET /plans`** (`apps/api/app/api/routes/plans.py:65`,
+**Довідник полиць теж є — `GET /plans`** (`apps/api/app/api/routes/plans.py:68`,
 схеми — `apps/api/app/schemas/plan.py:40`, `:85`). Він **публічний, без
 токена**: прайс-лист людина має бачити **до** реєстрації — рівно тому веб і
 малює `/plans` без middleware. Числа рахуються `PlanLimits.resolve()` на кожен

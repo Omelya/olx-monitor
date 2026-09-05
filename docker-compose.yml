@@ -88,7 +88,7 @@ x-api-environment: &api-environment
   # словами ще до звернення до API.
   ACCOUNT_RESTORE_WINDOW_DAYS: ${ACCOUNT_RESTORE_WINDOW_DAYS:-14}
   ACCOUNT_PURGE_INTERVAL_SECONDS: ${ACCOUNT_PURGE_INTERVAL_SECONDS:-86400}
-  MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-20}
+  MAX_ACTIVE_FILTERS_PER_USER: ${MAX_ACTIVE_FILTERS_PER_USER:-10}
   MIN_CHECK_INTERVAL_SECONDS: ${MIN_CHECK_INTERVAL_SECONDS:-180}
   # Життєвий цикл оголошень: через скільки днів після зникнення з OLX рядок
   # їде в архів (з вичищенням персональних даних — §12.1) і через скільки днів
