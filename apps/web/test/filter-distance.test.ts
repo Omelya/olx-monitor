@@ -49,6 +49,7 @@ function formValues(overrides: Partial<FilterFormValues> = {}): FilterFormValues
     // Пороги зниження ціни — теж не параметр OLX: у `params` вони не їдуть.
     price_drop_min_percent: null,
     price_drop_min_amount: null,
+    listing_max_age_days: null,
     currency: "",
     state: [],
     owner_type: "",

@@ -1864,6 +1864,7 @@ export interface components {
      *         "не робочий"
      *       ],
      *       "is_active": true,
+     *       "listing_max_age_days": 400,
      *       "name": "iPhone 15 у Києві до 20 000",
      *       "params": {
      *         "category_id": 85,
@@ -1903,6 +1904,8 @@ export interface components {
       price_drop_min_percent?: (number | string) | null;
       /** Price Drop Min Amount */
       price_drop_min_amount?: (number | string) | null;
+      /** Listing Max Age Days */
+      listing_max_age_days?: number | null;
       /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди. Нижня межа залежить від полиці (`plan` у `GET /me`) — в OLX ходимо консервативно.
@@ -2171,6 +2174,12 @@ export interface components {
        */
       price_drop_min_amount: string | null;
       /**
+       * Listing Max Age Days
+       * @description Власний поріг віку оголошення в добах. `null` — діє дефолт сервісу (той самий, що й до появи цього поля). Це відсічка проти піднять, а не визначення новизни: бачене цим фільтром вдруге не прийде за будь-якого порога.
+       * @example 400
+       */
+      listing_max_age_days: number | null;
+      /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди
        * @example 300
@@ -2221,15 +2230,16 @@ export interface components {
      *     **порожній список**, тобто «виключних слів більше немає». Це не окремішня
      *     примха, а та сама семантика PUT, і форма на вебі завжди шле повний список.
      *
-     *     Так само й пороги зниження ціни: не передане поле означає `null`, тобто
-     *     «дефолт сервісу». Тут семантика PUT нічого не псує — навпаки, збігається з
-     *     формою, де порожнє поле й означає «як у всіх».
+     *     Так само й пороги зниження ціни та порог віку оголошення: не передане поле
+     *     означає `null`, тобто «дефолт сервісу». Тут семантика PUT нічого не псує —
+     *     навпаки, збігається з формою, де порожнє поле й означає «як у всіх».
      * @example {
      *       "check_interval_seconds": 600,
      *       "exclude_words": [
      *         "на запчастини"
      *       ],
      *       "is_active": true,
+     *       "listing_max_age_days": 400,
      *       "name": "iPhone 15 Pro у Києві",
      *       "params": {
      *         "category_id": 85,
@@ -2267,6 +2277,8 @@ export interface components {
       price_drop_min_percent?: (number | string) | null;
       /** Price Drop Min Amount */
       price_drop_min_amount?: (number | string) | null;
+      /** Listing Max Age Days */
+      listing_max_age_days?: number | null;
       /**
        * Check Interval Seconds
        * @description Періодичність перевірки, секунди. Нижня межа залежить від полиці (`plan` у `GET /me`) — в OLX ходимо консервативно.

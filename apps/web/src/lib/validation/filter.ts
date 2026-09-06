@@ -25,6 +25,12 @@ export const MAX_PRICE_DROP_MIN_PERCENT = 100;
 /** Стеля власного порога в грошах — те, що вміщає `numeric(14,2)`. */
 export const MAX_PRICE_DROP_MIN_AMOUNT = 999_999_999_999.99;
 /**
+ * Стеля власного порога віку оголошення, доби — та сама, що `MAX_LISTING_MAX_AGE_DAYS`
+ * у `apps/api/app/schemas/filter.py`. Десять років: це не «розумна межа», а спосіб
+ * зняти відсічку по суті, лишивши поле числовим.
+ */
+export const MAX_LISTING_MAX_AGE_DAYS = 3650;
+/**
  * ⚠️ **Запасне значення, а не межа.** Справжній мінімум залежить від полиці
  * людини і приходить із `GET /me` полем `min_check_interval_seconds`
  * (`apps/api/app/schemas/user.py`, рахує `PlanLimits.resolve()`): на `free` це
@@ -209,6 +215,37 @@ function optionalDistance() {
     .transform((value) => (value === "" ? null : Number(value)));
 }
 
+/**
+ * Порожній рядок = «не задано». Інакше — ціле число більше за нуль.
+ *
+ * Цілочисловий брат `optionalDecimal` (`lib/validation/decimal.ts`): та сама
+ * форма «порожнє = `null` = дефолт сервісу», але без дробової частини й без
+ * рядка на виході — на бекенді це звичайний `int`, а не `Decimal`, тож
+ * округлювати тут нічого. Нуль відхиляється окремим повідомленням: у базі на
+ * нього стоїть `CHECK (… > 0)`, і 422 замість підказки під полем був би
+ * помилкою рівня «форма знала, але промовчала».
+ */
+function optionalPositiveInteger({
+  label,
+  max,
+  tooBig,
+}: {
+  label: string;
+  max: number;
+  tooBig: string;
+}) {
+  return z
+    .string()
+    .trim()
+    .refine((value) => value === "" || DIGITS_ONLY.test(value), `${label}: тільки цілі числа`)
+    .refine(
+      (value) => value === "" || Number(value) > 0,
+      `${label}: має бути більшим за нуль — порожнє поле і є «як усюди»`,
+    )
+    .refine((value) => value === "" || Number(value) <= max, `${label}: ${tooBig}`)
+    .transform((value) => (value === "" ? null : Number(value)));
+}
+
 function optionalPrice(label: string) {
   return z
     .string()
@@ -348,6 +385,14 @@ export function makeFilterFormSchema(minCheckIntervalSeconds: number) {
           label: "Поріг у грошах",
           max: MAX_PRICE_DROP_MIN_AMOUNT,
           tooBig: "завелике значення",
+        }),
+        // Так само не параметр пошуку: OLX сортує «найновіше» за часом підняття,
+        // тож у голові видачі трапляються давні оголошення, які продавець щойно
+        // підняв. Порожнє поле = `null` = дефолт сервісу.
+        listing_max_age_days: optionalPositiveInteger({
+          label: "Вік оголошення",
+          max: MAX_LISTING_MAX_AGE_DAYS,
+          tooBig: `не більше ${MAX_LISTING_MAX_AGE_DAYS} діб`,
         }),
         currency: z.union([z.literal(""), z.enum(["UAH", "USD", "EUR"])]),
         // Мультивибір: OLX приймає масив (`filter_enum_state[0]`, `[1]`, …). Порожній

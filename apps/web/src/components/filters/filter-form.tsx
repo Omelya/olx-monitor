@@ -126,6 +126,7 @@ const FORM_FIELDS = [
   "currency",
   "price_drop_min_percent",
   "price_drop_min_amount",
+  "listing_max_age_days",
   "state",
   "owner_type",
   "check_interval_seconds",
@@ -260,6 +261,12 @@ export function FilterForm({
       // наше налаштування сповіщення. Порожнє поле означає «як у всіх».
       price_drop_min_percent: formatDecimal(filter?.price_drop_min_percent),
       price_drop_min_amount: formatDecimal(filter?.price_drop_min_amount),
+      // Теж не з `params` і теж «порожнє = як у всіх»: у запиті до OLX віку
+      // немає, відсічку робить воркер по даті створення з видачі.
+      listing_max_age_days:
+        filter?.listing_max_age_days === null || filter?.listing_max_age_days === undefined
+          ? ""
+          : String(filter.listing_max_age_days),
       // Дефолт нового фільтра мусить бути з дозволених цій людині: 5 хвилин на
       // free — це готова помилка ще до того, як людина щось обрала.
       check_interval_seconds: String(
@@ -381,6 +388,7 @@ export function FilterForm({
   const checkSummary = summarize(
     [
       intervals.find((option) => option.value === values.check_interval_seconds)?.label,
+      values.listing_max_age_days ? `свіжіші за ${values.listing_max_age_days} діб` : null,
       values.is_active ? null : "вимкнено",
     ],
     "",
@@ -546,6 +554,24 @@ export function FilterForm({
                   label="Як часто перевіряти"
                   options={intervals}
                   description={`Частіше ніж ${formatInterval(minCheckIntervalSeconds)} не можна — в OLX ходимо консервативно.`}
+                />
+
+                <TextField
+                  name="listing_max_age_days"
+                  label="Не писати про оголошення, старші за, діб"
+                  inputMode="numeric"
+                  placeholder="як усюди в сервісі"
+                  description={
+                    <>
+                      Скільки діб від публікації оголошення воно ще варте сповіщення. Порожнє — як
+                      усюди в сервісі: кілька діб. Для нерухомості й авто варто збільшити (30, 90,
+                      365) — там оголошення живуть місяцями, і щойно створений фільтр цілком може
+                      вперше побачити старе. Відсічка потрібна проти <strong>піднять</strong>: OLX
+                      сортує «найновіше» за часом підняття, тож у голові видачі трапляються давні
+                      оголошення, які продавець щойно підняв. На повтори це не впливає — про що цей
+                      фільтр уже писав, вдруге не прийде за будь-якого порога.
+                    </>
+                  }
                 />
 
                 <Controller
