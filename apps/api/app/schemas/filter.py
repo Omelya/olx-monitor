@@ -416,6 +416,38 @@ PriceDropMinAmount = Annotated[
     ),
 ]
 
+
+#: Стеля власного порога віку — десять років у добах. Межа продуктова, а не
+#: структурна: усе, що старше десяти років, ніяка стрічка вже не віддає, а
+#: число без стелі відкривало б шлях до `timedelta` з переповненням.
+MAX_LISTING_MAX_AGE_DAYS: Final = 3650
+
+ListingMaxAgeDays = Annotated[
+    int,
+    Field(
+        gt=0,
+        le=MAX_LISTING_MAX_AGE_DAYS,
+        description=(
+            "Скільки діб від **створення** оголошення воно ще варте сповіщення. "
+            "Стандартні кілька діб правильні для товарів і затісні для нерухомості "
+            "чи авто, де оголошення місячної давнини цілком може бути новиною для "
+            "щойно заведеного фільтра.\n\n"
+            "⚠️ Це поріг **віку**, а не новизни. Новизна пофільтрова: усе, про що цей "
+            "фільтр уже писав, вдруге не прийде, хоч який тут поріг. Відсічка існує "
+            "проти **піднять** — OLX сортує «найновіше» за часом підняття, тож у "
+            "голові видачі трапляються старі оголошення, які продавець щойно підняв.\n\n"
+            "`null` — «як у всіх»: діє дефолт сервісу, і фільтр поводиться рівно так, "
+            "як поводився до появи цього поля. Нуль заборонений (**422**) і не означає "
+            "«вимкнути»: він зробив би несвіжим геть усе, включно зі щойно створеним. "
+            f"Щоб зняти відсічку по суті, поставте велике число — стеля "
+            f"{MAX_LISTING_MAX_AGE_DAYS} діб (десять років).\n\n"
+            "⚠️ Оголошення **без дати створення** мовчить за будь-якого порога: вік "
+            "невідомий, і помиляємось ми в бік мовчання."
+        ),
+        examples=[400],
+    ),
+]
+
 ExcludeWords = Annotated[
     list[str],
     Field(
@@ -496,6 +528,7 @@ class FilterCreate(BaseModel):
                     },
                     "exclude_words": ["на запчастини", "не робочий"],
                     "price_drop_min_percent": "10.00",
+                    "listing_max_age_days": 400,
                     "check_interval_seconds": 300,
                     "is_active": True,
                 }
@@ -508,6 +541,7 @@ class FilterCreate(BaseModel):
     exclude_words: ExcludeWords
     price_drop_min_percent: PriceDropMinPercent | None = None
     price_drop_min_amount: PriceDropMinAmount | None = None
+    listing_max_age_days: ListingMaxAgeDays | None = None
     check_interval_seconds: CheckInterval = 300
     is_active: bool = Field(default=True, description="Створити одразу увімкненим", examples=[True])
 
@@ -529,9 +563,9 @@ class FilterUpdate(BaseModel):
     **порожній список**, тобто «виключних слів більше немає». Це не окремішня
     примха, а та сама семантика PUT, і форма на вебі завжди шле повний список.
 
-    Так само й пороги зниження ціни: не передане поле означає `null`, тобто
-    «дефолт сервісу». Тут семантика PUT нічого не псує — навпаки, збігається з
-    формою, де порожнє поле й означає «як у всіх».
+    Так само й пороги зниження ціни та порог віку оголошення: не передане поле
+    означає `null`, тобто «дефолт сервісу». Тут семантика PUT нічого не псує —
+    навпаки, збігається з формою, де порожнє поле й означає «як у всіх».
     """
 
     model_config = ConfigDict(
@@ -543,6 +577,7 @@ class FilterUpdate(BaseModel):
                     "params": {"query": "iphone 15 pro", "category_id": 85, "city_id": 268},
                     "exclude_words": ["на запчастини"],
                     "price_drop_min_percent": "10.00",
+                    "listing_max_age_days": 400,
                     "check_interval_seconds": 600,
                     "is_active": True,
                 }
@@ -555,6 +590,7 @@ class FilterUpdate(BaseModel):
     exclude_words: ExcludeWords
     price_drop_min_percent: PriceDropMinPercent | None = None
     price_drop_min_amount: PriceDropMinAmount | None = None
+    listing_max_age_days: ListingMaxAgeDays | None = None
     check_interval_seconds: CheckInterval = 300
     is_active: bool = Field(default=True, description="Стан після оновлення", examples=[True])
 
@@ -648,9 +684,10 @@ class FilterRead(BaseModel):
         ),
         examples=[["на запчастини", "не робочий"]],
     )
-    #: Не `PriceDropMinPercent | None`: у відповіді поля є **завжди**, а дефолт
-    #: зробив би їх необов'язковими в OpenAPI — тобто зайвим `| undefined`
-    #: у клієнті. Той самий випадок, що з `exclude_words` вище.
+    #: Не `PriceDropMinPercent | None` (і не `ListingMaxAgeDays | None` нижче):
+    #: у відповіді поля є **завжди**, а дефолт зробив би їх необов'язковими в
+    #: OpenAPI — тобто зайвим `| undefined` у клієнті. Той самий випадок, що з
+    #: `exclude_words` вище.
     price_drop_min_percent: Decimal | None = Field(
         description=(
             "Власний поріг зниження у відсотках. `null` — діє дефолт сервісу (той "
@@ -664,6 +701,15 @@ class FilterRead(BaseModel):
             "дефолт сервісу. Спрацьовує **будь-який** із двох порогів."
         ),
         examples=["1000.00"],
+    )
+    listing_max_age_days: int | None = Field(
+        description=(
+            "Власний поріг віку оголошення в добах. `null` — діє дефолт сервісу (той "
+            "самий, що й до появи цього поля). Це відсічка проти піднять, а не "
+            "визначення новизни: бачене цим фільтром вдруге не прийде за будь-якого "
+            "порога."
+        ),
+        examples=[400],
     )
     check_interval_seconds: int = Field(
         description="Періодичність перевірки, секунди", examples=[300]

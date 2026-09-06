@@ -129,6 +129,7 @@ class FilterService:
             # (див. `app/models/filter.py`).
             price_drop_min_percent=data.price_drop_min_percent,
             price_drop_min_amount=data.price_drop_min_amount,
+            listing_max_age_days=data.listing_max_age_days,
             check_interval_seconds=data.check_interval_seconds,
             is_active=data.is_active,
         )
@@ -155,6 +156,7 @@ class FilterService:
         # PUT: не передане поле означає `None`, тобто «поверни дефолт сервісу».
         instance.price_drop_min_percent = data.price_drop_min_percent
         instance.price_drop_min_amount = data.price_drop_min_amount
+        instance.listing_max_age_days = data.listing_max_age_days
         instance.check_interval_seconds = data.check_interval_seconds
         instance.is_active = data.is_active
         await self._session.commit()

@@ -291,3 +291,60 @@ async def test_editing_active_filter_does_not_hit_limit(
 
     assert updated.status_code == 200
     assert updated.json()["name"] == "Перейменований"
+
+
+# ─────────────────── пофільтровий поріг віку оголошення ───────────────────
+# `listing_max_age_days` — та сама форма, що й у порогів зниження ціни: `null`
+# означає «діє дефолт сервісу», а не «нуль». Тут перевіряється лише контракт
+# API; що саме поріг робить із сповіщеннями — у `tests/test_polling.py`.
+
+
+async def test_listing_max_age_round_trip_through_the_api(client: AsyncClient) -> None:
+    """Створити з власним порогом, прочитати, зняти — усе через `/filters`."""
+    tokens = await create_user_with_tokens(client, "filter-age@example.com")
+    headers = auth_headers(tokens["access_token"])
+
+    created = await client.post(
+        "/filters", json=filter_payload(listing_max_age_days=400), headers=headers
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["listing_max_age_days"] == 400
+
+    fetched = await client.get(f"/filters/{body['id']}", headers=headers)
+    assert fetched.json()["listing_max_age_days"] == 400
+
+    # PUT: не передане поле повертається до `null`, тобто до дефолту сервісу.
+    updated = await client.put(
+        f"/filters/{body['id']}", json=filter_payload(name=body["name"]), headers=headers
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["listing_max_age_days"] is None
+
+
+async def test_filter_created_without_max_age_reads_back_as_null(client: AsyncClient) -> None:
+    """Сумісність контракту: нічого не передали — у відповіді `null`."""
+    tokens = await create_user_with_tokens(client, "filter-age-default@example.com")
+    headers = auth_headers(tokens["access_token"])
+
+    response = await client.post("/filters", json=filter_payload(), headers=headers)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["listing_max_age_days"] is None
+
+
+@pytest.mark.parametrize("value", [0, -1, 3651])
+async def test_invalid_listing_max_age_is_422(client: AsyncClient, value: int) -> None:
+    """Нуль — не «вимкнути відсічку»: для цього є `null`, а для зняття — велике число.
+
+    422 від Pydantic, а не 500 від `CHECK`-а бази: межі схеми повторюють межі
+    констрейнта навмисно.
+    """
+    tokens = await create_user_with_tokens(client, f"filter-age-bad-{value}@example.com")
+    headers = auth_headers(tokens["access_token"])
+
+    response = await client.post(
+        "/filters", json=filter_payload(listing_max_age_days=value), headers=headers
+    )
+
+    assert response.status_code == 422, response.text
