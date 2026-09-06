@@ -25,6 +25,7 @@ import httpx
 import pytest
 from fakeredis.aioredis import FakeRedis
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -216,6 +217,7 @@ async def make_filter(
     check_interval_seconds: int = 300,
     last_checked_at: datetime | None = None,
     exclude_words: Sequence[str] = (),
+    listing_max_age_days: int | None = None,
 ) -> Filter:
     instance = Filter(
         user_id=user.id,
@@ -225,6 +227,7 @@ async def make_filter(
         is_active=is_active,
         last_checked_at=last_checked_at,
         exclude_words=list(exclude_words),
+        listing_max_age_days=listing_max_age_days,
     )
     session.add(instance)
     await session.commit()
@@ -744,6 +747,180 @@ async def test_missing_creation_date_never_notifies(db_session: AsyncSession) ->
 
     assert result.matches == 1
     assert result.notifications == 0
+
+
+# ───────────────── пофільтровий поріг віку оголошення ─────────────────
+# Друга відсічка (§6.4) перестала бути глобальною константою:
+# `filters.listing_max_age_days` порожня означає «як у всіх», число — власний
+# поріг. Тут доводиться і те, що дефолт не змінився, і те, що послаблення
+# послаблює **лише** цей рубіж, не зачіпаючи решти чотирьох.
+
+
+async def test_default_age_threshold_is_unchanged_when_the_column_is_empty(
+    db_session: AsyncSession,
+) -> None:
+    """`listing_max_age_days IS NULL` — поведінка рівно та, що була до колонки.
+
+    Критерій сумісності: порожня колонка не «нуль» і не «вимкнено», а дефолт
+    сервісу. Межа перевіряється з обох боків одним проходом — оголошення
+    трохи молодше за поріг сповіщає, трохи старше мовчить.
+    """
+    user = await make_user(db_session, "default-age@example.com")
+    instance = await make_filter(db_session, user)
+    assert instance.listing_max_age_days is None
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)  # засіяння
+
+    now = datetime.now(UTC)
+    cutoff = timedelta(days=settings.listing_max_age_days)
+    olx.set_pages(
+        search_payload(
+            [
+                offer_payload(2002, created=now - cutoff + timedelta(hours=1), refreshed=now),
+                offer_payload(2003, created=now - cutoff - timedelta(hours=1), refreshed=now),
+            ]
+        )
+    )
+    result = await poller.poll(instance.id)
+
+    assert result.matches == 2
+    assert result.notifications == 1
+    notified = (await db_session.scalars(select(Notification))).one()
+    listing = (await db_session.scalars(select(Listing).where(Listing.olx_id == 2002))).one()
+    assert notified.listing_id == listing.id
+
+
+async def test_own_threshold_notifies_about_a_year_old_listing(db_session: AsyncSession) -> None:
+    """Головний сценарій задачі: власний поріг знімає відсічку для цього фільтра.
+
+    Оголошення створене рік тому, але цей фільтр бачить його **вперше** — для
+    нерухомості й авто це нормальна новина, а не підняття, і з порогом у 400
+    діб воно має дійти до користувача.
+    """
+    user = await make_user(db_session, "old-ok@example.com")
+    instance = await make_filter(db_session, user, listing_max_age_days=400)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)  # засіяння
+
+    now = datetime.now(UTC)
+    olx.set_pages(
+        search_payload(
+            [offer_payload(1001), offer_payload(2002, created=now - timedelta(days=365))]
+        )
+    )
+    result = await poller.poll(instance.id)
+
+    assert result.matches == 1
+    assert result.notifications == 1
+    notified = (await db_session.scalars(select(Notification))).one()
+    listing = (await db_session.scalars(select(Listing).where(Listing.olx_id == 2002))).one()
+    assert notified.listing_id == listing.id
+
+
+async def test_own_threshold_does_not_leak_to_a_neighbouring_filter(
+    db_session: AsyncSession,
+) -> None:
+    """Поріг саме пофільтровий: сусід із порожньою колонкою мовчить про те саме."""
+    user = await make_user(db_session, "neighbour@example.com")
+    relaxed = await make_filter(db_session, user, name="нерухомість", listing_max_age_days=400)
+    strict = await make_filter(db_session, user, name="телефони")
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(relaxed.id)
+    await poller.poll(strict.id)
+
+    old = offer_payload(2002, created=datetime.now(UTC) - timedelta(days=365))
+    olx.set_pages(search_payload([old]))
+
+    assert (await poller.poll(relaxed.id)).notifications == 1
+    assert (await poller.poll(strict.id)).notifications == 0
+    notified = (await db_session.scalars(select(Notification))).one()
+    assert notified.filter_id == relaxed.id
+
+
+async def test_own_threshold_does_not_resend_what_the_filter_already_matched(
+    db_session: AsyncSession,
+) -> None:
+    """Послаблено **другий** рубіж, а не перший: бачене лишається баченим.
+
+    Найнебезпечніша помилка цієї зміни — розсилка всієї історії при кожному
+    проході, тож старе оголошення тут проганяється двічі поспіль.
+    """
+    user = await make_user(db_session, "no-resend@example.com")
+    instance = await make_filter(db_session, user, listing_max_age_days=400)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)  # засіяння
+
+    old = offer_payload(2002, created=datetime.now(UTC) - timedelta(days=365))
+    olx.set_pages(search_payload([offer_payload(1001), old]))
+    assert (await poller.poll(instance.id)).notifications == 1
+
+    result = await poller.poll(instance.id)
+
+    assert result.matches == 0
+    assert result.notifications == 0
+    assert await count(db_session, Notification) == 1
+
+
+async def test_own_threshold_keeps_the_first_pass_silent(db_session: AsyncSession) -> None:
+    """Третій рубіж теж не зачеплено: засіяння мовчить і з великим порогом.
+
+    Саме тут послаблення могло б обернутись розсилкою всієї видачі новому
+    фільтру — тобто рівно тим, заради чого перший прохід і зроблено тихим.
+    """
+    user = await make_user(db_session, "seed-old@example.com")
+    instance = await make_filter(db_session, user, listing_max_age_days=400)
+    now = datetime.now(UTC)
+    olx = FakeOlx(
+        search_payload(
+            [
+                offer_payload(1001, created=now - timedelta(days=200)),
+                offer_payload(1002, created=now - timedelta(days=300)),
+            ]
+        )
+    )
+
+    result = await FilterPoller(db_session, olx).poll(instance.id)
+
+    assert result.seeding is True
+    assert result.matches == 2
+    assert result.notifications == 0
+    assert await count(db_session, Notification) == 0
+
+
+async def test_own_threshold_still_silent_without_a_publication_date(
+    db_session: AsyncSession,
+) -> None:
+    """Без дати створення мовчимо за будь-якого порога.
+
+    Поріг послаблює порівняння віку, а не саму вимогу знати вік: «без дати —
+    значить свіже» перетворило б тиху втрату на шквал фальшивих сповіщень.
+    """
+    user = await make_user(db_session, "old-nodate@example.com")
+    instance = await make_filter(db_session, user, listing_max_age_days=3650)
+    olx = FakeOlx(search_payload([offer_payload(1001)]))
+    poller = FilterPoller(db_session, olx)
+    await poller.poll(instance.id)
+
+    undated = offer_payload(2002)
+    undated.pop("created_time")
+    olx.set_pages(search_payload([undated]))
+    result = await poller.poll(instance.id)
+
+    assert result.matches == 1
+    assert result.notifications == 0
+
+
+async def test_zero_age_threshold_is_rejected_by_the_database(db_session: AsyncSession) -> None:
+    """Нуль тут не «вимкнути відсічку», а сміття — і база його не бере."""
+    user = await make_user(db_session, "zero-age@example.com")
+
+    with pytest.raises(IntegrityError):
+        await make_filter(db_session, user, listing_max_age_days=0)
+    await db_session.rollback()
 
 
 # ───────────────── сторож на зникнення часу публікації ─────────────────

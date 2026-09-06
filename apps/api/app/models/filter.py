@@ -12,6 +12,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -62,7 +63,8 @@ class Filter(IdMixin, TimestampMixin, Base):
     Те саме стосується `price_drop_min_percent` і `price_drop_min_amount`: це
     не параметри пошуку, а налаштування **нашого** сповіщення про зниження
     ціни, і в `params` їм місця немає. Обидва nullable, і `NULL` означає «як
-    у всіх» — див. коментар над колонками.
+    у всіх» — див. коментар над колонками. Так само й `listing_max_age_days`:
+    це наш поріг «варте сповіщення», а не параметр пошуку OLX.
     """
 
     __tablename__ = "filters"
@@ -81,6 +83,13 @@ class Filter(IdMixin, TimestampMixin, Base):
         CheckConstraint(
             "price_drop_min_amount IS NULL OR price_drop_min_amount > 0",
             name="price_drop_min_amount_positive",
+        ),
+        # Поріг віку — те саме правило: або NULL (дефолт сервісу), або додатне
+        # число діб. Нуль тут не «вимкнути відсічку», а її протилежність —
+        # несвіжим стає геть усе, і фільтр замовкає назавжди.
+        CheckConstraint(
+            "listing_max_age_days IS NULL OR listing_max_age_days > 0",
+            name="listing_max_age_days_positive",
         ),
         Index("ix_filters_user_id", "user_id"),
         # Головний запит воркера: «які активні фільтри пора перевіряти».
@@ -137,6 +146,30 @@ class Filter(IdMixin, TimestampMixin, Base):
     #: вирішувати долю сповіщення бітом округлення.
     price_drop_min_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     price_drop_min_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+
+    #: Скільки діб від створення оголошення воно ще вважається вартим
+    #: сповіщення (`_is_fresh`, `app/services/polling.py`) — **власний** поріг
+    #: замість спільного на весь сервіс.
+    #:
+    #: Ця відсічка існує не для того, щоб визначати новизну: новизна
+    #: пофільтрова й живе в `filter_matches`. Вона захищає від **піднять** —
+    #: OLX сортує «найновіше» за часом підняття, тож у голові видачі повно
+    #: старих оголошень, які щойно підняли. Для телефонів спільні три доби
+    #: правильні, для нерухомості й авто — ні: там оголошення місячної давнини
+    #: цілком може бути новиною для фільтра, який щойно завели.
+    #:
+    #: 🔴 **`NULL` — це не «нуль» і не «вимкнено», а «як у всіх».** Порожнє
+    #: значення означає дефолт сервісу (`listing_max_age_days` у
+    #: `app/core/config.py`), і саме тому колонка nullable, а не
+    #: `NOT NULL DEFAULT 3`: із записаним дефолтом зміна порога сервісу
+    #: перестала б діяти на наявні фільтри — вони назавжди лишилися б із
+    #: числом, скопійованим у день міграції, і ніхто б цього не помітив.
+    #:
+    #: Окремого стану «вимкнути відсічку» немає навмисно: `NULL` уже зайнятий
+    #: під «як у всіх», а нуль заборонений `CHECK`-ом, бо він робить несвіжим
+    #: геть усе. Щоб зняти відсічку по суті, ставлять велике число (3650 —
+    #: десять років).
+    listing_max_age_days: Mapped[int | None] = mapped_column(Integer)
 
     user: Mapped[User] = relationship(back_populates="filters")
     matches: Mapped[list[FilterMatch]] = relationship(
