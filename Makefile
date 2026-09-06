@@ -14,7 +14,7 @@ WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 E2E_RUN      := $(COMPOSE_E2E) run --rm --build e2e
 
 .PHONY: help env vapid-keys up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
-        mail health migrate migration downgrade shell psql redis-cli \
+        mail health migrate migration downgrade shell psql redis-cli admin-grant \
         test test-verbose test-web test-live test-e2e test-e2e-report seed-e2e-dictionaries \
         generate-api refresh-dictionaries \
         lint lint-api lint-web lint-e2e format typecheck check clean \
@@ -101,6 +101,15 @@ psql: ## psql до бази
 
 redis-cli: ## redis-cli до брокера
 	$(COMPOSE) exec redis redis-cli
+
+# Єдиний спосіб завести ПЕРШОГО суперадміна: правил `app/services/roles.py`
+# («міняє лише суперадмін») усередині продукту нема кому задовольнити, поки
+# суперадмінів нуль. Скрипт ці правила обходить свідомо — розбір у його
+# докстрінгу. Ним же доступ повертають, якщо всіх випадково розжалували.
+admin-grant: ## Виставити роль: make admin-grant email=me@example.com role=superadmin
+	@test -n "$(email)" -a -n "$(role)" \
+		|| (echo 'Вкажи обидва: make admin-grant email=me@example.com role=superadmin' && exit 1)
+	$(API) python scripts/grant_role.py "$(email)" "$(role)"
 
 # ─────────────────────────────── Тести ────────────────────────────────
 # Тести працюють з окремою базою `<POSTGRES_DB>_test` на тому ж контейнері
