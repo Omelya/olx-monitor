@@ -34,6 +34,7 @@ erDiagram
     users ||--o{ filters : "створює"
     users ||--o{ listing_watches : "стежить"
     users ||--o{ notifications : "отримує"
+    users ||--o{ admin_audit_log : "діяв / над ним діяли"
 
     filters ||--o{ filter_matches : "знайшов"
     filters ||--o{ notifications : "спричинив"
@@ -646,13 +647,73 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 Збій запису сюди **не валить опитування**: `app/services/poll_runs.py` пише
 попередження в лог і йде далі. Дірка у вимірах дешевша за непроведений похід.
 
+### `admin_audit_log`
+
+**Слід однієї адміністративної дії**: хто, що, над ким, чому і з якого IP.
+Принцип власника, з якого росте таблиця: будь-яка дія адміністратора над чужим
+акаунтом і будь-який перегляд чужих даних лишають слід. Доступ адміна до
+персональних даних без підзвітності — це не адмінка, а бекдор із гарним UI.
+
+| Колонка | Тип | Примітки |
+| --- | --- | --- |
+| `id` | bigint PK | |
+| `actor_id` | bigint → `users.id` **SET NULL**, nullable | `NULL` — акаунт адміністратора вже видалено |
+| `actor_email` | varchar(320) | копія пошти діяча **на момент дії** |
+| `actor_role` | varchar(16) | копія ролі діяча **на момент дії** |
+| `action` | enum `admin_action` | `plan_changed` \| `user_blocked` \| `user_unblocked` \| `role_changed` \| `user_content_viewed` |
+| `target_user_id` | bigint → `users.id` **SET NULL**, nullable | `NULL` — акаунт цілі видалено або дія не про конкретну людину |
+| `target_user_email` | varchar(320), nullable | копія пошти цілі **на момент дії** |
+| `reason` | varchar(500), nullable | текстова причина; обов'язковість залежить від дії й стереже її сервіс |
+| `details` | jsonb, nullable | деталі дії, напр. `{"from": "free", "to": "paid"}` |
+| `ip` | varchar(45), nullable | IP діяча; `NULL` — дія прийшла не запитом (консоль, скрипт) |
+| `created_at` | timestamptz = now() | `updated_at` тут немає й бути не може — див. нижче |
+
+⚠️ **Копії пошти й ролі — навмисна денормалізація, і без них решта не працює.**
+Обидва FK стоять на `SET NULL`, тобто рядок переживає видалення акаунтів; але
+запис із двома `NULL` і без копій читався б як «хтось щось зробив комусь» —
+гірше, ніж відсутність запису, бо створював би ілюзію підзвітності. Друга
+причина копії — час: роль людини змінна (`role_changed` є прямо в переліку
+дій), і `JOIN` на `users` розповів би, ким вона є **сьогодні**, а не ким була,
+коли діяла.
+
+⚠️ **`SET NULL`, а не `CASCADE`, — на обох FK.** `CASCADE` на `actor_id`
+означав би, що адміністратор прибирає власні сліди, видаливши свій акаунт, а
+`CASCADE` на `target_user_id` — що сліди зловживання зникають разом із
+акаунтом, над яким зловживали. Тобто саме в тих двох випадках, заради яких
+журнал і заводиться.
+
+⚠️ **Обов'язковість `reason` БД не стереже, і `CHECK` тут навмисно немає.**
+Причина обов'язкова лише для `user_blocked`, `role_changed` і
+`user_content_viewed` — це політика, а не структура, і `CHECK` над enum-ом
+заморозив би її в схемі. Правило живе в `app/services/admin_audit.py`, який є
+єдиним входом на запис.
+
+🔴 **У `details` не можна класти паролі, токени та їх хеші.** Журнал читають
+люди, які мають право знати, *що* сталося, і не мають права знати, *чим*
+людина входить. Колонка вільної форми — рівно те місце, куди секрет потрапляє
+випадково і звідки переживає і ротацію пароля, і видалення акаунта.
+
+⚠️ **Рядок незмінний — тому `created_at` є, а `updated_at` немає.** Запис
+фіксує подію, яка вже сталася; колонка, що обіцяє можливість його змінити,
+запрошувала б переписати історію. Той самий хід, що в `poll_runs` вище.
+
+**Запис іде в ту саму транзакцію, що й сама дія** (`app/services/admin_audit.py`
+не комітить). Це протилежність `logger.info` у тому ж маршруті, який пишеться
+**після** коміту — і різниця навмисна: лог розповідає про те, що вже сталося,
+а журнал гарантує, що дії без сліду не буває. Ціна чесна: збій запису в журнал
+відкочує саму дію.
+
+Строк зберігання — `ADMIN_AUDIT_RETENTION_DAYS` (365 днів), на порядок довший
+за сліди опитування: це підзвітність, а не вимір, і питання до неї приходять
+із затримкою. Прибирає щоденна задача beat (`app/tasks/admin_audit.py`).
+
 ---
 
 ## Каскади видалення
 
 | Видаляємо | Зникає | Виживає |
 | --- | --- | --- |
-| `users` | `filters`, `listing_watches`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні |
+| `users` | `filters`, `listing_watches`, `notification_channels`, `telegram_accounts`, `email_addresses`, `notifications`, а слідом (через них) `notification_deliveries` і `filter_matches` | **`listings`, `listing_photos`, `listing_snapshots`** — вони спільні; **`admin_audit_log`** — рядки лишаються з `actor_id`/`target_user_id = NULL` і збереженими копіями пошти й ролі |
 | `filters` | його `filter_matches` і `notifications` (а з ними — доставки) | **`poll_runs`** — сліди проходів лишаються з `filter_id = NULL`; і все інше |
 | `listing_watches` | його `notifications` (а з ними — доставки) | **оголошення** — воно спільне, і стеження на нього лише посилається |
 | `notifications` | свої `notification_deliveries` | канали й оголошення |
@@ -692,6 +753,8 @@ unique or exclusion constraint matching the ON CONFLICT specification». Так 
 | `ix_listing_watches_listing_id` | listing_watches | зворотний бік: хто стежить за цим оголошенням |
 | `ix_poll_runs_started_at` | poll_runs | «за останні N днів» — головна вибірка звіту, нею ж ходить щоденне прибирання старого |
 | `ix_poll_runs_filter_id_started_at` | poll_runs | другий вимір того самого звіту — «по фільтру за вікно часу» |
+| `ix_admin_audit_log_target_user_id_created_at` | admin_audit_log | історія адміністративних дій над одним акаунтом — головний сценарій читання журналу; `created_at DESC` віддає сторінку вже відсортованою |
+| `ix_admin_audit_log_created_at` | admin_audit_log | стрічка всіх дій («що взагалі відбувалося вчора»); ним же ходить щоденне прибирання за строком зберігання |
 | `ix_notifications_user_id_created_at` | notifications | історія сповіщень користувача за датою — головний запит UI |
 | `ix_notifications_undelivered` *(частковий)* | notifications | черга розведення по каналах; `WHERE delivery_status <> 'sent'`, бо `sent` — це 99% таблиці |
 | `uq_notification_deliveries_channel` *(частковий)* | notification_deliveries | одна доставка на пару «подія × канал»; `WHERE channel_id IS NOT NULL` |

@@ -35,6 +35,7 @@ celery_app = Celery(
         "app.tasks.telemetry",
         "app.tasks.lifecycle",
         "app.tasks.price_aggregates",
+        "app.tasks.admin_audit",
     ],
 )
 
@@ -147,6 +148,16 @@ celery_app.conf.update(
             "task": "app.tasks.accounts.purge_deleted_accounts",
             "schedule": float(settings.account_purge_interval_seconds),
             "options": {"expires": settings.account_purge_interval_seconds},
+        },
+        # Строк зберігання журналу адміністративних дій (`admin_audit_log`).
+        # Раз на добу — як і сліди опитування вище, — але строк на порядок
+        # довший (рік проти тридцяти днів): журнал — це підзвітність, а не
+        # вимір, і питання до нього приходять із затримкою
+        # (`app/services/admin_audit.py`).
+        "purge-old-admin-audit-log": {
+            "task": "app.tasks.admin_audit.purge_old_admin_audit_log",
+            "schedule": float(settings.admin_audit_purge_interval_seconds),
+            "options": {"expires": settings.admin_audit_purge_interval_seconds},
         },
     },
 )
