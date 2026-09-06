@@ -6,9 +6,11 @@
 Опис сутностей і зв'язків — у `docs/schema.md`.
 """
 
+from app.models.admin_audit_log import AdminAuditLog
 from app.models.base import Base
 from app.models.email_address import EMAIL_MAX_LENGTH, EmailAddress
 from app.models.enums import (
+    AdminAction,
     ChannelType,
     DeliveryFailure,
     DeliveryStatus,
@@ -45,6 +47,8 @@ __all__ = [
     "REMOVED_GRACE_PERIOD",
     "REMOVED_GRACE_PERIOD_SECONDS",
     "WATCH_DEFAULT_CHECK_INTERVAL_SECONDS",
+    "AdminAction",
+    "AdminAuditLog",
     "Base",
     "ChannelType",
     "DeliveryFailure",
