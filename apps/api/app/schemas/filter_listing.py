@@ -21,6 +21,11 @@
 немає й що тут за змістом потрібне: `published_at` (коли оголошення створили на
 OLX) і `matched_at` (коли цей фільтр його знайшов).
 
+Спільність поширюється й на `watch_id` — позначку «в обраному». Її оголошення
+живе одне на обидва списки (`WatchIdInList` у `app/schemas/watch.py`) саме
+тому, що це те саме питання про ту саму сутність: чи стежить ця людина за цим
+оголошенням. Друга копія поля розійшлася б описом на першій же правці.
+
 Порожня стрічка — **нормальна відповідь**, а не 404: щойно створений фільтр ще
 нічого не знайшов, і це стан, який фронтенд показує підказкою, а не помилкою.
 404 лишається за самим фільтром — чужим або неіснуючим.
@@ -35,6 +40,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models import ListingStatus
+from app.schemas.watch import WatchIdInList
 
 #: Скільки рядків віддається без явного `limit` і скільки максимум.
 DEFAULT_PAGE_SIZE: Final = 20
@@ -64,6 +70,7 @@ class FilterListingRead(BaseModel):
                     "status": "active",
                     "published_at": "2026-08-13T16:04:00Z",
                     "matched_at": "2026-08-13T18:30:00Z",
+                    "watch_id": None,
                 }
             ]
         }
@@ -102,6 +109,7 @@ class FilterListingRead(BaseModel):
         description="Коли оголошення створили в OLX (UTC). `null` — OLX не віддав дати.",
     )
     matched_at: datetime = Field(description="Коли цей фільтр знайшов оголошення (UTC)")
+    watch_id: WatchIdInList = None
 
 
 class FilterListingPage(BaseModel):

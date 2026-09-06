@@ -72,6 +72,7 @@ from app.models import (
 # `app/services/price_benchmark.py`). Імпорт з `app.services.*` на рівні модуля
 # тут замкнув би цикл і впав би аж при завантаженні `tests/conftest.py`.
 from app.schemas.price_benchmark import SegmentScope
+from app.schemas.watch import WatchIdInList
 
 #: Скільки рядків віддається без явного `limit` і скільки максимум.
 DEFAULT_PAGE_SIZE: Final = 20
@@ -404,6 +405,7 @@ class NotificationListing(BaseModel):
         default=None, description="Ціна зараз. `null` — оголошення без ціни.", examples=["24000.00"]
     )
     currency: str | None = Field(default=None, description="Валюта зараз", examples=["UAH"])
+    watch_id: WatchIdInList = None
 
 
 class NotificationRead(BaseModel):

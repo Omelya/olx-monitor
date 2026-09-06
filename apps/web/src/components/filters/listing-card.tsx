@@ -1,5 +1,6 @@
 import { ClockIcon, ImageOffIcon } from "lucide-react";
 
+import { FavoriteToggle } from "@/components/listings/favorite-toggle";
 import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import type { FilterListingRead } from "@/lib/api/types";
@@ -50,16 +51,30 @@ export function ListingCard({
           й розтягувати нема чого, тому лишається звичайний потік.
         */}
         <div className={cn("min-w-0 flex-1", isGrid ? "space-y-2" : "flex flex-col gap-2")}>
-          <h3 className="leading-snug font-medium">
-            <a
-              href={item.url}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
-            >
-              {item.title}
-            </a>
-          </h3>
+          {/*
+            Позначка «обране» стоїть у рядку заголовка, а не під карткою:
+            це дія над самим оголошенням, і місце поруч із назвою читається
+            без підпису. `items-start` — щоб заголовок у два рядки не тягнув
+            кнопку вниз за собою.
+          */}
+          <div className="flex items-start gap-2">
+            <h3 className="min-w-0 flex-1 leading-snug font-medium">
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
+              >
+                {item.title}
+              </a>
+            </h3>
+            <FavoriteToggle
+              listingId={item.id}
+              title={item.title}
+              watchId={item.watch_id}
+              className="-mt-1 -mr-1"
+            />
+          </div>
 
           <p className="text-sm font-medium">{price ?? "Ціну не вказано"}</p>
 

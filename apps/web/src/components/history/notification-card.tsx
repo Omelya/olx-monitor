@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
+import { FavoriteToggle } from "@/components/listings/favorite-toggle";
 import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import type {
@@ -71,7 +72,7 @@ type HistoryItem = NotificationRead | NotificationListingRead;
 export function NotificationCard({ item }: { item: NotificationListingRead }) {
   return (
     <li className="bg-card rounded-xl border p-3 sm:p-4">
-      <EventBody item={item} />
+      <EventBody item={item} favorite />
       <Delivery item={item} />
       <MoreEvents item={item} />
     </li>
@@ -145,7 +146,7 @@ function MoreEvents({ item }: { item: NotificationListingRead }) {
  * поведінка, яка була, — заголовок із `listing`: вигадувати версію з поточного
  * стану означало б підписати сьогоднішні дані вчорашньою датою.
  */
-function EventBody({ item }: { item: HistoryItem }) {
+function EventBody({ item, favorite = false }: { item: HistoryItem; favorite?: boolean }) {
   const { listing } = item;
   const version = item.version ?? null;
   const previous = item.previous ?? null;
@@ -183,16 +184,34 @@ function EventBody({ item }: { item: HistoryItem }) {
               {previous.title}
             </p>
           ) : null}
-          <h3 className="leading-snug font-medium">
-            <a
-              href={listing.url}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
-            >
-              {title}
-            </a>
-          </h3>
+          <div className="flex items-start gap-2">
+            <h3 className="min-w-0 flex-1 leading-snug font-medium">
+              <a
+                href={listing.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="focus-visible:ring-ring line-clamp-2 rounded-sm hover:underline focus-visible:ring-3 focus-visible:outline-none"
+              >
+                {title}
+              </a>
+            </h3>
+            {/*
+              🔴 `confirmOnRemove` тут увімкнено, а в стрічці фільтра — ні, і
+              це не непослідовність. Зняття позначки видаляє стеження, а разом
+              з ним каскадом і **його історію сповіщень** — тобто рівно ті
+              рядки, серед яких стоїть ця кнопка. Мовчазне зняття виглядало б
+              як скасування, а забрало б сторінку з-під людини.
+            */}
+            {favorite ? (
+              <FavoriteToggle
+                listingId={listing.id}
+                title={title}
+                watchId={listing.watch_id}
+                confirmOnRemove
+                className="-mt-1 -mr-1"
+              />
+            ) : null}
+          </div>
         </div>
 
         <ul className="flex flex-wrap gap-1.5">

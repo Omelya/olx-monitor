@@ -90,8 +90,9 @@ from sqlalchemy import ColumnElement, Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError
-from app.models import Filter, FilterMatch, Listing, ListingWatch, PriceAggregate
+from app.models import Listing, PriceAggregate
 from app.schemas.price_benchmark import BenchmarkVerdict, SegmentScope
+from app.services.listings import listing_is_visible
 from app.services.price_aggregates import median_from_buckets
 
 logger = logging.getLogger(__name__)
@@ -373,24 +374,14 @@ def _unknown(*, price: Decimal | None, currency: str | None) -> PriceBenchmark:
 def _visible(user_id: int, listing_id: int) -> Select[tuple[Listing]]:
     """Оголошення, якщо воно дійшло до цієї людини хоч одним зі шляхів.
 
-    Два шляхи, бо їх рівно два в продукті: фільтр приносить те, що з'явилося
-    (`filter_matches`), стеження — те, що сталося з уже знайденим
-    (`listing_watches`). `EXISTS`, а не `JOIN`: оголошення, яке знайшли три
-    фільтри людини, має лишитися одним рядком, і планувальник на `EXISTS`
-    зупиняється на першому ж збігу.
+    Сама умова видимості — не тут, а в `listing_is_visible()`
+    (`app/services/listings.py`): її читає ще й «додати в обране»
+    (`WatchService.create_for_listing`), і двох копій правила «своє — це
+    знайдене моїм фільтром або те, за чим я стежу» бути не може. Тут лишається
+    рівно те, що специфічне для бенчмарку: нам потрібен сам рядок оголошення
+    (ціна, валюта, категорія, місто), а не булева відповідь.
     """
-    seen_by_filter = (
-        select(FilterMatch.id)
-        .join(Filter, Filter.id == FilterMatch.filter_id)
-        .where(FilterMatch.listing_id == listing_id, Filter.user_id == user_id)
-        .exists()
-    )
-    watched = (
-        select(ListingWatch.id)
-        .where(ListingWatch.listing_id == listing_id, ListingWatch.user_id == user_id)
-        .exists()
-    )
-    return select(Listing).where(Listing.id == listing_id, seen_by_filter | watched)
+    return select(Listing).where(Listing.id == listing_id, listing_is_visible(user_id, listing_id))
 
 
 __all__ = [

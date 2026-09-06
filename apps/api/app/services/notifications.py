@@ -164,6 +164,7 @@ from app.schemas.notification import (
 )
 from app.services.cheap_price import CheapPrice
 from app.services.filters import FilterService
+from app.services.listings import watch_id_of
 from app.services.price_drop import PriceDrop
 
 
@@ -255,7 +256,7 @@ class NotificationService:
         total = await self._count_listings(snapshot, conditions)
         rows = (
             await self._session.execute(
-                _grouped_page(snapshot, conditions, limit=limit, offset=offset)
+                _grouped_page(user_id, snapshot, conditions, limit=limit, offset=offset)
             )
         ).all()
 
@@ -294,7 +295,9 @@ class NotificationService:
             raise NotificationListingNotFoundError
 
         rows = (
-            await self._session.execute(_page(snapshot, conditions, limit=limit, offset=offset))
+            await self._session.execute(
+                _page(user_id, snapshot, conditions, limit=limit, offset=offset)
+            )
         ).all()
 
         return NotificationPage(
@@ -544,6 +547,7 @@ def _conditions(
 
 
 def _rows(
+    user_id: int,
     snapshot: LateralFromClause,
     conditions: Sequence[ColumnElement[bool]],
     *,
@@ -605,6 +609,12 @@ def _rows(
         before.c.price.label("previous_price"),
         before.c.currency.label("previous_currency"),
         photo.c.url.label("photo_template"),
+        # ⚠️ Не плутати з `watch_id` вище: там — **джерело** події (стеження, яке
+        # її породило, і для подій фільтра воно NULL), тут — позначка «це
+        # оголошення в моєму обраному», яка від джерела не залежить взагалі.
+        # Тому й назви різні: злити їх в одну колонку означало б показати
+        # порожню позначку на кожному рядку, який приніс фільтр.
+        watch_id_of(user_id, Notification.listing_id).label("listing_watch_id"),
         _price_changed(snapshot).label("price_changed"),
         _description_changed(snapshot).label("description_changed"),
         _changed_here(snapshot, before, "title").label("title_changed"),
@@ -637,6 +647,7 @@ def _rows(
 
 
 def _page(
+    user_id: int,
     snapshot: LateralFromClause,
     conditions: Sequence[ColumnElement[bool]],
     *,
@@ -651,7 +662,7 @@ def _page(
     без нього сторінки могли б перетасуватися між запитами.
     """
     return (
-        _rows(snapshot, conditions)
+        _rows(user_id, snapshot, conditions)
         .order_by(Notification.created_at.desc(), Notification.id.desc())
         .limit(limit)
         .offset(offset)
@@ -736,6 +747,7 @@ def _winners(
 
 
 def _grouped_page(
+    user_id: int,
     snapshot: LateralFromClause,
     conditions: Sequence[ColumnElement[bool]],
     *,
@@ -779,6 +791,7 @@ def _grouped_page(
         .prefix_with("MATERIALIZED")
     )
     return _rows(
+        user_id,
         _snapshot_at_notification(),
         (),
         extra=(winners.c.events_total,),
@@ -824,6 +837,7 @@ def _to_read(row: Row[Any]) -> NotificationRead:
             removed_at=row.removed_at,
             price=row.price,
             currency=row.currency,
+            watch_id=row.listing_watch_id,
         ),
         version=_version(
             row.version_id,

@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import type { ApiFailure } from "@/lib/api/errors";
 import { apiMutate } from "@/lib/api/server";
 import type { WatchRead } from "@/lib/api/types";
-import { WATCHES_ROUTE } from "@/lib/routes";
+import { FILTERS_ROUTE, HISTORY_ROUTE, WATCHES_ROUTE } from "@/lib/routes";
 import { watchFormSchema, type CheckIntervalPreset } from "@/lib/validation/watch";
 
 /**
@@ -167,4 +167,70 @@ export async function deleteWatchAction(watchId: number): Promise<VoidWatchActio
   }
   revalidatePath(WATCHES_ROUTE);
   return { ok: true };
+}
+
+/**
+ * Позначка «обране» на картці оголошення — увімкнути.
+ *
+ * Заводить стеження за оголошенням, яке в базі **вже є** (`POST
+ * /listings/{listing_id}/watch`), а не за посиланням. Форми тут немає взагалі:
+ * клік по позначці — один рух, і бекенд бере дефолти (година, усі три
+ * сповіщення, без порога). Хто захоче інше — відредагує стеження у `/watches`.
+ *
+ * ⚠️ **Ревалідуються три маршрути, а не один.** Позначка міняє стан, який
+ * видно в трьох місцях одразу: у стрічці фільтра (звідки найчастіше й тиснуть),
+ * в історії сповіщень і в самому списку стежень, куди оголошення щойно
+ * переїхало. Ревалідація лише `/watches` лишила б стрічку зі старою позначкою
+ * рівно до наступного повного перезавантаження — тобто перемикач виглядав би
+ * таким, що «іноді не спрацьовує».
+ *
+ * `filterListingsRoute` тут не годиться: id фільтра дії невідоме, а той самий
+ * листинг лежить у стрічках усіх фільтрів, які його знайшли. Тому `/filters` —
+ * як `layout`, тобто разом з усіма вкладеними сегментами.
+ */
+export async function watchListingAction(listingId: number): Promise<WatchActionResult> {
+  const result = await apiMutate((client) =>
+    client.POST("/listings/{listing_id}/watch", {
+      params: { path: { listing_id: listingId } },
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidateListingViews();
+  return { ok: true, watch: result.data };
+}
+
+/**
+ * Позначка «обране» — зняти.
+ *
+ * Видаляє стеження за `listing_id` (`DELETE /listings/{listing_id}/watch`), а
+ * не за `watch_id`: картка знає, яке це оголошення, і шукати спершу id
+ * стеження означало б додати запит заради того самого числа під іншою назвою.
+ *
+ * 🔴 **Разом зі стеженням зникає його історія сповіщень** — це FK
+ * `ON DELETE CASCADE` на бекенді. Тому картка, за якою вже щось приходило,
+ * питає підтвердження перед викликом (`favorite-toggle.tsx`); мовчазне зняття
+ * позначки виглядало б як скасування, а виявилося б утратою даних.
+ */
+export async function unwatchListingAction(listingId: number): Promise<VoidWatchActionResult> {
+  const result = await apiMutate((client) =>
+    client.DELETE("/listings/{listing_id}/watch", {
+      params: { path: { listing_id: listingId } },
+    }),
+  );
+
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  revalidateListingViews();
+  return { ok: true };
+}
+
+/** Три місця, де видно позначку «обране». Один список на обидві дії — щоб не розійшлися. */
+function revalidateListingViews(): void {
+  revalidatePath(WATCHES_ROUTE);
+  revalidatePath(FILTERS_ROUTE, "layout");
+  revalidatePath(HISTORY_ROUTE, "layout");
 }

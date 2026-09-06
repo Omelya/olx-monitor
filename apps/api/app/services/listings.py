@@ -45,11 +45,21 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, ColumnExpressionArgument, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import ScalarSelect
 
-from app.models import Listing, ListingPhoto, ListingSnapshot, ListingSource, ListingStatus
+from app.models import (
+    Filter,
+    FilterMatch,
+    Listing,
+    ListingPhoto,
+    ListingSnapshot,
+    ListingSource,
+    ListingStatus,
+    ListingWatch,
+)
 from app.olx import Offer
 
 logger = logging.getLogger(__name__)
@@ -458,3 +468,85 @@ def normalize_text(value: str | None) -> str | None:
         return None
     collapsed = " ".join(_NON_WORD_RE.sub(" ", value.lower()).split())
     return collapsed or None
+
+
+def listing_is_visible(user_id: int, listing_id: int) -> ColumnElement[bool]:
+    """Умова «це оголошення дійшло до цієї людини» — для `WHERE` будь-якого запиту.
+
+    Шляхів рівно два, бо їх рівно два в продукті: фільтр приносить те, що
+    з'явилося (`filter_matches`), стеження — те, що сталося з уже знайденим
+    (`listing_watches`). `EXISTS`, а не `JOIN`: оголошення, знайдене трьома
+    фільтрами людини, має лишитися однією відповіддю, і планувальник на
+    `EXISTS` зупиняється на першому ж збігу.
+
+    🔴 **Правило видимості одне на весь сервіс — і живе тут.** Його читають і
+    бенчмарк ціни (`app/services/price_benchmark.py`), і «додати в обране»
+    (`WatchService.create_for_listing`), і будь-хто наступний, кому дадуть
+    голий `listing_id` ззовні. Друга копія умови розійшлася б із першою на
+    першій же правці, і два маршрути про **те саме** оголошення почали б
+    відповідати по-різному — 200 в одного, 404 в іншого.
+
+    Модуль для цього правила той самий, у якому живе запис оголошень, і це
+    навмисно: `listings` — глобальна таблиця, спільна для всіх користувачів, а
+    «чиє це оголошення» — питання, яке виникає рівно тому, що вона глобальна.
+    """
+    seen_by_filter = (
+        select(FilterMatch.id)
+        .join(Filter, Filter.id == FilterMatch.filter_id)
+        .where(FilterMatch.listing_id == listing_id, Filter.user_id == user_id)
+        .exists()
+    )
+    watched = (
+        select(ListingWatch.id)
+        .where(ListingWatch.listing_id == listing_id, ListingWatch.user_id == user_id)
+        .exists()
+    )
+    return seen_by_filter | watched
+
+
+def watch_id_of(
+    user_id: int, listing_id: ColumnExpressionArgument[int]
+) -> ScalarSelect[int | None]:
+    """Скалярний підзапит «id мого стеження за цим оголошенням, або NULL».
+
+    Це позначка «в обраному» (`watch_id` у `FilterListingRead` і
+    `NotificationListing`), і живе вона тут з тієї ж причини, що й
+    `listing_is_visible()` поруч: питання одне («чи стежу я за цим?»), списків
+    два (стрічка фільтра й історія сповіщень), і два незалежні підзапити з
+    однаковим змістом розійшлися б мовчки.
+
+    **Корельований підзапит, а не `LEFT JOIN`** — попри те, що індекс
+    `uq_listing_watches_user_listing` унікальний і join не розмножив би рядків.
+    Причина в тому, як цю колонку читають: обидва списки вже збирають рядок
+    кількома `LEFT JOIN LATERAL` (фото, зліпки, доставки), і ще один join у той
+    самий `FROM` доводиться протягувати крізь усі рівні — а в історії сповіщень
+    сторінка ще й будується з групування, де зайва колонка у `FROM` міняє план
+    запиту. Підзапит натомість лишається одним індексним пошуком на рядок і не
+    втручається ні в порядок, ні в групування.
+
+    `listing_id` приходить **виразом**, а не числом: у стрічці фільтра це
+    `FilterMatch.listing_id`, в історії — `Notification.listing_id`, і
+    підставляти сюди готове число нема звідки — рядків на сторінці багато.
+
+    🔴 **`correlate()` тут обов'язковий, і без нього запит падає.** SQLAlchemy
+    за замовчуванням корелює підзапит з **усіма** таблицями зовнішнього
+    `FROM` — а в історії сповіщень `listing_watches` у цьому `FROM` уже є:
+    там це **джерело події** (яке стеження її породило). Автокореляція
+    вирішує, що `listing_watches` усередині — та сама таблиця, виносить її
+    назовні, і від підзапиту не лишається жодного `FROM`:
+
+    ```
+    Select statement '<...>' returned no FROM clauses due to auto-correlation
+    ```
+
+    Помилка виникає лише на другому зі списків, тож у стрічці фільтра такий
+    підзапит виглядав би цілком робочим. Явний `correlate()` каже: назовні
+    виносити **тільки** оголошення, а власну `listing_watches` лишити всередині
+    — це різні входження однієї таблиці, і склеювати їх не можна.
+    """
+    return (
+        select(ListingWatch.id)
+        .where(ListingWatch.user_id == user_id, ListingWatch.listing_id == listing_id)
+        .correlate_except(ListingWatch)
+        .scalar_subquery()
+    )

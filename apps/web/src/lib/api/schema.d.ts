@@ -561,6 +561,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/listings/{listing_id}/watch": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Додати оголошення в обране (завести стеження)
+     * @description Позначка «обране» в картці оголошення — зі стрічки фільтра або з історії сповіщень. Заводить за цим оголошенням звичайне **стеження**: окремої сутності «закладка» в сервісі немає навмисно, бо людина, яка позначає оголошення, хоче не список посилань, а щоб їй сказали, коли з ним щось станеться. Знятися з обраного — `DELETE` на цю саму адресу.
+     *
+     *     **Тіла запиту немає, і це не спрощення, а рішення.** Клік по позначці — один рух, і вимагати під нього форму означало б перетворити його на діалог. Тому стеження заводиться з дефолтами `POST /watches`: перевірка **раз на годину**, усі три типи сповіщень увімкнені, цільової ціни немає. Хто захоче інше, відкриє стеження в `/watches` і відредагує його — відповідь віддає його цілком, разом з `id`.
+     *
+     *     🔴 **В OLX цей маршрут не ходить.** На відміну від `POST /watches`, куди людина приносить посилання, тут оголошення вже лежить у нашій базі: його приніс воркер фільтра. Тому немає ні `503 watch_olx_unavailable`, ні обмеження за частотою — клік по позначці нічого не коштує чужому API. З тієї ж причини немає й `watch_listing_gone`: **зняте оголошення в обране додати можна**, і це осмислено — `notify_removed` сповістить, якщо воно повернеться.
+     *
+     *     **409 `watch_already_exists`** — оголошення вже в обраному; id наявного стеження в `details`. Клієнт цього не мусить ловити: `watch_id` у картці вже казав, що позначка стоїть, — але гонка двох вкладок можлива.
+     *
+     *     **409 `watch_limit_reached`** — вичерпано ліміт активних стежень полиці. Разом із повідомленням у `details` їдуть машиночитні `limit` (число цієї полиці) і `plan` (її назва) — щоб клієнт міг відрізнити «звільніть слот» на `paid` від «є ширша полиця» на `free`, не розбираючи текст.
+     *
+     *     Видно лише **свої** оголошення — ті, що знайшов один із фільтрів людини або за якими вона стежить. Чуже чи неіснуюче оголошення однаково дає `404`.
+     */
+    post: operations["add_listing_to_watchlist"];
+    /**
+     * Прибрати оголошення з обраного (зняти стеження)
+     * @description Знімає позначку «обране»: видаляє стеження за цим оголошенням разом з його сповіщеннями (FK `ON DELETE CASCADE`). Саме оголошення не видаляється — `listings` спільні для сервісу.
+     *
+     *     **За `listing_id`, а не за `watch_id`** — навмисно: картка у стрічці знає, яке це оголошення, і змушувати її спершу шукати id стеження означало б додати запит рівно заради того, щоб назвати те саме іншим числом. Той самий рядок, як і раніше, знімається й через `DELETE /watches/{watch_id}`.
+     *
+     *     ⚠️ **Стеження немає — 404, а не мовчазне 204.** Успіх і «нема чого знімати» мусять розрізнятися: інакше клієнт, який щойно програв гонку іншій вкладці, не дізнався б про це.
+     *
+     *     🔴 Дія **незворотна**: історія сповіщень цього стеження зникає разом з ним. Це та сама поведінка, що й у `DELETE /watches/{watch_id}`, і клієнту варто питати підтвердження, якщо за оголошенням щось уже приходило.
+     */
+    delete: operations["remove_listing_from_watchlist"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/channels": {
     parameters: {
       query?: never;
@@ -2028,6 +2068,16 @@ export interface components {
        * @description Коли цей фільтр знайшов оголошення (UTC)
        */
       matched_at: string;
+      /**
+       * Watch Id
+       * @description Id стеження за цим оголошенням, якщо воно **в обраному** цієї людини. `null` — не в обраному.
+       *
+       *     Рахується для власника токена і тільки для нього: те саме оголошення може бути в обраному в сотні людей, і поле відповідає рівно на питання «а в мене?».
+       *
+       *     Призупинене стеження (`is_active: false`) тут теж дає id: воно нікуди не поділося, просто мовчить, і показувати картку як «не в обраному» означало б запропонувати завести друге — а друге дало б `409 watch_already_exists`.
+       * @example 12
+       */
+      watch_id?: number | null;
     };
     /**
      * FilterParams
@@ -2716,6 +2766,16 @@ export interface components {
        * @example UAH
        */
       currency?: string | null;
+      /**
+       * Watch Id
+       * @description Id стеження за цим оголошенням, якщо воно **в обраному** цієї людини. `null` — не в обраному.
+       *
+       *     Рахується для власника токена і тільки для нього: те саме оголошення може бути в обраному в сотні людей, і поле відповідає рівно на питання «а в мене?».
+       *
+       *     Призупинене стеження (`is_active: false`) тут теж дає id: воно нікуди не поділося, просто мовчить, і показувати картку як «не в обраному» означало б запропонувати завести друге — а друге дало б `409 watch_already_exists`.
+       * @example 12
+       */
+      watch_id?: number | null;
     };
     /**
      * NotificationListingPage
@@ -6218,6 +6278,181 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["PriceBenchmarkRead"];
         };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  add_listing_to_watchlist: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор оголошення в нашій базі */
+        listing_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WatchRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (10)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  remove_listing_from_watchlist: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор оголошення в нашій базі */
+        listing_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Токен відсутній, прострочений або відкликаний */
       401: {

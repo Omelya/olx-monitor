@@ -177,8 +177,15 @@ from app.olx import (
     parse_offer_id,
     render_photo_url,
 )
-from app.schemas.watch import CARD_PHOTO_SIZE, WatchCreate, WatchListing, WatchRead, WatchUpdate
-from app.services.listings import ListingStore, StoredListing
+from app.schemas.watch import (
+    CARD_PHOTO_SIZE,
+    DEFAULT_CHECK_INTERVAL,
+    WatchCreate,
+    WatchListing,
+    WatchRead,
+    WatchUpdate,
+)
+from app.services.listings import ListingStore, StoredListing, listing_is_visible
 from app.services.plans import PlanLimits
 from app.services.price_drop import ARROW
 from app.services.tracking import CheckCooldown, OfferChecker, RequestGate
@@ -202,15 +209,50 @@ class WatchNotFoundError(NotFoundError):
     message = "Стеження не знайдено"
 
 
+class WatchListingNotVisibleError(NotFoundError):
+    """Оголошення, за яким просять стежити, до цієї людини не доходило.
+
+    Окремий код від `watch_not_found`, хоч обидва й 404: тут не знайдено
+    **оголошення**, а не стеження, і повідомлення мусить казати саме це —
+    інакше UI, який щойно надіслав `listing_id` з видимої картки, підказав би
+    людині шукати неіснуюче стеження.
+
+    404, а не 403, з наскрізної причини проєкту: 403 підтвердив би, що
+    оголошення з таким id існує.
+    """
+
+    code = "watch_listing_not_visible"
+    message = "Оголошення не знайдено — воно не приходило до вас ні фільтром, ні стеженням"
+
+
 class WatchLimitError(ConflictError):
-    """Вичерпано ліміт одночасно активних стежень."""
+    """Вичерпано ліміт одночасно активних стежень.
+
+    ⚠️ **Число ліміту й назва полиці їдуть у `details` машиночитно**, а не лише
+    всередині речення. Причина та сама, що в `WatchAlreadyExistsError`: клієнту
+    треба не переказати текст, а **прийняти рішення** — на `free` доречно
+    показати, що є ширша полиця, на `paid` такої поради не існує взагалі, і
+    єдина чесна порада там — звільнити слот. Витягати це регуляркою з
+    українського речення означало б зав'язати поведінку UI на формулювання,
+    яке будь-яка правка тексту тихо зламає.
+
+    Ключі `limit` і `plan` — не поля тіла запиту (його в цій помилці немає), а
+    той самий прийом «`field` називає, що саме лежить у `message`», яким уже
+    користується `watch_already_exists`.
+    """
 
     code = "watch_limit_reached"
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, plan: str) -> None:
+        self.limit = limit
+        self.plan = plan
         super().__init__(
             f"Досягнуто ліміт активних стежень ({limit}). "
-            "Призупиніть або видаліть якесь інше, щоб додати нове."
+            "Призупиніть або видаліть якесь інше, щоб додати нове.",
+            details=[
+                ErrorDetail(field="limit", message=str(limit)),
+                ErrorDetail(field="plan", message=plan),
+            ],
         )
 
 
@@ -379,23 +421,113 @@ class WatchService:
         await self._ensure_slot(user_id)
 
         listing_id = await self._resolve_listing(olx_id)
-
-        watch = ListingWatch(
-            user_id=user_id,
-            listing_id=listing_id,
+        return await self._insert(
+            user_id,
+            listing_id,
             check_interval_seconds=data.check_interval_seconds,
             notify_price=data.notify_price,
             notify_content=data.notify_content,
             notify_removed=data.notify_removed,
             target_price=data.target_price,
-            target_currency=await self._target_currency(listing_id, data.target_price),
+        )
+
+    async def create_for_listing(self, user_id: int, listing_id: int) -> WatchRead:
+        """Завести стеження за оголошенням, яке в нашій базі **вже є**.
+
+        Це «додати в обране» зі стрічки фільтра й з історії сповіщень: людина
+        бачить картку, тисне позначку — і оголошення переїжджає в стеження.
+        Форми тут немає взагалі, тому й налаштувань немає: період і всі три
+        прапорці лишаються дефолтними (`WatchCreate`), а цільової ціни —
+        жодної. Хто захоче інше, відкриє стеження й відредагує його; вимагати
+        форму на кліку по позначці означало б перетворити один рух на діалог.
+
+        🔴 **В OLX цей шлях не ходить — і це головна відмінність від
+        `create()`.** Там посилання приносить людина, і `listing_id` узяти
+        нізвідки, крім живої відповіді OLX. Тут оголошення вже лежить у
+        `listings`: його приніс воркер фільтра або воно вже фігурує в історії.
+        Другий похід у чужий API нічого б не додав (свіжість оголошення й так
+        підтримує трекер), зате зробив би кожен клік по позначці платним
+        запитом до OLX — і саме тому цей маршрут, на відміну від `POST
+        /watches`, не потребує обмеження за частотою.
+
+        Наслідок, який варто назвати вголос: **зняте оголошення тут стежити
+        можна**, хоч `create()` таке й відхиляє (`watch_listing_gone`). Там
+        відмова доречна — людина щойно вставила посилання й помилилася; тут
+        вона тисне позначку на картці, яка вже підписана «знято з продажу», і
+        стеження за нею — цілком осмислена дія: notify_removed сповістить,
+        якщо оголошення повернеться.
+
+        Оголошення, якого людина не бачить (не знайшов жоден її фільтр і вона
+        за ним не стежить), дає **404** — те саме правило, що в
+        `GET /listings/{id}/price-benchmark`: id сам по собі нічого не
+        відкриває.
+        """
+        await self._ensure_visible(user_id, listing_id)
+        await self._ensure_slot(user_id)
+        return await self._insert(user_id, listing_id)
+
+    async def delete_for_listing(self, user_id: int, listing_id: int) -> None:
+        """Прибрати з обраного: зняти стеження за цим оголошенням.
+
+        Парна дія до `create_for_listing()` — і навмисно **за `listing_id`**, а
+        не за `watch_id`. Картка у стрічці фільтра знає, яке це оголошення;
+        змушувати її спершу шукати id стеження означало б додати запит рівно
+        заради того, щоб назвати те саме іншим числом.
+
+        Стеження немає — **404** (`watch_not_found`), як і в `DELETE
+        /watches/{watch_id}`. Мовчазне 204 на «нема чого знімати» виглядало б
+        однаково з успіхом, і UI, який щойно програв гонку з іншою вкладкою, не
+        відрізнив би одне від одного.
+        """
+        watch = await self._session.scalar(
+            select(ListingWatch).where(
+                ListingWatch.user_id == user_id, ListingWatch.listing_id == listing_id
+            )
+        )
+        if watch is None:
+            raise WatchNotFoundError
+        watch_id = watch.id
+        await self._session.delete(watch)
+        await self._session.commit()
+        logger.info(
+            "Видалено стеження id=%s з картки оголошення (user_id=%s, listing_id=%s)",
+            watch_id,
+            user_id,
+            listing_id,
+        )
+
+    async def _insert(
+        self,
+        user_id: int,
+        listing_id: int,
+        *,
+        check_interval_seconds: int = DEFAULT_CHECK_INTERVAL,
+        notify_price: bool = True,
+        notify_content: bool = True,
+        notify_removed: bool = True,
+        target_price: Decimal | None = None,
+    ) -> WatchRead:
+        """Сам рядок стеження — спільний хвіст обох способів його завести.
+
+        Дублікат ловиться `IntegrityError` на `uq_listing_watches_user_listing`,
+        а не перевіркою «спочатку SELECT, потім INSERT»: два паралельні запити
+        пройшли б таку перевірку обидва, і другий упав би вже неконтрольованим
+        500.
+        """
+        watch = ListingWatch(
+            user_id=user_id,
+            listing_id=listing_id,
+            check_interval_seconds=check_interval_seconds,
+            notify_price=notify_price,
+            notify_content=notify_content,
+            notify_removed=notify_removed,
+            target_price=target_price,
+            target_currency=await self._target_currency(listing_id, target_price),
         )
         self._session.add(watch)
         try:
             await self._session.commit()
         except IntegrityError as exc:
-            # Єдиний надійний спосіб упіймати дубль: перевірка «а чи немає вже»
-            # окремим SELECT-ом пропустила б два паралельні запити.
             await self._session.rollback()
             if _UNIQUE_INDEX not in str(exc.orig):
                 raise
@@ -406,6 +538,18 @@ class WatchService:
             "Створено стеження id=%s (user_id=%s, listing_id=%s)", watch.id, user_id, listing_id
         )
         return await self.get_owned(user_id, watch.id)
+
+    async def _ensure_visible(self, user_id: int, listing_id: int) -> None:
+        """Чи дійшло це оголошення до людини хоч одним зі шляхів.
+
+        Той самий доказ видимості, що й у бенчмарку ціни
+        (`app/services/price_benchmark.py`), і навмисно спільна функція, а не
+        друга копія умови: правило «своє — це знайдене моїм фільтром або те, за
+        чим я стежу» мусить лишатися одним, інакше два маршрути про одне й те
+        саме оголошення почнуть відповідати по-різному.
+        """
+        if not await self._session.scalar(select(listing_is_visible(user_id, listing_id))):
+            raise WatchListingNotVisibleError
 
     async def _resolve_listing(self, olx_id: int) -> int:
         """Спитати OLX про оголошення й повернути `listings.id`.
@@ -567,8 +711,8 @@ class WatchService:
         )
         return int(total or 0)
 
-    async def _limits_for(self, user_id: int) -> PlanLimits:
-        """Числа полиці, на якій сидить власник.
+    async def _plan_of(self, user_id: int) -> str:
+        """Назва полиці власника — рядком, як вона лежить у колонці.
 
         Копія `FilterService._limits_for()` за формою й за причинами: окремий
         запит саме за колонкою `plan`, а не `select(User)`, бо сервісу потрібне
@@ -580,12 +724,20 @@ class WatchService:
         fail-open повертає `paid`, тобто «як досі».
         """
         plan = await self._session.scalar(select(User.plan).where(User.id == user_id))
-        return PlanLimits.resolve(plan or DEFAULT_PLAN)
+        return str(plan or DEFAULT_PLAN)
+
+    async def _limits_for(self, user_id: int) -> PlanLimits:
+        """Числа полиці, на якій сидить власник."""
+        return PlanLimits.resolve(await self._plan_of(user_id))
 
     async def _ensure_slot(self, user_id: int) -> None:
-        limit = (await self._limits_for(user_id)).max_active_watches
+        # Полиця читається одним запитом і використовується двічі: для числа
+        # ліміту й для `details` відмови. Другий `SELECT plan` заради тексту
+        # помилки був би зайвим походом у базу на кожному вичерпаному ліміті.
+        plan = await self._plan_of(user_id)
+        limit = PlanLimits.resolve(plan).max_active_watches
         if await self.count_active(user_id) >= limit:
-            raise WatchLimitError(limit)
+            raise WatchLimitError(limit, plan)
 
 
 # ─────────────────────────────── запит ───────────────────────────────

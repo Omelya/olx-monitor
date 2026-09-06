@@ -81,6 +81,7 @@ from app.schemas.filter_listing import (
     FilterListingRead,
 )
 from app.services.filters import FilterService
+from app.services.listings import watch_id_of
 
 
 class InvalidCursorError(ValidationError):
@@ -163,7 +164,9 @@ class FilterListingService:
         after = Cursor.decode(cursor) if cursor else None
         # На рядок більше, ніж просили: наявність «зайвого» і є відповідь на
         # питання «чи є куди гортати далі» — без окремого COUNT(*).
-        rows = (await self._session.execute(_page(filter_id, after=after, limit=limit + 1))).all()
+        rows = (
+            await self._session.execute(_page(user_id, filter_id, after=after, limit=limit + 1))
+        ).all()
 
         has_more = len(rows) > limit
         rows = rows[:limit]
@@ -192,7 +195,7 @@ def _first_photo() -> LateralFromClause:
     )
 
 
-def _page(filter_id: int, *, after: Cursor | None, limit: int) -> Select[Any]:
+def _page(user_id: int, filter_id: int, *, after: Cursor | None, limit: int) -> Select[Any]:
     """Сама сторінка: збіг + оголошення + перше фото.
 
     `LEFT JOIN` на фото, а не `JOIN`: оголошення без жодної картинки — штатний
@@ -201,6 +204,12 @@ def _page(filter_id: int, *, after: Cursor | None, limit: int) -> Select[Any]:
     `filter_matches.id` віддається окремою колонкою (`match_id`) не для показу,
     а щоб зібрати курсор наступної сторінки: другий ключ порядку — саме він, а
     не `listings.id`, бо порядок стрічки задає таблиця збігів.
+
+    `user_id` потрібен рівно для однієї колонки — `watch_id`, позначки «в
+    обраному» (`watch_id_of()`, `app/services/listings.py`). Сама стрічка від
+    того, хто дивиться, не залежить: фільтр уже свій, і його збіги однакові.
+    Тому власник входить сюди **не у `WHERE`**, а лише в підзапит; перевірку
+    прав, як і раніше, робить `get_owned()` до цього запиту.
     """
     photo = _first_photo()
     statement = (
@@ -216,6 +225,7 @@ def _page(filter_id: int, *, after: Cursor | None, limit: int) -> Select[Any]:
             Listing.status,
             Listing.published_at,
             photo.c.url.label("photo_template"),
+            watch_id_of(user_id, FilterMatch.listing_id).label("watch_id"),
         )
         .join(Listing, Listing.id == FilterMatch.listing_id)
         .outerjoin(photo, true())
@@ -253,4 +263,5 @@ def _to_read(row: Row[Any]) -> FilterListingRead:
         status=row.status,
         published_at=row.published_at,
         matched_at=row.matched_at,
+        watch_id=row.watch_id,
     )
