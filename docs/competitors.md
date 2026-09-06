@@ -49,7 +49,7 @@
 (`core/config.py:654`) і 20 активних стежень (`core/config.py:681`),
 на `free` — 3 і 3 (`apps/api/app/services/plans.py`). Не більше 3 сторінок
 видачі за прохід — це вже спільне. Полицю виставляє **адміністратор**
-(`POST /admin/users/{user_id}/plan`, `apps/api/app/api/routes/admin.py:75`),
+(`POST /admin/users/{user_id}/plan`, `apps/api/app/api/routes/admin.py:83`),
 а не сам користувач: оплати в продукті ще **немає**, тож купити платну полицю
 неможливо (`docs/promises.md`, §2.1).
 

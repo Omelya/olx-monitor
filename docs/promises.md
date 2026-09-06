@@ -332,11 +332,12 @@ Wachete ~$50 (`docs/competitors.md:273`). У Sniping Tool наші 180 с ляг
 
 **Полицю виставляє адміністратор, не покупець і не сам користувач.** Єдиний
 спосіб змінити її через API — `POST /admin/users/{user_id}/plan`
-(`apps/api/app/api/routes/admin.py:75`), і він за ознакою `users.is_admin`
-(`apps/api/app/models/user.py:103`), яку перевіряє залежність `AdminUser`
-(`apps/api/app/api/deps.py:299`). Другого шляху немає:
+(`apps/api/app/api/routes/admin.py:83`), і він за роллю `users.role`
+(`apps/api/app/models/user.py:173`) — потрібен `superadmin`, що перевіряє
+залежність `SuperadminUser` (`apps/api/app/api/deps.py:336`; `AdminUser` тепер
+її аліас). Другого шляху немає:
 `PATCH /me/preferences` полицю не приймає — у схемі є рівно `list_view`
-(`apps/api/app/schemas/user.py:195`), і **це навмисно**, а не недоробка.
+(`apps/api/app/schemas/user.py:200`), і **це навмисно**, а не недоробка.
 Маршрут, яким людина ставить собі `paid` сама, зробив би платну полицю
 безкоштовною роздачею; поки оплати немає, self-serve upgrade означав би саме
 це.

@@ -7,9 +7,13 @@
 
 Поруч — `VerifiedUser`: той самий користувач, але з підтвердженою поштою
 акаунта. Його просять маршрути, які щось **створюють**; решта лишається на
-`CurrentUser` (див. `get_verified_user`). І `AdminUser` — той самий
-`VerifiedUser` з ознакою `users.is_admin`, єдиний носій підвищених прав у
-проєкті (див. `get_admin_user`).
+`CurrentUser` (див. `get_verified_user`).
+
+Вище за них — два гейти ролей, обидва поверх `VerifiedUser`: `ModeratorUser`
+(пускає `moderator` і `superadmin`) і `SuperadminUser` (лише `superadmin`).
+Обидва відмовляють **однаково** — тим самим `403 admin_required`, який не
+називає ні потрібної ролі, ні наявної; чому саме так, у докстрінгу
+`get_moderator_user`.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from app.core.token_store import TokenDenylist, get_token_denylist
 from app.mail import MailNotConfiguredError, MailTransport
 from app.mail import build_transport as build_mail_transport
 from app.models import User
+from app.models.user import MODERATOR_ROLES, SUPERADMIN_ROLES
 from app.olx import OlxClient
 from app.services import (
     AuthService,
@@ -259,8 +264,8 @@ async def get_verified_user(user: CurrentUser) -> User:
 VerifiedUser = Annotated[User, Depends(get_verified_user)]
 
 
-async def get_admin_user(user: VerifiedUser) -> User:
-    """Адміністратор сервісу: `users.is_admin` **плюс** підтверджена пошта.
+async def get_moderator_user(user: VerifiedUser) -> User:
+    """Модератор або суперадмін: роль **плюс** підтверджена пошта.
 
     🔴 Будується поверх `VerifiedUser`, а не поверх `CurrentUser`, і це не
     економія рядка. Адміністратор із непідтвердженою поштою — це одне з двох:
@@ -273,30 +278,76 @@ async def get_admin_user(user: VerifiedUser) -> User:
     доросла до адмінських прав, точно може підтвердити свою пошту.
 
     Порядок відмов із цього випливає: непідтверджена пошта дає `403
-    email_not_verified` (від `get_verified_user`) ще до того, як ознака взагалі
+    email_not_verified` (від `get_verified_user`) ще до того, як роль взагалі
     читається, — тобто адміністратор без підтвердження всередину не проходить.
 
-    Не адміністратор — `403 admin_required` з навмисно беззмістовним текстом:
-    він не розрізняє «ти не адміністратор» і «такого користувача немає» й не
-    згадує саму ознаку. Це знадобиться маршруту наступної хвилі
-    (`POST /admin/users/{user_id}/plan`), який прийматиме чужий `user_id`:
-    інакше різниця відповідей перетворила б його на оракул по чужих акаунтах.
-    Докладно — у докстрінгу `AdminRequiredError`.
+    🔴 **Перевірка — належність до переліку, а не порівняння ролей.** Роль
+    зберігається рядком, а `Role` — `StrEnum`, тобто будь-яке `>=` порівнювало
+    б значення **лексикографічно**, і `"user" > "superadmin"` виявилося б
+    правдою. Таке підвищення прав було б абсолютно тихим, тому ієрархія
+    записана явними множинами (`MODERATOR_ROLES`, `SUPERADMIN_ROLES` у
+    `app/models/user.py`), а не порядком.
 
-    ⚠️ Ознака **не** видається жодним маршрутом і не буде: перший адміністратор
-    з'являється лише `UPDATE users SET is_admin = true WHERE email = '…'` (див.
-    докстрінг `User.is_admin`).
+    ⚠️ **Невідоме значення в колонці не дає нічого — fail-closed**, і це
+    протилежно до сусідньої полиці, де невідома назва fail-**open** віддає
+    `paid` (`PlanLimits.resolve()`). Різниця в ціні помилки: зіпсована полиця
+    коштує людині кількох фільтрів, зіпсована роль коштувала б сервісу —
+    рядок-одрук у базі не має відкривати адмінку. Перевірка «чи є роль у
+    переліку дозволених» дає це задарма: усе, чого немає в `Role`, не є і в
+    множині.
+
+    Не той рівень — `403 admin_required` з навмисно беззмістовним текстом: він
+    не розрізняє «ти не адміністратор», «ти лише модератор» і «такого
+    користувача немає». Докладно — у докстрінгу `AdminRequiredError`.
 
     `VerifiedUser` вирішується один раз: FastAPI кешує залежності в межах запиту.
     """
-    if not user.is_admin:
+    if user.role not in MODERATOR_ROLES:
         raise AdminRequiredError
     return user
 
 
-#: Публічний аліас поруч із `CurrentUser` і `VerifiedUser` — маршрут просить
-#: `AdminUser` і далі не думає про перевірку взагалі.
-AdminUser = Annotated[User, Depends(get_admin_user)]
+async def get_superadmin_user(user: VerifiedUser) -> User:
+    """Суперадмін і більше ніхто: роль **плюс** підтверджена пошта.
+
+    Усе, що написано в `get_moderator_user` про `VerifiedUser`, про
+    перевірку переліком і про fail-closed, стосується й цієї залежності — вони
+    відрізняються рівно однією множиною.
+
+    🔴 **Відмова модераторові байт у байт така сама, як відмова звичайному
+    користувачеві**, і це вимога, а не збіг. Якби текст відмови відрізнявся
+    («потрібні права суперадміна» проти «потрібні права адміністратора»),
+    будь-хто міг би за різницею відповідей з'ясувати **власний** рівень
+    доступу, а на маршруті, що приймає чужий `user_id`, — і чужий. Тому код,
+    статус і тіло тут ті самі, що в модераторському гейті, до останнього
+    символу; тримає це тест
+    (`tests/test_roles.py::test_refusal_is_identical_for_moderator_and_plain_user`).
+
+    `VerifiedUser` вирішується один раз: FastAPI кешує залежності в межах запиту.
+    """
+    if user.role not in SUPERADMIN_ROLES:
+        raise AdminRequiredError
+    return user
+
+
+#: Публічні аліаси поруч із `CurrentUser` і `VerifiedUser` — маршрут просить
+#: потрібний рівень і далі не думає про перевірку взагалі.
+ModeratorUser = Annotated[User, Depends(get_moderator_user)]
+SuperadminUser = Annotated[User, Depends(get_superadmin_user)]
+
+#: 🪦 Аліас до `SuperadminUser`, лишений заради наявних маршрутів.
+#:
+#: **Аліас, а не окрема залежність, і не перейменування викликів.** Обидві
+#: альтернативи гірші: власна копія перевірки — це другий гейт, який колись
+#: розійдеться з першим, а масове перейменування `AdminUser` → `SuperadminUser`
+#: по маршрутах роздуло б цю задачу дифом, який нічого не міняє по суті.
+#: Аліас же робить твердження, яке тут і треба зафіксувати: **колишній
+#: «адміністратор» — це рівно сьогоднішній суперадмін**, той самий набір
+#: людей і до, і після міграції.
+#:
+#: Нові маршрути просять `SuperadminUser` або `ModeratorUser` за іменем; цей
+#: аліас — сумісність, а не третій рівень доступу.
+AdminUser = SuperadminUser
 
 
 async def limit_telegram_link(request: Request, user: CurrentUser, limiter: RateLimiterDep) -> None:

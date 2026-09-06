@@ -1,11 +1,19 @@
-"""Адмінська особистість: колонка `users.is_admin` і залежність `AdminUser`.
+"""Адмінська особистість: повні права (`AdminUser`) і те, як їх набувають.
+
+Файл написаний, коли права були булевою колонкою `users.is_admin`. Колонки
+більше немає — є `users.role` (`app/models/user.py`), і `AdminUser` став
+аліасом до `SuperadminUser`. **Тести лишилися ті самі навмисно**: вони пінять
+не колонку, а обіцянку — «повні права має рівно той самий набір людей, що й
+до ролей, і набуває їх так само тихо й вручну». Якщо роль щось із цього
+змінила б, червоним стало б саме тут. Ієрархію ролей перевіряє сусідній
+`test_roles.py`.
 
 🔴 **Найважливіше тут — те, чого немає.** Ця хвиля не додала жодного
 адмінського маршруту: `AdminUser` існує, споживача в нього поки що нуль.
 Тому найдорожчий тест файлу не той, що пускає адміністратора всередину, а
 розділ 1 — той, що перевіряє, що після міграції адміністраторів **нуль**, і
-новий акаунт ним теж не стає. Дефолт `false` — це весь захист, який відрізняє
-«ознака заведена» від «права роздано всім».
+новий акаунт ним теж не стає. Дефолт `user` — це весь захист, який відрізняє
+«права заведено» від «права роздано всім».
 
 Друге за ціною — розділ 3 і в ньому
 `test_unverified_admin_is_refused`. Він пінить, чому залежність побудована
@@ -36,6 +44,7 @@ from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.redis import get_redis
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.models import User
+from app.models.user import Role
 from tests.conftest import (
     DEFAULT_CLIENT_IP,
     auth_headers,
@@ -44,24 +53,37 @@ from tests.conftest import (
 )
 
 
-async def set_admin(session: AsyncSession, email: str, *, is_admin: bool = True) -> None:
-    """Видати ознаку повз HTTP — «власник сервісу зробив `UPDATE` руками».
+async def set_role(session: AsyncSession, email: str, role: Role) -> None:
+    """Виставити роль повз HTTP — рівно те, що робить `scripts/grant_role.py`.
 
-    Це **єдиний** спосіб стати адміністратором: маршруту, що видає права,
-    немає й не планується (див. докстрінг `User.is_admin`). Тобто хелпер тут
-    не обхідний шлях заради тесту, а буквальне відтворення продакшн-процедури.
+    Маршруту, який видає ролі, поки немає (він у хвилі 3), тому це і в тесті, і
+    в проді єдиний шлях: правка колонки на сервері. Хелпер не обхідний шлях
+    заради тесту, а буквальне відтворення продакшн-процедури.
 
     ⚠️ `expire_all()` наприкінці — з тієї ж причини, що і в `set_plan`
     (`tests/test_plans.py`): тест ділить сесію із застосунком, і без скидання
     identity map наступний запит прочитав би користувача з пам'яті сесії, зі
-    старим значенням ознаки.
+    старою роллю.
     """
     await session.execute(
-        text("UPDATE users SET is_admin = :is_admin WHERE email = :email"),
-        {"is_admin": is_admin, "email": email},
+        text("UPDATE users SET role = :role WHERE email = :email"),
+        {"role": role.value, "email": email},
     )
     await session.commit()
     session.expire_all()
+
+
+async def set_admin(session: AsyncSession, email: str, *, is_admin: bool = True) -> None:
+    """Сумісний фасад над `set_role`: «зробити/розжалувати повного адміністратора».
+
+    Лишений під старим іменем і зі старою сигнатурою навмисно — ним
+    користується `test_admin_plan_endpoint.py`, і переписувати десяток його
+    викликів заради ролей означало б роздути диф там, де по суті нічого не
+    змінилося: `is_admin=True` як було, так і лишилося «повні права».
+    Відповідність `is_admin ↔ superadmin` тут же й закріплена — якщо вона
+    колись поїде, поїдуть обидва файли одразу.
+    """
+    await set_role(session, email, Role.SUPERADMIN if is_admin else Role.USER)
 
 
 @pytest.fixture
@@ -121,12 +143,12 @@ async def test_existing_user_is_not_an_admin_after_the_migration(
     найтихішою з можливих: усе зелене, міграція проїхала, а кожен акаунт у
     базі — адміністратор.
     """
-    is_admin = await db_session.scalar(
-        text("INSERT INTO users (email, password_hash) VALUES (:email, 'x') RETURNING is_admin"),
+    role = await db_session.scalar(
+        text("INSERT INTO users (email, password_hash) VALUES (:email, 'x') RETURNING role"),
         {"email": "admin-legacy@example.com"},
     )
 
-    assert is_admin is False, "наявний користувач не має прокидатися адміністратором"
+    assert role == Role.USER.value, "наявний користувач не має прокидатися адміністратором"
 
 
 async def test_registered_user_is_not_an_admin(
@@ -135,20 +157,20 @@ async def test_registered_user_is_not_an_admin(
     """Реєстрація не робить адміністратором — жодним шляхом і жодним полем."""
     await create_user_with_tokens(client, "admin-new@example.com")
 
-    is_admin = await db_session.scalar(
-        text("SELECT is_admin FROM users WHERE email = :email"),
+    role = await db_session.scalar(
+        text("SELECT role FROM users WHERE email = :email"),
         {"email": "admin-new@example.com"},
     )
 
-    assert is_admin is False
+    assert role == Role.USER.value
 
 
 async def test_admin_flag_is_set_by_hand_and_only_for_that_user(
     client: AsyncClient, db_session: AsyncSession
 ) -> None:
-    """Ознака виставляється `UPDATE`-ом і не зачіпає сусідів.
+    """Права виставляються правкою колонки й не зачіпають сусідів.
 
-    Заразом пінить, що вона саме **на користувача**, а не глобальний
+    Заразом пінить, що роль саме **на користувача**, а не глобальний
     перемикач: другий акаунт лишається без прав.
     """
     await create_user_with_tokens(client, "admin-one@example.com")
@@ -157,19 +179,24 @@ async def test_admin_flag_is_set_by_hand_and_only_for_that_user(
     await set_admin(db_session, "admin-one@example.com")
 
     result = await db_session.execute(
-        text("SELECT email, is_admin FROM users WHERE email LIKE 'admin-%@example.com'")
+        text("SELECT email, role FROM users WHERE email LIKE 'admin-%@example.com'")
     )
-    rows: dict[str, bool] = {row.email: row.is_admin for row in result}
+    rows: dict[str, str] = {row.email: row.role for row in result}
 
-    assert rows["admin-one@example.com"] is True
-    assert rows["admin-other@example.com"] is False
+    assert rows["admin-one@example.com"] == Role.SUPERADMIN.value
+    assert rows["admin-other@example.com"] == Role.USER.value
 
 
 # ═══ 2. Модель знає про ознаку ═══════════════════════════════════════
 
 
 async def test_model_reads_the_flag_back(client: AsyncClient, db_session: AsyncSession) -> None:
-    """Колонка є не лише в БД, а й у моделі — інакше `AdminUser` не мав би що читати."""
+    """Роль є не лише в БД, а й у моделі — інакше `AdminUser` не мав би що читати.
+
+    Читається саме `is_admin`, хоч колонки з таким іменем уже немає: властивість
+    моделі обчислюється з ролі, і цей тест пінить, що обчислення живе й віддає
+    те саме, що віддавала колонка.
+    """
     await create_user_with_tokens(client, "admin-model@example.com")
 
     user = await db_session.scalar(
@@ -227,7 +254,7 @@ async def test_refusal_does_not_reveal_the_flag_exists(
 
     assert body["details"] is None
     lowered = body["message"].lower()
-    for leak in ("is_admin", "адмін", "admin"):
+    for leak in ("is_admin", "role", "роль", "адмін", "admin"):
         assert leak not in lowered, f"повідомлення видає причину відмови: {body['message']}"
 
 
@@ -307,7 +334,7 @@ async def test_profile_says_not_an_admin_by_default(client: AsyncClient) -> None
 async def test_profile_tells_an_admin_they_are_one(
     client: AsyncClient, db_session: AsyncSession
 ) -> None:
-    """Адміністратор бачить `true` — це те, з чого веб вирішує, чи малювати розділ.
+    """Суперадмін бачить `true` — це те, з чого веб вирішує, чи малювати розділ.
 
     ⚠️ Саме **підказка для інтерфейсу**, і не більше: жодного дозволу з
     `is_admin: true` у відповіді не випливає, кожен адмінський маршрут
