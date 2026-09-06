@@ -64,8 +64,13 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Увійти й отримати пару токенів
-     * @description Повертає короткоживучий `access_token` (для звичайних запитів) і довгоживучий `refresh_token` (лише для `POST /auth/refresh`).
+     * Увійти: пара токенів або виклик другого фактора
+     * @description 🔴 **Відповідь має дві форми, і розрізняє їх поле `mfa_required`.**
+     *
+     *     * `mfa_required: false` — 2FA не увімкнена, вхід завершено: у відповіді короткоживучий `access_token` (для звичайних запитів) і довгоживучий `refresh_token` (лише для `POST /auth/refresh`). Це **та сама** відповідь, що маршрут віддавав завжди, плюс одне нове поле-ознака.
+     *     * `mfa_required: true` — увімкнена 2FA: токенів у відповіді немає **жодних**, є лише короткоживучий `mfa_token`. Його треба віддати в `POST /auth/login/mfa` разом із кодом. Як `Authorization: Bearer` цей токен не працює ніде.
+     *
+     *     Гілки розведені літеральним полем, а не необов'язковими токенами, навмисно: у TypeScript це звуження типу, тобто клієнт **не скомпілюється**, якщо збереже токени, не перевіривши ознаку.
      *
      *     На невірний email і на невірний пароль відповідь однакова — щоб не можна було перебором з'ясувати, які email зареєстровані.
      *
@@ -76,6 +81,38 @@ export interface paths {
      *     **Обмеження частоти.** Спроби рахуються у двох вимірах одразу — за адресою запиту й за надісланим email — і на вичерпаному будь-якому з них приходить `429` із заголовком `Retry-After`. Повідомлення однакове в усіх випадках: інакше воно розповідало б, чи існує такий обліковий запис. Якщо Redis недоступний, обмеження мовчки пропускається (fail-open) — падіння кеша не має вимикати вхід усім.
      */
     post: operations["login"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/auth/login/mfa": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Другий крок входу: код двофакторної автентифікації
+     * @description Обмінює `mfa_token` із `POST /auth/login` разом із кодом на **пару токенів**. Відповідь тут завжди одна — та сама `TokenPair`, що й у логіні без 2FA.
+     *
+     *     У полі `code` приймається **або** шестизначний код із застосунку-автентифікатора, **або** код відновлення (`XXXX-XXXX`). Пробіли, дефіси й регістр не мають значення — код нормалізується.
+     *
+     *     🔴 **Код одноразовий.** Той самий код TOTP приймається рівно один раз, навіть поки не минули його 30 секунд: повторна спроба дає `401 invalid_mfa_code`, як і будь-який невірний код. Код відновлення так само гасне після використання.
+     *
+     *     Приймається розбіжність годинників у **±1 крок** (±30 с). Ширше вікно — це вже не про годинник, а про послаблення захисту.
+     *
+     *     Прострочений або чужий `mfa_token` — `401`, як і будь-який непридатний токен. Невірний код — `401 invalid_mfa_code`, без уточнення, що саме не так: різниця у відповідях розповідала б, чи був підглянутий код правильним.
+     *
+     *     Окремий випадок — `503 mfa_secret_unreadable`: секрет у базі не розшифровується (на сервері змінили `JWT_SECRET_KEY`). Код людини при цьому правильний, і єдиний вихід — код відновлення; саме тому в цього стану окремий код помилки, а не мовчазна відмова.
+     *
+     *     **Обмеження частоти суворіше за логінове** — і за адресою, і за обліковим записом: код це шість цифр, тобто мільйон варіантів, і без вужчої межі другий фактор перебирався б швидше за перший. На вичерпаному ліміті — `429` із `Retry-After`.
+     */
+    post: operations["login_mfa"];
     delete?: never;
     options?: never;
     head?: never;
@@ -282,6 +319,142 @@ export interface paths {
      *     Уже підтверджена пошта — **409** `email_already_verified`.
      */
     post: operations["send_email_verification"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/mfa": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Стан двофакторної автентифікації
+     * @description Чи 2FA увімкнена, чи є незавершене підключення й скільки кодів відновлення лишилося.
+     *
+     *     ⚠️ `enabled` — це **підтверджений** секрет, а не просто наявність секрета: згенерований і не підтверджений кодом секрет 2FA не вмикає. Інакше людина, яка відкрила сторінку підключення й закрила її, не встигнувши відсканувати QR, замкнула б себе назовні назавжди.
+     *
+     *     `recovery_codes_left` — саме **число**, а не самі коди.
+     *
+     *     🔴 **Секрет і коди відновлення не віддаються повторно ніколи.** У базі лежать зашифрований секрет і argon2-хеші кодів, тобто показати їх удруге фізично неможливо. Ні в стан (`GET /me/mfa`), ні в профіль, ні в адмінські відповіді, ні в журнал `admin_audit_log`, ні в логи вони не потрапляють.
+     */
+    get: operations["get_mfa_status"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/mfa/setup": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Почати підключення: згенерувати секрет
+     * @description Генерує секрет і віддає його двома способами: `provisioning_uri` (`otpauth://…`) для QR-коду й `secret` у base32 для ручного вводу, якщо камери немає.
+     *
+     *     **QR малює клієнт.** У відповіді рядок, а не картинка: генератор зображень у бекенді був би зайвою залежністю заради того, що браузер робить сам — і ще одним місцем, через яке проходить секрет.
+     *
+     *     🔴 **2FA цим ще НЕ вмикається.** Поки код не підтверджено (`POST /me/mfa/confirm`), вхід працює як раніше. Це не формальність, а запобіжник: інакше людина, яка закрила сторінку, не встигнувши відсканувати QR, більше не увійшла б ніколи.
+     *
+     *     Повторний виклик до підтвердження **перегенеровує** секрет — щоб той, хто продовжує підключення з іншого телефона, отримав робочий QR. Після підтвердження маршрут відповідає **409** `mfa_already_enabled`: тиха заміна робочого секрета відібрала б доступ із телефона, який досі працює.
+     *
+     *     🔴 **Секрет і коди відновлення не віддаються повторно ніколи.** У базі лежать зашифрований секрет і argon2-хеші кодів, тобто показати їх удруге фізично неможливо. Ні в стан (`GET /me/mfa`), ні в профіль, ні в адмінські відповіді, ні в журнал `admin_audit_log`, ні в логи вони не потрапляють.
+     */
+    post: operations["start_mfa_setup"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/mfa/confirm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Підтвердити підключення й отримати коди відновлення
+     * @description Звіряє код із застосунку із секретом, **вмикає 2FA** і віддає коди відновлення.
+     *
+     *     🔴 **Це єдина відповідь у всьому API, що містить коди відновлення.** Клієнт зобов'язаний дати людині зберегти або роздрукувати їх просто зараз: у базі лежать лише argon2-хеші, і показати список удруге фізично неможливо. Далі лишається тільки згенерувати новий (`POST /me/mfa/recovery-codes`).
+     *
+     *     Невірний код — `401 invalid_mfa_code`. Підключення при цьому не скасовується: секрет лишається, і код можна ввести ще раз.
+     *
+     *     Підключення не починали — **409** `mfa_setup_not_started`; уже увімкнена 2FA — **409** `mfa_already_enabled`.
+     *
+     *     ⚠️ Код, яким підтвердили підключення, **вже витрачений**: на найближчому вході треба ввести наступний. Це той самий захист від повторного використання, що діє на `POST /auth/login/mfa`.
+     */
+    post: operations["confirm_mfa_setup"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/mfa/recovery-codes": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Згенерувати новий список кодів відновлення
+     * @description Видає новий список і **гасить попередній цілком**. Два робочі списки означали б, що надрукований торік аркуш, який людина вважає заміненим, і далі відкриває акаунт.
+     *
+     *     Потрібен, коли коди закінчуються або аркуш загублено. 2FA має бути увімкнена — інакше **409** `mfa_not_enabled`.
+     *
+     *     🔴 Як і при підтвердженні, коди показуються **один раз**.
+     *
+     *     🔴 **Секрет і коди відновлення не віддаються повторно ніколи.** У базі лежать зашифрований секрет і argon2-хеші кодів, тобто показати їх удруге фізично неможливо. Ні в стан (`GET /me/mfa`), ні в профіль, ні в адмінські відповіді, ні в журнал `admin_audit_log`, ні в логи вони не потрапляють.
+     */
+    post: operations["regenerate_recovery_codes"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/mfa/disable": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Вимкнути двофакторну автентифікацію
+     * @description Видаляє секрет і всі коди відновлення. Наступне підключення почнеться з нуля й нового QR — старий секрет не воскресає.
+     *
+     *     **Поточний пароль обов'язковий**, попри те що запит уже автентифікований — рівно як у `POST /me/password` і `DELETE /me`: інакше викрадений access-токен знімав би другий фактор одним запитом, тобто 2FA захищала б доти, доки її ніхто не пробував вимкнути. Невірний пароль — `401 invalid_current_password`.
+     *
+     *     🔴 **Адміністратору (модератор або суперадмін) відмовляємо — `403` `mfa_required_for_admin`.** Вимога «2FA обов'язкова для адмінів» інакше обходилася б одним запитом. Вихід чесний і є: спершу зняти з себе роль (або попросити іншого суперадміна), і аж тоді вимикати.
+     *
+     *     2FA не увімкнена — **409** `mfa_not_enabled`.
+     *
+     *     Строк життя челендж-токена входу — 5 хв; після вимикання він не потрібен нікому й просто протухає.
+     */
+    post: operations["disable_mfa"];
     delete?: never;
     options?: never;
     head?: never;
@@ -2494,6 +2667,201 @@ export interface components {
       refresh_token?: string | null;
     };
     /**
+     * MfaChallenge
+     * @description Друга гілка відповіді `POST /auth/login`: пароль зійшовся, потрібен код.
+     *
+     *     Токенів тут немає **жодних** — у цьому й суть другого фактора. Челендж
+     *     приймається рівно на `POST /auth/login/mfa` і не працює як access ніде
+     *     (клейм `type`, див. `TokenType` у `app/core/security.py`).
+     * @example {
+     *       "expires_in": 300,
+     *       "mfa_required": true,
+     *       "mfa_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+     *     }
+     */
+    MfaChallenge: {
+      /**
+       * Mfa Required
+       * @description Завжди `true`: потрібен другий крок (`POST /auth/login/mfa`)
+       * @default true
+       * @example true
+       * @constant
+       */
+      mfa_required: true;
+      /**
+       * Mfa Token
+       * @description Короткоживучий челендж-токен для `POST /auth/login/mfa`. Доводить лише те, що пароль зійшовся; **як `Authorization: Bearer` не працює ніде**.
+       * @example eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+       */
+      mfa_token: string;
+      /**
+       * Expires In
+       * @description Скільки секунд лишилося на другий крок
+       * @example 300
+       */
+      expires_in: number;
+    };
+    /**
+     * MfaConfirmRequest
+     * @description Тіло «підтвердити підключення» — код із застосунку.
+     * @example {
+     *       "code": "123456"
+     *     }
+     */
+    MfaConfirmRequest: {
+      /**
+       * Code
+       * @description Код із застосунку-автентифікатора (6 цифр) або код відновлення
+       * @example 123456
+       */
+      code: string;
+    };
+    /**
+     * MfaDisableRequest
+     * @description Тіло «вимкнути 2FA» — поточний пароль.
+     *
+     *     Пароль обов'язковий рівно з тієї ж причини, що в `POST /me/password` і
+     *     `DELETE /me`: без нього викрадений access-токен знімав би другий фактор
+     *     одним запитом, тобто 2FA захищала б доти, доки її ніхто не пробував
+     *     вимкнути.
+     * @example {
+     *       "current_password": "correct-horse-battery"
+     *     }
+     */
+    MfaDisableRequest: {
+      /**
+       * Current Password
+       * @description Поточний пароль
+       * @example correct-horse-battery
+       */
+      current_password: string;
+    };
+    /**
+     * MfaLoginRequest
+     * @description Тіло `POST /auth/login/mfa` — челендж-токен плюс код.
+     *
+     *     Email і пароль тут не повторюються навмисно: їх уже перевірив перший крок,
+     *     і другий раз питати означало б, що клієнт мусить тримати пароль у пам'яті
+     *     між двома запитами.
+     * @example {
+     *       "code": "123456",
+     *       "mfa_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+     *     }
+     */
+    MfaLoginRequest: {
+      /**
+       * Mfa Token
+       * @description Челендж-токен із `POST /auth/login`
+       * @example eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+       */
+      mfa_token: string;
+      /**
+       * Code
+       * @description Код із застосунку-автентифікатора (6 цифр) або код відновлення
+       * @example 123456
+       */
+      code: string;
+    };
+    /**
+     * MfaRecoveryCodes
+     * @description Коди відновлення — **єдина** відповідь, у якій вони існують.
+     *
+     *     🔴 Повторно список не віддається ніколи: у базі лежать лише argon2-хеші
+     *     (`app/models/user_mfa.py`), тобто показати його вдруге фізично неможливо.
+     *     Клієнт зобов'язаний дати людині зберегти або роздрукувати їх просто зараз;
+     *     після цього лишається тільки «згенерувати новий список».
+     * @example {
+     *       "codes": [
+     *         "A7K2-M4XQ",
+     *         "B9N3-PR5T"
+     *       ]
+     *     }
+     */
+    MfaRecoveryCodes: {
+      /**
+       * Codes
+       * @description Одноразові коди відновлення. Кожен працює рівно один раз і замінює код із застосунку, якщо телефон загублено. **Показуються один раз.**
+       * @example [
+       *       "A7K2-M4XQ",
+       *       "B9N3-PR5T"
+       *     ]
+       */
+      codes: string[];
+    };
+    /**
+     * MfaSetupRead
+     * @description Відповідь «почати підключення»: секрет і `otpauth://`-URI.
+     *
+     *     🔴 **Єдина мить, коли секрет покидає сервер.** Повторно він не віддається
+     *     ніколи — ні цим маршрутом (після підтвердження він відповідає 409), ні
+     *     будь-яким іншим. Людина, яка загубила секрет до підтвердження, починає
+     *     підключення заново й отримує новий.
+     *
+     *     **QR-код малює фронтенд** із `provisioning_uri`. Генератор картинок у
+     *     бекенді був би зайвою залежністю заради того, що браузер робить сам —
+     *     і заразом ще одним місцем, через яке секрет проходить.
+     * @example {
+     *       "provisioning_uri": "otpauth://totp/OLX%20Monitor%20API:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OLX+Monitor+API",
+     *       "secret": "JBSWY3DPEHPK3PXP"
+     *     }
+     */
+    MfaSetupRead: {
+      /**
+       * Secret
+       * @description Секрет у base32 — для ручного вводу в застосунок, якщо камери немає. Показується **один раз**.
+       * @example JBSWY3DPEHPK3PXP
+       */
+      secret: string;
+      /**
+       * Provisioning Uri
+       * @description `otpauth://`-URI для QR-коду. Малює його клієнт: це рядок, а не картинка.
+       * @example otpauth://totp/OLX%20Monitor%20API:me@example.com?secret=JBSWY3DPEHPK3PXP
+       */
+      provisioning_uri: string;
+    };
+    /**
+     * MfaStatusRead
+     * @description Стан 2FA власного акаунта.
+     *
+     *     ⚠️ **Кодів відновлення тут немає — лише їх кількість.** Це не забутий
+     *     зручний пункт, а межа: маршрут стану клієнт смикає постійно (сторінка
+     *     налаштувань, перевірка перед дією), і таємниця в такій відповіді рано чи
+     *     пізно опинилася б у логах проксі, кеші браузера й трейсі помилки. Число
+     *     відповідає на єдине питання, яке людина тут ставить, — «чи час
+     *     перегенерувати список».
+     * @example {
+     *       "confirmed_at": "2026-09-06T18:20:00Z",
+     *       "enabled": true,
+     *       "recovery_codes_left": 8,
+     *       "setup_started": true
+     *     }
+     */
+    MfaStatusRead: {
+      /**
+       * Enabled
+       * @description Чи 2FA **справді** увімкнена — тобто секрет підтверджено кодом. Згенерований, але не підтверджений секрет 2FA не вмикає.
+       * @example true
+       */
+      enabled: boolean;
+      /**
+       * Setup Started
+       * @description Чи є незавершене підключення: секрет згенеровано, код ще не введено. Клієнту це потрібно, щоб запропонувати «продовжити», а не «почати спочатку».
+       * @example false
+       */
+      setup_started: boolean;
+      /**
+       * Recovery Codes Left
+       * @description Скільки невикористаних кодів відновлення лишилося (самих кодів — ніколи)
+       * @example 8
+       */
+      recovery_codes_left: number;
+      /**
+       * Confirmed At
+       * @description Коли 2FA увімкнули (UTC); `null` — не увімкнена
+       */
+      confirmed_at?: string | null;
+    };
+    /**
      * NotificationChannelRead
      * @description Канал так, як його бачить власник.
      *
@@ -3825,11 +4193,20 @@ export interface components {
      * @example {
      *       "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
      *       "expires_in": 900,
+     *       "mfa_required": false,
      *       "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
      *       "token_type": "bearer"
      *     }
      */
     TokenPair: {
+      /**
+       * Mfa Required
+       * @description Завжди `false`: вхід завершено, у відповіді токени
+       * @default false
+       * @example false
+       * @constant
+       */
+      mfa_required: false;
       /**
        * Access Token
        * @description JWT для заголовка `Authorization: Bearer ...`
@@ -4546,7 +4923,8 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["TokenPair"];
+          "application/json":
+            components["schemas"]["TokenPair"] | components["schemas"]["MfaChallenge"];
         };
       };
       /** @description Токен відсутній, прострочений або відкликаний */
@@ -4617,6 +4995,121 @@ export interface operations {
            *       "error": {
            *         "code": "too_many_requests",
            *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  login_mfa: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["MfaLoginRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TokenPair"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (10)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
            *       }
            *     }
            */
@@ -5256,6 +5749,498 @@ export interface operations {
            *       "error": {
            *         "code": "service_unavailable",
            *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  get_mfa_status: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MfaStatusRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  start_mfa_setup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MfaSetupRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (10)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  confirm_mfa_setup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["MfaConfirmRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MfaRecoveryCodes"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (10)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Зовнішня залежність недоступна (`service_unavailable`; на `POST /watches` — `watch_olx_unavailable`: без відповіді OLX стеження створити нічим) або функція не налаштована на сервері (`telegram_not_configured`, `email_not_configured`) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "service_unavailable",
+           *         "message": "Довідник OLX зараз недоступний. Спробуйте пізніше або введіть ідентифікатор вручну."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  regenerate_recovery_codes: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MfaRecoveryCodes"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (10)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  disable_mfa: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["MfaDisableRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Конфлікт стану ресурсу. Ліміти — `active_filter_limit_reached`, `watch_limit_reached`; дубль стеження — `watch_already_exists` (id наявного лежить у `details`); стан оголошення — `watch_listing_gone` (OLX віддав 410) і `watch_listing_not_found` (404, id не резолвиться); стан стеження — `watch_deleted`, `watch_no_notifications` */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "active_filter_limit_reached",
+           *         "message": "Досягнуто ліміт активних фільтрів (10)."
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Вичерпано ліміт частоти (`too_many_requests`) — відповідь містить `Retry-After`, через скільки секунд має сенс повторити; повідомлення навмисно однакове для всіх вимірів ліміту, інакше воно розповідало б, чи існує обліковий запис. Або лист підтвердження пошти щойно надсилали (`email_confirmation_throttled`) */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "too_many_requests",
+           *         "message": "Забагато спроб. Спробуйте пізніше."
            *       }
            *     }
            */

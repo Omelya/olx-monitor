@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     from app.models.notification import Notification
     from app.models.notification_channel import NotificationChannel
     from app.models.telegram_account import TelegramAccount
+    from app.models.user_mfa import UserRecoveryCode, UserTotp
 
 
 class User(IdMixin, TimestampMixin, Base):
@@ -288,6 +289,24 @@ class User(IdMixin, TimestampMixin, Base):
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
     notifications: Mapped[list[Notification]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    #: Секрет TOTP: нуль або один рядок. `uselist=False` — 1:1 (`UNIQUE` на
+    #: `user_totp.user_id`).
+    #:
+    #: ⚠️ **Ліниве, як і решта зв'язків тут, і це принципово.** `users` читається
+    #: практично кожним запитом (`AuthService.get_active_user`), а секрет
+    #: потрібен рівно двом сценаріям — другому кроку входу й маршрутам
+    #: `/me/mfa`. Жадібне завантаження тягло б таємницю в пам'ять на кожен
+    #: запит до API. Стан «чи увімкнена 2FA» читає `MfaService` окремим
+    #: запитом саме тому, що зв'язок сюди не розгортається.
+    totp: Mapped[UserTotp | None] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True, uselist=False
+    )
+    #: Коди відновлення. Каскад той самий, що в решти: акаунта немає — немає й
+    #: другого фактора до нього.
+    recovery_codes: Mapped[list[UserRecoveryCode]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
 

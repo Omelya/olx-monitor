@@ -15,6 +15,10 @@
 * `refresh` живе тижні, лежить у клієнта й використовується лише на `/auth/refresh`;
 * у кожного токена є `jti` — саме він дозволяє відкликати токен при logout
   (див. `app/core/token_store.py`), інакше JWT відкликати неможливо в принципі.
+
+Третій тип, `mfa`, парою не є: це челендж другого кроку входу, який доводить
+лише «пароль зійшовся» і живе хвилини (`create_mfa_challenge_token`). Access-
+токеном він не працює ніде — за це відповідає клейм `type`, див. `TokenType`.
 """
 
 from __future__ import annotations
@@ -37,10 +41,21 @@ class TokenType(StrEnum):
 
     Без нього refresh-токен можна було б підставити замість access: підпис у
     них однаковий, і сервер прийняв би довгоживучий токен як перепустку.
+
+    Те саме міркування, доведене до третього значення. `MFA` — це токен, який
+    доводить рівно одне: «пароль до цього акаунта зійшовся», і більше нічого.
+    Якби він не відрізнявся від access клеймом `type`, перший крок входу
+    видавав би повноцінну перепустку тому, хто знає лише пароль, — тобто
+    двофакторність існувала б лише на екрані. `decode_token` звіряє тип
+    завжди, тож підставити челендж замість access неможливо ніде: `CurrentUser`
+    просить `ACCESS`, і чужий тип падає ще до звернення до БД.
     """
 
     ACCESS = "access"
     REFRESH = "refresh"
+    #: Короткоживучий челендж другого кроку входу (`POST /auth/login/mfa`).
+    #: Не працює як access **ніде** — див. абзац вище.
+    MFA = "mfa"
 
 
 #: Параметри за замовчуванням у argon2-cffi відповідають рекомендаціям OWASP
@@ -135,6 +150,21 @@ def create_refresh_token(user_id: int, *, ttl: timedelta | None = None) -> Issue
         user_id,
         TokenType.REFRESH,
         ttl if ttl is not None else timedelta(seconds=settings.refresh_token_ttl_seconds),
+    )
+
+
+def create_mfa_challenge_token(user_id: int, *, ttl: timedelta | None = None) -> IssuedToken:
+    """Челендж другого кроку входу: доводить лише те, що пароль зійшовся.
+
+    Живе хвилини (`MFA_CHALLENGE_TTL_SECONDS`) і приймається рівно на
+    `POST /auth/login/mfa`. Власного `jti` в denylist він не отримує: строк
+    життя коротший за вікно, у якому це мало б сенс, а другий крок однаково
+    вимагає коду, який одноразовий сам по собі (див. `app/services/mfa.py`).
+    """
+    return _create_token(
+        user_id,
+        TokenType.MFA,
+        ttl if ttl is not None else timedelta(seconds=settings.mfa_challenge_ttl_seconds),
     )
 
 

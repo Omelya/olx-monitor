@@ -1,4 +1,4 @@
-"""Реєстрація, логін, оновлення й відкликання токенів."""
+"""Реєстрація, логін (обидва кроки), оновлення й відкликання токенів."""
 
 from __future__ import annotations
 
@@ -458,6 +458,30 @@ class AuthService:
         payload = self._decode(token, TokenType.ACCESS)
         if await self._denylist.is_revoked(payload.jti):
             raise AuthenticationError("Токен відкликано")
+        user = await self.get_active_user(payload.user_id)
+        _reject_stale(payload, user)
+        return user
+
+    async def resolve_mfa_challenge(self, mfa_token: str) -> User:
+        """Челендж другого кроку → користувач. 401 на будь-якій проблемі.
+
+        Форма та сама, що в `resolve_access_token`, і навмисно: усе, що робить
+        токен непридатним для звичайного запиту (зіпсований підпис, вийшов
+        строк, акаунт видалено чи деактивовано, пароль змінили після видачі),
+        робить його непридатним і тут. Різниця рівно одна — очікуваний тип
+        (`TokenType.MFA`), і саме вона не дає підставити сюди access, а туди —
+        челендж.
+
+        ⚠️ Denylist тут не питаємо, на відміну від access і refresh: челендж
+        живе хвилини й ніде не відкликається — гасити його нема кому й нема
+        коли. Одноразовість другого кроку забезпечує не токен, а сам код
+        (`app/services/mfa.py`, захист від replay).
+
+        `_reject_stale` лишається обов'язковим: зміна пароля між двома кроками
+        входу має вбити челендж так само, як убиває access, — інакше вікно
+        «пароль уже змінили, а челендж ще ходить» пережило б саму зміну.
+        """
+        payload = self._decode(mfa_token, TokenType.MFA)
         user = await self.get_active_user(payload.user_id)
         _reject_stale(payload, user)
         return user

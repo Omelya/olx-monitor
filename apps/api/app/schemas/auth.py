@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -164,6 +164,7 @@ class TokenPair(BaseModel):
         json_schema_extra={
             "examples": [
                 {
+                    "mfa_required": False,
                     "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                     "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
                     "token_type": "bearer",
@@ -173,6 +174,14 @@ class TokenPair(BaseModel):
         }
     )
 
+    #: Дискримінатор об'єднання `LoginResult` — завжди `false` у цій гілці.
+    #: Навіщо він потрібен і чому саме літерал, а не необов'язкові поля — у
+    #: докстрінгу `LoginResult` нижче.
+    mfa_required: Literal[False] = Field(
+        default=False,
+        description="Завжди `false`: вхід завершено, у відповіді токени",
+        examples=[False],
+    )
     access_token: str = Field(description="JWT для заголовка `Authorization: Bearer ...`")
     refresh_token: str = Field(
         description="JWT для `POST /auth/refresh`. Одноразовий: після обміну гаситься."
@@ -180,6 +189,92 @@ class TokenPair(BaseModel):
     token_type: str = Field(default="bearer", description="Завжди `bearer`", examples=["bearer"])
     expires_in: int = Field(
         description="Скільки секунд лишилося жити access-токену", examples=[900]
+    )
+
+
+class MfaChallenge(BaseModel):
+    """Друга гілка відповіді `POST /auth/login`: пароль зійшовся, потрібен код.
+
+    Токенів тут немає **жодних** — у цьому й суть другого фактора. Челендж
+    приймається рівно на `POST /auth/login/mfa` і не працює як access ніде
+    (клейм `type`, див. `TokenType` у `app/core/security.py`).
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "mfa_required": True,
+                    "mfa_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+                    "expires_in": 300,
+                }
+            ]
+        }
+    )
+
+    #: Дискримінатор об'єднання — завжди `true` у цій гілці.
+    mfa_required: Literal[True] = Field(
+        default=True,
+        description="Завжди `true`: потрібен другий крок (`POST /auth/login/mfa`)",
+        examples=[True],
+    )
+    mfa_token: str = Field(
+        description=(
+            "Короткоживучий челендж-токен для `POST /auth/login/mfa`. Доводить лише те, "
+            "що пароль зійшовся; **як `Authorization: Bearer` не працює ніде**."
+        ),
+        examples=["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+    )
+    expires_in: int = Field(description="Скільки секунд лишилося на другий крок", examples=[300])
+
+
+#: Відповідь `POST /auth/login`: **розрізнюване об'єднання** двох гілок.
+#:
+#: 🔴 Об'єднання з літеральним дискримінатором, а не одна схема з
+#: необов'язковими полями, і причина — у споживачі. Контракт типізується в
+#: `apps/web/src/lib/api/schema.d.ts`, тобто читатиме його TypeScript. Одна
+#: схема з `access_token?: string` змусила б фронтенд перевіряти на `null`
+#: токен, який у гілці «2FA не увімкнена» є **завжди**, — і не завадила б
+#: забути перевірку `mfa_required` взагалі: код `login().then(saveTokens)`
+#: скомпілювався б і мовчки зберігав `undefined`. З об'єднанням той самий
+#: код не компілюється: поки не звузив по `mfa_required`, полів немає.
+#:
+#: Окремий HTTP-статус (скажімо, 202) розглядався й відкинутий: `openapi-
+#: typescript` розводить відповіді за статусом, тобто гілки все одно довелося
+#: б звести руками, а проміжні проксі й клієнтські обгортки трактують «не
+#: 200» по-різному. Тут же обидві гілки — це успіх, просто вхід ще не
+#: завершено.
+#:
+#: `Field(discriminator=...)` тут не потрібен: `LoginResult` не валідується на
+#: вході, а лише серіалізується на виході й іде в OpenAPI. Pydantic віддає
+#: `anyOf` двох схем, кожна з `const` у `mfa_required`, — і саме з цього
+#: TypeScript будує звуження.
+LoginResult = TokenPair | MfaChallenge
+
+
+class MfaLoginRequest(BaseModel):
+    """Тіло `POST /auth/login/mfa` — челендж-токен плюс код.
+
+    Email і пароль тут не повторюються навмисно: їх уже перевірив перший крок,
+    і другий раз питати означало б, що клієнт мусить тримати пароль у пам'яті
+    між двома запитами.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"mfa_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...", "code": "123456"}]
+        }
+    )
+
+    mfa_token: str = Field(
+        description="Челендж-токен із `POST /auth/login`",
+        examples=["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."],
+    )
+    code: str = Field(
+        min_length=4,
+        max_length=32,
+        description="Код із застосунку-автентифікатора (6 цифр) або код відновлення",
+        examples=["123456"],
     )
 
 

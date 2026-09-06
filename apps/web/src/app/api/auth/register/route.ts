@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import type { AuthEndpointResult } from "@/lib/auth/contract";
+import { mfaStepNotImplemented, type AuthEndpointResult } from "@/lib/auth/contract";
 import { persistSession, register } from "@/lib/auth/session";
 import { registerSchema } from "@/lib/validation/auth";
 
@@ -22,6 +22,11 @@ export async function POST(request: Request): Promise<NextResponse<AuthEndpointR
   }
 
   const result = await register(parsed.data.email, parsed.data.password);
+  if ("mfaRequired" in result) {
+    // Практично недосяжно: щойно створений акаунт 2FA не має. Гілка існує, бо
+    // `register()` всередині робить логін, а той її тепер має.
+    return NextResponse.json(mfaStepNotImplemented(), { status: 401 });
+  }
   if (!result.ok) {
     return NextResponse.json(
       {

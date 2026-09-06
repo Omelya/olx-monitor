@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import type { AuthEndpointResult } from "@/lib/auth/contract";
+import { mfaStepNotImplemented, type AuthEndpointResult } from "@/lib/auth/contract";
 import { login, persistSession } from "@/lib/auth/session";
 import { loginSchema } from "@/lib/validation/auth";
 
@@ -22,6 +22,10 @@ export async function POST(request: Request): Promise<NextResponse<AuthEndpointR
   }
 
   const result = await login(parsed.data.email, parsed.data.password);
+  if ("mfaRequired" in result) {
+    // Другий крок входу ще не має екрана — див. `mfaStepNotImplemented`.
+    return NextResponse.json(mfaStepNotImplemented(), { status: 401 });
+  }
   if (!result.ok) {
     return NextResponse.json(
       {

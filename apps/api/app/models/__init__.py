@@ -41,6 +41,7 @@ from app.models.poll_run import PollRun
 from app.models.price_aggregate import PriceAggregate
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
+from app.models.user_mfa import UserRecoveryCode, UserTotp
 
 __all__ = [
     "EMAIL_MAX_LENGTH",
@@ -72,5 +73,7 @@ __all__ = [
     "PriceAggregate",
     "TelegramAccount",
     "User",
+    "UserRecoveryCode",
+    "UserTotp",
     "WatchStatus",
 ]

@@ -265,7 +265,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 рішення 4); до того 180 с справді були спільними для всіх, і саме тому цей
 розділ раніше стверджував протилежне.
 
-- **Код:** межа платної полиці — `apps/api/app/core/config.py:674`
+- **Код:** межа платної полиці — `apps/api/app/core/config.py:709`
   (`min_check_interval_seconds = 180`); межа безкоштовної —
   `apps/api/app/services/plans.py:138` (`FREE_MIN_CHECK_INTERVAL_SECONDS`,
   6 годин). Яку з двох застосувати, вирішує полиця користувача, а не
@@ -333,8 +333,8 @@ Wachete ~$50 (`docs/competitors.md:273`). У Sniping Tool наші 180 с ляг
 **Полицю виставляє адміністратор, не покупець і не сам користувач.** Єдиний
 спосіб змінити її через API — `POST /admin/users/{user_id}/plan`
 (`apps/api/app/api/routes/admin.py:83`), і він за роллю `users.role`
-(`apps/api/app/models/user.py:173`) — потрібен `superadmin`, що перевіряє
-залежність `SuperadminUser` (`apps/api/app/api/deps.py:336`; `AdminUser` тепер
+(`apps/api/app/models/user.py:174`) — потрібен `superadmin`, що перевіряє
+залежність `SuperadminUser` (`apps/api/app/api/deps.py:388`; `AdminUser` тепер
 її аліас). Другого шляху немає:
 `PATCH /me/preferences` полицю не приймає — у схемі є рівно `list_view`
 (`apps/api/app/schemas/user.py:200`), і **це навмисно**, а не недоробка.
@@ -444,9 +444,9 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 обмеження, яке колись «оптимізують»:
 
 - не частіше ніж раз на 180 с на фільтр навіть на платній полиці —
-  `apps/api/app/core/config.py:674` (на безкоштовній — 6 год,
+  `apps/api/app/core/config.py:709` (на безкоштовній — 6 год,
   `apps/api/app/services/plans.py:138`);
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:709`
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:744`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).

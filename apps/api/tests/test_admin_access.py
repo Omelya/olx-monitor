@@ -44,7 +44,7 @@ from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.redis import get_redis
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.models import User
-from app.models.user import Role
+from app.models.user import MODERATOR_ROLES, Role
 from tests.conftest import (
     DEFAULT_CLIENT_IP,
     auth_headers,
@@ -53,12 +53,57 @@ from tests.conftest import (
 )
 
 
-async def set_role(session: AsyncSession, email: str, role: Role) -> None:
+async def enable_mfa_directly(session: AsyncSession, email: str) -> None:
+    """Увімкнути 2FA повз HTTP: підтверджений секрет у `user_totp`.
+
+    Потрібно рівно для того, щоб адміністратор у тестах проходив свій гейт:
+    від хвилі 2FA `ModeratorUser`/`SuperadminUser` вимагають не лише ролі, а й
+    увімкненого другого фактора (`app/api/deps.py`). Проходити заради цього
+    справжній шлях `setup → confirm` у кожному адмінському тесті означало б
+    перевіряти підключення 2FA сто разів у файлах, які взагалі не про неї; сам
+    шлях перевіряє `tests/test_mfa.py`.
+
+    ⚠️ Секрет тут навмисно **фіктивний і незашифрований коректно** — рядок
+    просто має бути. Жоден код цим секретом не перевіряється: гейт дивиться
+    лише на `confirmed_at IS NOT NULL`. Тому тест, якому потрібен **робочий**
+    код, мусить іти справжнім шляхом (`tests/test_mfa.py::enable_mfa`), а не
+    цим хелпером.
+
+    Ідемпотентний: повторний виклик нічого не ламає — рядок у людини рівно
+    один (`UNIQUE` на `user_id`).
+    """
+    await session.execute(
+        text(
+            "INSERT INTO user_totp (user_id, secret_encrypted, confirmed_at) "
+            "SELECT id, 'test-fixture-not-a-real-secret', now() FROM users WHERE email = :email "
+            "ON CONFLICT (user_id) DO UPDATE SET confirmed_at = now()"
+        ),
+        {"email": email},
+    )
+    await session.commit()
+    session.expire_all()
+
+
+async def set_role(session: AsyncSession, email: str, role: Role, *, with_mfa: bool = True) -> None:
     """Виставити роль повз HTTP — рівно те, що робить `scripts/grant_role.py`.
 
     Маршруту, який видає ролі, поки немає (він у хвилі 3), тому це і в тесті, і
     в проді єдиний шлях: правка колонки на сервері. Хелпер не обхідний шлях
     заради тесту, а буквальне відтворення продакшн-процедури.
+
+    🔴 **Разом із адмінською роллю хелпер вмикає й 2FA** — і це не приховане
+    зручне доповнення, а те, що робить його чесним відтворенням проду. Від
+    хвилі 2FA адмін без другого фактора **не є працездатним адміном**: гейти
+    `ModeratorUser`/`SuperadminUser` його не пускають нікуди. Хелпер, який
+    роздавав би саму роль, створював би стан, у якому реальна адмінка не
+    працює, — і десятки тестів, що ним користуються, перевіряли б неіснуючу
+    конфігурацію.
+
+    Роль `user` 2FA не вмикає: там вмикати нічого й нема для чого.
+
+    Тести, яким потрібен саме стан «роль є, 2FA немає» (їх два, і обидва в
+    `tests/test_mfa.py`, розділ 7), кличуть `set_role` із `with_mfa=False` —
+    і перевіряють рівно те, що людина в такому стані в адмінку не проходить.
 
     ⚠️ `expire_all()` наприкінці — з тієї ж причини, що і в `set_plan`
     (`tests/test_plans.py`): тест ділить сесію із застосунком, і без скидання
@@ -71,6 +116,8 @@ async def set_role(session: AsyncSession, email: str, role: Role) -> None:
     )
     await session.commit()
     session.expire_all()
+    if with_mfa and role in MODERATOR_ROLES:
+        await enable_mfa_directly(session, email)
 
 
 async def set_admin(session: AsyncSession, email: str, *, is_admin: bool = True) -> None:

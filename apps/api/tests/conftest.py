@@ -304,9 +304,29 @@ async def verify_account_email(email: str) -> None:
 async def login_user(
     client: AsyncClient, email: str, password: str = DEFAULT_PASSWORD
 ) -> dict[str, str]:
+    """Вхід і пара токенів.
+
+    ⚠️ **Хелпер придатний лише для акаунтів БЕЗ 2FA** — тобто для переважної
+    більшості тестів, і саме тому лишається з такою сигнатурою. Від хвилі 2FA
+    `POST /auth/login` віддає розрізнюване об'єднання, і в гілці з увімкненим
+    другим фактором токенів у відповіді немає взагалі; тут це ловиться
+    твердженням нижче, а не мовчазним `KeyError` через три рядки в тесті, який
+    про 2FA не знає нічого.
+
+    Хто перевіряє саме двокроковий вхід, ходить обома запитами явно — див.
+    `tests/test_mfa.py::login_with_mfa`.
+
+    Прапорець `mfa_required` із тіла тут відкидається свідомо: у результаті
+    лишаються самі токени (`dict[str, str]`), бо рівно їх і чекають три сотні
+    місць виклику.
+    """
     response = await client.post("/auth/login", json={"email": email, "password": password})
     assert response.status_code == 200, response.text
-    return dict(response.json())
+    body = dict(response.json())
+    assert body.get("mfa_required") is False, (
+        "у цього акаунта увімкнена 2FA — вхід у два кроки, див. tests/test_mfa.py"
+    )
+    return {key: str(value) for key, value in body.items() if key != "mfa_required"}
 
 
 async def create_user_with_tokens(

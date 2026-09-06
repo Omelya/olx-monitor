@@ -10,6 +10,7 @@ from app.api.routes import (
     filters,
     health,
     listings,
+    mfa,
     notifications,
     plans,
     users,
@@ -20,6 +21,8 @@ api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(users.router)
+# Одразу після `users`: маршрути 2FA живуть під тим самим префіксом `/me`.
+api_router.include_router(mfa.router)
 api_router.include_router(filters.router)
 api_router.include_router(watches.router)
 api_router.include_router(listings.router)
