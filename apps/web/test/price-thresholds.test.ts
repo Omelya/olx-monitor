@@ -41,6 +41,7 @@ function filterValues(overrides: Partial<FilterFormInput> = {}): FilterFormInput
     price_to: "",
     price_drop_min_percent: "",
     price_drop_min_amount: "",
+    listing_max_age_days: "",
     currency: "",
     state: [],
     owner_type: "",

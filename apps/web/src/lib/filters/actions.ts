@@ -104,6 +104,9 @@ export async function createFilterAction(input: unknown): Promise<ActionResult> 
         // «дефолт сервісу», а не нуль.
         price_drop_min_percent: values.price_drop_min_percent,
         price_drop_min_amount: values.price_drop_min_amount,
+        // А оце вже число, а не рядок: на бекенді `int`, округлювати нічого.
+        // `null` — «як усюди в сервісі», а не нуль (нуль там 422).
+        listing_max_age_days: values.listing_max_age_days,
         check_interval_seconds: values.check_interval_seconds,
         is_active: values.is_active,
       },
@@ -148,6 +151,7 @@ export async function updateFilterAction(filterId: number, input: unknown): Prom
         // «поверни дефолт сервісу».
         price_drop_min_percent: values.price_drop_min_percent,
         price_drop_min_amount: values.price_drop_min_amount,
+        listing_max_age_days: values.listing_max_age_days,
         check_interval_seconds: values.check_interval_seconds,
         is_active: values.is_active,
       },
