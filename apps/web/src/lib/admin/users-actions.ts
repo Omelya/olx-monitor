@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import type { ApiFailure } from "@/lib/api/errors";
 import { apiMutate } from "@/lib/api/server";
-import type { PlanName, UserRole } from "@/lib/api/types";
+import type { PlanName, UserContentPage, UserRole } from "@/lib/api/types";
 import { ADMIN_AUDIT_ROUTE, ADMIN_USERS_ROUTE, adminUserRoute } from "@/lib/routes";
 
 import { refusalCopy } from "./refusals";
@@ -13,6 +13,7 @@ import {
   toApiReason,
   type AdminActionFailure,
   type AdminActionResult,
+  type AdminDataResult,
 } from "./users-contract";
 
 /**
@@ -175,4 +176,43 @@ export async function setUserRoleAction(
   }
   revalidateAdmin(userId);
   return { ok: true };
+}
+
+/**
+ * `POST /admin/users/{id}/content` — подивитися вміст акаунта. **Тільки суперадмін.**
+ *
+ * 🔴 **Єдина дія цього модуля, яка щось повертає, — і єдина, яка віддає чужі
+ * дані.** Решта міняє стан і відповідає «вийшло / не вийшло»; ця нічого не
+ * міняє й натомість показує, що людина шукає. Саме тому вона й окрема дія, а
+ * не поле картки: якби вміст приїжджав разом із карткою, кожне її відкриття
+ * ставало б переглядом і вимога причини знецінилася б (розбір — у докстрінгу
+ * `app/api/routes/admin_content.py`).
+ *
+ * 🔴 **`POST`, хоч це й читання.** Причина не має осідати в query — звідти
+ * вона потрапила б у логи проксі та історію браузера, — а результат не має
+ * віддаватися повторно з кешу без нового рядка в журналі.
+ *
+ * ⚠️ **`revalidateAdmin()` тут не кличеться, і це навмисно.** Дія не міняє ні
+ * акаунта, ні переліку; перемальовувати їх немає з чого. Журнал вона поповнює,
+ * але сторінку вмісту людина читає тут і зараз, а `revalidatePath()` посеред
+ * показу лише змусив би Next перебудувати маршрут під нею. Рядок у журналі
+ * побачить той, хто його відкриє, — уже після цієї дії.
+ */
+export async function viewUserContentAction(
+  userId: number,
+  reason: string,
+): Promise<AdminDataResult<UserContentPage>> {
+  if (!isReasonValid(reason)) {
+    return missingReason();
+  }
+  const result = await apiMutate((client) =>
+    client.POST("/admin/users/{user_id}/content", {
+      params: { path: { user_id: userId } },
+      body: { reason: reason.trim() },
+    }),
+  );
+  if (!result.ok) {
+    return toFailure(result.failure);
+  }
+  return { ok: true, data: result.data };
 }

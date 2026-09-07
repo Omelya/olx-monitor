@@ -88,6 +88,9 @@ export type AdminUserRead = components["schemas"]["AdminUserRead"];
 export type AdminUserCard = components["schemas"]["AdminUserCard"];
 export type UserAggregatesRead = components["schemas"]["UserAggregatesRead"];
 export type UserLoadRead = components["schemas"]["UserLoadRead"];
+export type UserContentPage = components["schemas"]["UserContentPage"];
+export type ContentFilterRead = components["schemas"]["ContentFilterRead"];
+export type ContentListingRead = components["schemas"]["ContentListingRead"];
 export type AdminAuditPage = components["schemas"]["AdminAuditPage"];
 export type AdminAuditRead = components["schemas"]["AdminAuditRead"];
 /** Закритий словник дій журналу — на ньому будуються повні `Record<…>` підписів. */

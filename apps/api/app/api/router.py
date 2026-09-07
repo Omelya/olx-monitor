@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     admin,
+    admin_content,
     admin_overview,
     admin_suspicious,
     admin_users,
@@ -45,3 +46,9 @@ api_router.include_router(admin_overview.router)
 # само відкритий модераторові, але це не дашборд про сервіс, а детект, який
 # сам називає імена (див. докстрінг `admin_suspicious.py`).
 api_router.include_router(admin_suspicious.router)
+# Останній із групи `/admin` — і єдиний, що віддає **вміст** чужого акаунта, а
+# не числа по ньому. Тому й окремий модуль: він живе за іншим правилом (тільки
+# суперадмін, обов'язкова причина, рядок у журналі на кожен виклик), і межа
+# між ним і рештою адмінки має бути видна з переліку (див. докстрінг
+# `admin_content.py`).
+api_router.include_router(admin_content.router)
