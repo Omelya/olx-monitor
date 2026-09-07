@@ -1,6 +1,12 @@
 import { expect, test as base, type Page } from "@playwright/test";
 
-import { createAccount, type Account } from "./backend";
+import {
+  createAccount,
+  createAdminAccount,
+  freshTotp,
+  type Account,
+  type AdminAccount,
+} from "./backend";
 import { closeDb } from "./db";
 
 /**
@@ -22,6 +28,15 @@ interface Fixtures {
   account: Account;
   /** Сторінка з уже встановленою сесією `account`. */
   signedIn: Page;
+  /**
+   * Суперадміністратор із увімкненою 2FA — свій на кожен тест.
+   *
+   * ⚠️ **Мінімальна версія; розширює її наступна задача хвилі.** Тут є рівно
+   * те, без чого адмінка не відкривається взагалі: роль і другий фактор.
+   */
+  adminAccount: AdminAccount;
+  /** Сторінка з уже пройденими **обома** кроками входу адміністратора. */
+  signedInAdmin: Page;
 }
 
 interface WorkerFixtures {
@@ -36,6 +51,15 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 
   signedIn: async ({ page, account }, use) => {
     await signIn(page, account.email, account.password);
+    await use(page);
+  },
+
+  adminAccount: async ({}, use) => {
+    await use(await createAdminAccount());
+  },
+
+  signedInAdmin: async ({ page, adminAccount }, use) => {
+    await signInAsAdmin(page, adminAccount);
     await use(page);
   },
 
@@ -54,4 +78,41 @@ export { expect } from "@playwright/test";
 export async function signIn(page: Page, email: string, password: string): Promise<void> {
   const response = await page.request.post("/api/auth/login", { data: { email, password } });
   expect(response.ok(), `вхід ${email} не вдався: ${await response.text()}`).toBe(true);
+}
+
+/**
+ * Вхід адміністратора — **два кроки**, бо в нього увімкнена 2FA.
+ *
+ * 🔴 **Челендж приїжджає з HTTP 200, а не з помилкою.** Route Handler входу
+ * віддає `{ ok: false, code: "mfa_required" }` зі статусом 200, тож
+ * `response.ok()` тут правда, і перевірка самого статусу цей стан не побачила
+ * б — сесія лишилася б непоставленою, а тест упав би десь далі на «сторінка не
+ * та». Розпізнаємо за `code`.
+ *
+ * ⚠️ **Код береться `nextTotp`, а не `totp`.** Той, яким щойно підтверджували
+ * підключення, **витрачений**: бекенд не приймає один код двічі (захист від
+ * повтору), і `totp()` у ті самі 30 секунд віддав би саме його.
+ */
+export async function signInAsAdmin(page: Page, admin: AdminAccount): Promise<void> {
+  const first = await page.request.post("/api/auth/login", {
+    data: { email: admin.email, password: admin.password },
+  });
+  expect(first.ok(), `перший крок входу ${admin.email}: ${await first.text()}`).toBe(true);
+
+  const body = (await first.json()) as { ok?: boolean; code?: string };
+  if (body.code !== "mfa_required") {
+    // 2FA має бути увімкнена — інакше адмінські маршрути віддадуть
+    // `admin_mfa_required`, і тест побачить екран-гейт замість розділу.
+    throw new Error(`${admin.email}: очікували челендж 2FA, отримали ${JSON.stringify(body)}`);
+  }
+
+  const second = await page.request.post("/api/auth/login/mfa", {
+    data: { code: freshTotp(admin.totpSecret, admin.usedCode) },
+  });
+  const secondBody = (await second.json()) as { ok?: boolean };
+  // Статусу тут теж не досить: `{ ok: false }` цілком приїжджає з 200.
+  expect(
+    second.ok() && secondBody.ok === true,
+    `другий крок входу ${admin.email}: ${second.status()} ${JSON.stringify(secondBody)}`,
+  ).toBe(true);
 }

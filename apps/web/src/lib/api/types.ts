@@ -83,6 +83,18 @@ export type PollingOverviewRead = components["schemas"]["PollingOverviewRead"];
 export type PollHealthRead = components["schemas"]["PollHealthRead"];
 export type OlxOverviewRead = components["schemas"]["OlxOverviewRead"];
 export type QueueOverviewRead = components["schemas"]["QueueOverviewRead"];
+export type AdminUserPage = components["schemas"]["AdminUserPage"];
+export type AdminUserRead = components["schemas"]["AdminUserRead"];
+export type AdminUserCard = components["schemas"]["AdminUserCard"];
+export type UserAggregatesRead = components["schemas"]["UserAggregatesRead"];
+export type UserLoadRead = components["schemas"]["UserLoadRead"];
+export type AdminAuditPage = components["schemas"]["AdminAuditPage"];
+export type AdminAuditRead = components["schemas"]["AdminAuditRead"];
+/** Закритий словник дій журналу — на ньому будуються повні `Record<…>` підписів. */
+export type AdminAction = components["schemas"]["AdminAction"];
+export type SuspiciousPageRead = components["schemas"]["SuspiciousPageRead"];
+export type SuspiciousAccountRead = components["schemas"]["SuspiciousAccountRead"];
+export type SuspiciousSignalRead = components["schemas"]["SuspiciousSignalRead"];
 export type UserRead = components["schemas"]["UserRead"];
 /** Роль в адмініструванні сервісу — те саме об'єднання, що в `UserRead.role`. */
 export type UserRole = UserRead["role"];
