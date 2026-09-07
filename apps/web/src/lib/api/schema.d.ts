@@ -1304,6 +1304,36 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/admin/overview": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Навантаження на сервіс: походи, здоров'я, слоти до OLX, черга
+     * @description Один знімок стану сервісу для адмінського екрана: скільки походів по фільтрах було за вікно й чим вони скінчилися, що про це думає сторож, скільки запитів до OLX іде просто зараз і скільки роботи чекає.
+     *
+     *     Відповідь **згрупована за змістом**, а не пласка: `polling` — історія за вікно, `health` — висновок сторожа, `olx` — миттєвий стан одночасності, `queue` — прогноз навантаження.
+     *
+     *     🔴 **Добової квоти до OLX у сервісі немає, і цей маршрут її не показує.** Ані лічильника «стільки запитів на добу дозволено», ані домовленості з таким числом не існує — усе, що обмежує наші походи, це стеля **одночасних** запитів (`olx.slots_total`) і власна реакція на відмови. Тому «залишок ліміту» тут — це три різні числа: `olx.slots_free` (скільки запитів можна почати цю мить), `polling.blocked` (скільки разів OLX уже відмовив нам 403-ю) і `olx.filters_backed_off` (скільки фільтрів сервіс сам пригальмував після невдач). Поля з вигаданою квотою тут не буде: за ним ухвалювали б рішення, і воно завжди було б неправдою.
+     *
+     *     ⚠️ **Знімок збирається з двох систем, і Redis має право мовчати.** `polling` і `queue` рахуються в Postgres, `health` і `olx` читаються з Redis. Якщо Redis недоступний, маршрут однаково відповідає **200** і віддає те, що вдалося зібрати: недоступні числа стають `null` (а не нулями — «вільних слотів немає» і «не знаємо» це протилежні висновки). Причина пряма: цей екран дивляться саме тоді, коли щось уже зламалося.
+     *
+     *     Порожня база теж дає **200**: `polling` заповнюється нулями, а `success_rate` і перцентилі стають `null` — за вікно не було жодного походу, і це діра в даних, а не нульова успішність.
+     *
+     *     Доступ — **модератор або суперадмін**, обов'язково з увімкненою 2FA. Адміністратор без другого фактора отримує `admin_mfa_required`, усі інші — `403 admin_required`.
+     */
+    get: operations["read_overview"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -1401,6 +1431,44 @@ export interface components {
        * @example correct-horse-battery
        */
       password: string;
+    };
+    /**
+     * AdminOverviewRead
+     * @description Знімок навантаження на сервіс: чотири групи, два джерела, одне вікно.
+     */
+    AdminOverviewRead: {
+      /**
+       * Window Hours
+       * @description За скільки останніх годин пораховано групу `polling`. Може відрізнятися від запитаного: значення поза дозволеним діапазоном підтягується до межі, а не відхиляється помилкою.
+       * @example 24
+       */
+      window_hours: number;
+      /**
+       * Window Start
+       * Format: date-time
+       * @description Початок вікна (UTC) — щоб клієнт не перераховував його з годин самотужки.
+       */
+      window_start: string;
+      /**
+       * Window End
+       * Format: date-time
+       * @description Кінець вікна (UTC): мить, на яку зібрано знімок.
+       */
+      window_end: string;
+      /** @description Що відбувалося за вікно: походи, їхні результати й ціна в запитах до OLX. */
+      polling: components["schemas"]["PollingOverviewRead"];
+      /** @description Вердикт сторожа частки успішних. `null` — вердикту ще (чи вже) немає: свіжий стенд, де перевірка не встигла відпрацювати, або недоступний Redis. **Це не помилка й не «все погано»** — просто висновку немає. */
+      health: components["schemas"]["PollHealthRead"] | null;
+      /**
+       * Health Stale
+       * @description Чи вердикт протух — тобто чи сторож іще живий. `true` означає, що `health` описує минуле й довіряти йому не варто. `null` разом із `health`.
+       * @example false
+       */
+      health_stale: boolean | null;
+      /** @description Стеля одночасних запитів до OLX і те, як вона зайнята зараз. */
+      olx: components["schemas"]["OlxOverviewRead"];
+      /** @description Скільки роботи чекає просто зараз. */
+      queue: components["schemas"]["QueueOverviewRead"];
     };
     /**
      * BenchmarkVerdict
@@ -3804,6 +3872,46 @@ export interface components {
       currency?: string | null;
     };
     /**
+     * OlxOverviewRead
+     * @description Стеля одночасних запитів до OLX і те, як вона зайнята прямо зараз.
+     *
+     *     🔴 Уся ця група — про **одночасність**, а не про добову квоту: її в сервісі
+     *     не існує (див. докстрінг модуля). Усі поля, крім `slots_total`, читаються з
+     *     Redis і стають `null`, якщо він не відповів.
+     */
+    OlxOverviewRead: {
+      /**
+       * Slots Total
+       * @description Скільки запитів до OLX сервіс дозволяє собі робити одночасно — на всі процеси воркера разом (`OLX_MAX_CONCURRENT_REQUESTS`). Береться з конфіга, тож відоме навіть при недоступному Redis.
+       * @example 2
+       */
+      slots_total: number;
+      /**
+       * Slots Busy
+       * @description Скільки слотів зайнято просто зараз. `null` — Redis не відповів.
+       * @example 1
+       */
+      slots_busy: number | null;
+      /**
+       * Slots Free
+       * @description Скільки запитів можна почати цю мить. **Це і є «залишок ліміту до OLX»** у тому єдиному сенсі, у якому він існує. `null` — Redis не відповів; нуля замість `null` тут не буває навмисно, бо «вільних немає» і «не знаємо» — протилежні висновки.
+       * @example 1
+       */
+      slots_free: number | null;
+      /**
+       * Active Polls
+       * @description Скільки фільтрів опитується **просто зараз** — утримуваних локів на фільтр. Це «активні перевірки». Може перевищувати `slots_busy`: похід тримає лок увесь час, а слот — лише поки триває сам HTTP-запит. `null` — Redis не відповів.
+       * @example 2
+       */
+      active_polls: number | null;
+      /**
+       * Filters Backed Off
+       * @description Скільки фільтрів сервіс сам пригальмував після серії невдач. Разом із `polling.blocked` це друга половина відповіді «як OLX реагує на нас». `null` — Redis не відповів.
+       * @example 3
+       */
+      filters_backed_off: number | null;
+    };
+    /**
      * OwnerType
      * @description `owner_type` — хто подав оголошення.
      * @enum {string}
@@ -3943,6 +4051,77 @@ export interface components {
       webhook_allowed: boolean;
     };
     /**
+     * PollHealthRead
+     * @description Вердикт сторожа частки успішних — висновок, а не сирі числа.
+     *
+     *     Дзеркалить `PollHealth.as_dict()` (`app/services/poll_health.py`), тобто те
+     *     саме, що лежить у Redis і що показує `GET /health`. Своїх обчислень тут
+     *     немає навмисно: два означення «здоров'я» під однією назвою розійшлися б у
+     *     перший же тиждень.
+     */
+    PollHealthRead: {
+      /**
+       * State
+       * @description Що сторож думає просто зараз: `ok`, `degraded` (частка успішних провалилася під поріг і тримається там) або `unknown` — доказів ще не набралося в жоден бік (свіжий стенд, мала вибірка).
+       * @example ok
+       */
+      state: string;
+      /**
+       * Verdict
+       * @description Чим виявилося **останнє** перевірене вікно: `good`, `bad`, `neutral` (між порогами) або `too_small` — вибірка замала, щоб вікно щось означало. Стан міняють лише серії однакових вікон, тож один `bad` тут ще не робить `state` рівним `degraded`.
+       * @example good
+       */
+      verdict: string;
+      /**
+       * Checked At
+       * Format: date-time
+       * @description Коли сторож дивився востаннє. По ньому й рахується `stale`.
+       */
+      checked_at: string;
+      /**
+       * Changed At
+       * Format: date-time
+       * @description Коли `state` став таким, який він є, — відповідь на «і давно воно так?».
+       */
+      changed_at: string;
+      /**
+       * Window Minutes
+       * @description Ширина вікна сторожа у хвилинах. ⚠️ Своя власна — вона не збігається з `window_hours` цього знімка й від нього не залежить.
+       * @example 15
+       */
+      window_minutes: number;
+      /**
+       * Total
+       * @description Скільки походів було у вікні сторожа.
+       * @example 52
+       */
+      total: number;
+      /**
+       * Ok
+       * @description Скільки з них успішні.
+       * @example 50
+       */
+      ok: number;
+      /**
+       * Success Rate
+       * @description Частка успішних у вікні сторожа. `null` — у вікні не було жодного походу.
+       * @example 0.96
+       */
+      success_rate: number | null;
+      /**
+       * Consecutive Bad
+       * @description Скільки поганих вікон поспіль набралося. Скидається добрим вікном.
+       * @example 0
+       */
+      consecutive_bad: number;
+      /**
+       * Consecutive Good
+       * @description Скільки добрих вікон поспіль. Скидається поганим вікном.
+       * @example 8
+       */
+      consecutive_good: number;
+    };
+    /**
      * PollHealthState
      * @description Що сторож думає про походи в OLX просто зараз.
      * @enum {string}
@@ -3982,6 +4161,90 @@ export interface components {
        * @description Сторож давно не оновлював вердикт — йому не можна вірити
        */
       stale: boolean;
+    };
+    /**
+     * PollingOverviewRead
+     * @description Походи по фільтрах за вікно — історична частина знімка.
+     */
+    PollingOverviewRead: {
+      /**
+       * Total
+       * @description Скільки рядків лишили походи за вікно — **разом із тими, яких не було**: лок, брак слота, бекоф теж лишають слід. Це знаменник `success_rate`.
+       * @example 1440
+       */
+      total: number;
+      /**
+       * Ok
+       * @description Походів, що дійшли до OLX і завершилися успішно.
+       * @example 1380
+       */
+      ok: number;
+      /**
+       * Failed
+       * @description Походів, що впали з помилкою (мережа, розбір, 5xx від OLX).
+       * @example 12
+       */
+      failed: number;
+      /**
+       * Skipped
+       * @description Пропущених походів. ⚠️ Ширше, ніж здається: сюди потрапляє і «фільтр вимкнули або видалили між вибіркою й задачею», і «фільтр пригальмований після серії невдач». Другу частину видно окремо — `skipped_backoff`.
+       * @example 40
+       */
+      skipped: number;
+      /**
+       * Locked
+       * @description Походів, що не почалися, бо цей фільтр уже опитувався паралельно. Нормальний стан при щільному розкладі; постійно велике число означає, що опитування не встигає за власним інтервалом.
+       * @example 6
+       */
+      locked: number;
+      /**
+       * Busy
+       * @description Походів, що не почалися через брак вільного слота до OLX. Це і є видимий бік стелі одночасності — див. `olx.slots_total`.
+       * @example 2
+       */
+      busy: number;
+      /**
+       * Skipped Backoff
+       * @description Скільки з `skipped` припадає саме на бекоф після серії невдач, а не на зниклий чи вимкнений фільтр. **Підмножина `skipped`**, а не окремий статус: різниця між «нікому не треба» і «сервіс сам себе стримує».
+       * @example 31
+       */
+      skipped_backoff: number;
+      /**
+       * Success Rate
+       * @description Частка успішних походів від нуля до одиниці — `ok` до **всіх** рядків. `null` — за вікно не було жодного походу: це діра в даних, а не нульова успішність. Те саме означення, що в сторожа (`health`) і в звіті телеметрії — другого в сервісі немає.
+       * @example 0.958
+       */
+      success_rate: number | null;
+      /**
+       * Requests
+       * @description HTTP-запитів до OLX за вікно, разом із повтореними.
+       * @example 4120
+       */
+      requests: number;
+      /**
+       * Blocked
+       * @description Скільки разів OLX відмовив нам 403-ю (WAF). Головне число «наскільки ми вже надокучили»: зростання тут — привід зменшити одночасність, а не шукати помилку в коді.
+       * @example 3
+       */
+      blocked: number;
+      /**
+       * Retries
+       * @description Скільки запитів довелося повторювати після 5xx, 429 або мережевого збою. Разом із `blocked` це вся реакція OLX на наше навантаження, яку сервіс бачить.
+       * @example 18
+       */
+      retries: number;
+      /**
+       * Duration P50 Ms
+       * @description Медіанна тривалість походу в **мілісекундах**. Рахується по всіх походах вікна, разом із невдалими: похід, що впав на третій сторінці, теж витратив час. `null` — походів не було.
+       * @example 1830
+       */
+      duration_p50_ms: number | null;
+      /**
+       * Duration P95 Ms
+       * @description Тривалість, у яку вклалися 95% походів. Разом із `duration_p50_ms` відповідає на «чи повільно зараз»: розбіжність між ними в рази означає, що частина фільтрів дочитує сторінки, а не що сервіс загалом просів.
+       * @example 6400
+       */
+      duration_p95_ms: number | null;
     };
     /**
      * PriceBenchmarkRead
@@ -4051,6 +4314,34 @@ export interface components {
        * @example 30
        */
       window_days: number;
+    };
+    /**
+     * QueueOverviewRead
+     * @description Скільки роботи чекає — прогнозна частина знімка.
+     *
+     *     Числа рахуються **тими самими умовами**, що й вибірка воркера, тож черга
+     *     тут не розходиться з тим, що він справді візьме. Колонки «наступна
+     *     перевірка» в базі немає: «пора» — це завжди `last_checked_at + інтервал`.
+     */
+    QueueOverviewRead: {
+      /**
+       * Filters Due
+       * @description Скільки фільтрів дозріло до опитування просто зараз: увімкнених, у живого (не деактивованого й не видаленого) користувача, у яких минув власний інтервал. Ті самі умови, що й у вибірці воркера, — але без стелі пачки, тож видно справжній розмір черги.
+       * @example 17
+       */
+      filters_due: number;
+      /**
+       * Filters Active
+       * @description Скільки увімкнених фільтрів живих користувачів усього. Знаменник до `filters_due`: 17 з 20 означає затор, 17 з 4000 — звичайний ритм.
+       * @example 214
+       */
+      filters_active: number;
+      /**
+       * Watches Due
+       * @description Скільки стежень за окремими оголошеннями дозріло. ⚠️ **Верхня оцінка**: для знятих оголошень воркер застосовує ще й зростаючу відстрочку, яку цей підрахунок не відтворює, — тобто справжня черга може бути трохи меншою. Завищена оцінка тут навмисна: недооцінити навантаження гірше.
+       * @example 8
+       */
+      watches_due: number;
     };
     /**
      * RefreshRequest
@@ -9087,6 +9378,86 @@ export interface operations {
            *       "error": {
            *         "code": "filter_not_found",
            *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_overview: {
+    parameters: {
+      query?: {
+        /** @description За скільки останніх годин рахувати групу `polling`. Дефолт — доба: на ній видно і нічний спад, і ранковий пік, тоді як коротше вікно показує фазу, а не картину. Стеля — тиждень: сліди походів довше не зберігаються, тож ширше вікно однаково не додало б даних. Групи `health`, `olx` і `queue` описують **поточну мить** і від цього параметра не залежать. */
+        window_hours?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminOverviewRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */

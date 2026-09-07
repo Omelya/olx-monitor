@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     admin,
+    admin_overview,
     auth,
     channels,
     dictionaries,
@@ -31,3 +32,7 @@ api_router.include_router(notifications.router)
 api_router.include_router(dictionaries.router)
 api_router.include_router(plans.router)
 api_router.include_router(admin.router)
+# Окремий модуль під тим самим префіксом `/admin`: дашборд навантаження нічого
+# не змінює й відкритий модераторові, тоді як решта `admin.py` — дії
+# суперадміна над користувачами (див. докстрінг `admin_overview.py`).
+api_router.include_router(admin_overview.router)
