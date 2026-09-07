@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     admin,
+    admin_users,
     auth,
     channels,
     dictionaries,
@@ -31,3 +32,6 @@ api_router.include_router(notifications.router)
 api_router.include_router(dictionaries.router)
 api_router.include_router(plans.router)
 api_router.include_router(admin.router)
+# Одразу після `admin`: обидва живуть під префіксом `/admin` і за тим самим
+# гейтом. Розбір, чому їх два файли, — у докстрінгу `admin_users.py`.
+api_router.include_router(admin_users.router)
