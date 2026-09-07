@@ -491,12 +491,66 @@ jobs:
       # встигав вийти зі стану «Завантажуємо…» до кліку. Усі троє зеленіли на
       # ретраї, тобто це не зламані тести, а перевантажений dev-сервер: ціна
       # третього воркера — червоні прогони на рівному місці.
+
+      # ⚠️ Семплер, а не один замір після прогону: пік пам'яті існує ЛИШЕ поки
+      # тести йдуть. Коли ядро вб'є `next dev`, пам'ять звільниться, і крок
+      # «після» покаже спокійні цифри — тобто рівно нічого про причину. Тому
+      # `free -m` знімається раз на 15 с у файл, а вже той файл читають нижче.
+      # Фоновий процес помре разом з джобою; вбивати його окремо не треба.
+      - name: Почати знімати пам'ять (раз на 15 с)
+        run: |
+          nohup bash -c 'while true; do printf "%s " "$(date -u +%H:%M:%S)"; \
+            free -m | awk "/^Mem:/ {printf \"mem_used=%sM mem_free=%sM avail=%sM \", \$3, \$4, \$7} \
+                           /^Swap:/ {printf \"swap_used=%sM\n\", \$3}"; \
+            sleep 15; done' > /tmp/mem-samples.log 2>&1 &
+
       - name: Playwright
         env:
           E2E_WORKERS: 2
         run: |
           docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
             run --rm --build e2e
+
+      # Пам'ять і перезапуски — ПІСЛЯ прогону й `if: always()`, а не лише на
+      # `failure()`. Причина: цей крок відповідає не на «чому впало», а на
+      # «чи був стек живий увесь прогін», і зелений прогін з десятком flaky —
+      # саме той випадок, коли відповідь потрібна, а `failure()` мовчить.
+      #
+      # ⚠️ `RestartCount` — головне тут. Ненульовий при живому контейнері
+      # означає, що `next dev` помер посеред прогону й піднявся заново: тести
+      # тоді падають з `ECONNREFUSED :3000`, `ECONNRESET` на /api/auth/login,
+      # `page.goto: Page crashed` і каскадом `toHaveURL` — тобто симптомами, за
+      # якими шукали б регресію в застосунку, а її там немає.
+      #
+      # ⚠️ `OOMKilled` перевіряти замало, і саме на цьому легко обманутись: він
+      # показує лише спрацьований ліміт cgroup самого контейнера. Коли пам'ять
+      # вичерпує машина цілком, ядро вбиває процес, а прапорець лишається
+      # `false` — тому поруч і стоїть `free -m` з хоста.
+      #
+      # Крок навмисно не валить джобу (`|| true`): це вимір, а не гейт.
+      - name: Пам'ять раннера і перезапуски сервісів
+        if: always()
+        run: |
+          echo "── free -m зараз (хост раннера) ──"
+          free -m || true
+          echo "── пік за прогін (найменше avail, тобто найгірші моменти) ──"
+          # Цікавить не останній рядок, а найгірший: саме він показує, чи
+          # підходила машина до нуля тоді, коли тести ще йшли. Сортуємо за
+          # числом усередині `avail=...M` — витягуємо його awk-ом у службову
+          # колонку, сортуємо за нею й тут же прибираємо.
+          awk '{ a = $0; sub(/.*avail=/, "", a); sub(/M.*/, "", a); print a "\t" $0 }' \
+            /tmp/mem-samples.log 2>/dev/null | sort -n | head -3 | cut -f2- || true
+          echo "── усі семпли ──"
+          cat /tmp/mem-samples.log || true
+          echo "── стан контейнерів ──"
+          docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
+            ps -a --format '{{.Name}}\t{{.State}}\t{{.Status}}' || true
+          echo "── RestartCount / OOMKilled / ExitCode ──"
+          for c in $(docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml \
+                       ps -aq 2>/dev/null); do
+            docker inspect "$c" --format \
+              '{{.Name}} RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' || true
+          done
 
       - name: HTML-звіт (лишається, навіть якщо тести впали)
         if: always()
