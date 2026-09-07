@@ -78,6 +78,11 @@ export type MfaStatusRead = components["schemas"]["MfaStatusRead"];
 export type MfaSetupRead = components["schemas"]["MfaSetupRead"];
 export type MfaRecoveryCodes = components["schemas"]["MfaRecoveryCodes"];
 export type PasswordChangeRequest = components["schemas"]["PasswordChangeRequest"];
+export type AdminOverviewRead = components["schemas"]["AdminOverviewRead"];
+export type PollingOverviewRead = components["schemas"]["PollingOverviewRead"];
+export type PollHealthRead = components["schemas"]["PollHealthRead"];
+export type OlxOverviewRead = components["schemas"]["OlxOverviewRead"];
+export type QueueOverviewRead = components["schemas"]["QueueOverviewRead"];
 export type UserRead = components["schemas"]["UserRead"];
 /** Роль в адмініструванні сервісу — те саме об'єднання, що в `UserRead.role`. */
 export type UserRole = UserRead["role"];
