@@ -6,12 +6,14 @@ import {
   HistoryIcon,
   ListFilterIcon,
   SettingsIcon,
+  ShieldIcon,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import {
+  ADMIN_ROUTE,
   CHANNELS_ROUTE,
   FILTERS_ROUTE,
   HISTORY_ROUTE,
@@ -71,7 +73,20 @@ const SECTIONS: { href: string; label: string; icon: LucideIcon }[] = [
   { href: SETTINGS_ROUTE, label: "Налаштування", icon: SettingsIcon },
 ];
 
-export function HeaderNav() {
+/**
+ * Пункт адмінки — окремо від `SECTIONS` і **завжди самою іконкою**.
+ *
+ * Причина в арифметиці вище: при показаних підписах рядок шапки вже
+ * переповнений на 79px, і шостий підпис (~+110px) не покласти нікуди. Тому
+ * підпису тут немає ні на якій ширині — лишається `sr-only` для скрінрідера й
+ * `title` для миші. Це той самий компроміс, що описаний вище як «наступний
+ * доданий пункт доведеться ховати», тільки прийнятий свідомо: адмінка — розділ
+ * для кількох людей у сервісі, і платити за неї підписами п'яти розділів, які
+ * потрібні всім, було б неправильним обміном.
+ *
+ * Стоїть **останнім**, за налаштуваннями: це не щоденний розділ, а службовий.
+ */
+export function HeaderNav({ admin = false }: { admin?: boolean }) {
   const pathname = usePathname();
 
   return (
@@ -96,6 +111,22 @@ export function HeaderNav() {
           </Link>
         );
       })}
+      {admin ? (
+        <Link
+          href={ADMIN_ROUTE}
+          title="Адмінка"
+          aria-current={pathname.startsWith(ADMIN_ROUTE) ? "page" : undefined}
+          className={cn(
+            "focus-visible:ring-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm focus-visible:ring-3 focus-visible:outline-none",
+            pathname.startsWith(ADMIN_ROUTE)
+              ? "bg-muted text-foreground font-medium"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <ShieldIcon aria-hidden className="size-4 shrink-0" />
+          <span className="sr-only">Адмінка</span>
+        </Link>
+      ) : null}
     </nav>
   );
 }
