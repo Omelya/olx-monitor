@@ -84,9 +84,7 @@ async function enableTwoFactor(
 }
 
 test.describe("Двофакторна автентифікація", () => {
-  test("🔴 увімкнути в налаштуваннях, вийти й увійти з кодом", async ({
-    page,
-  }) => {
+  test("🔴 увімкнути в налаштуваннях, вийти й увійти з кодом", async ({ page }) => {
     // Свій акаунт, а не фікстура `signedIn`: тест міняє йому спосіб входу, і
     // ділити такого користувача з іншим тестом не можна.
     const account = await createAccount("mfa-login");
@@ -225,9 +223,7 @@ test.describe("Двофакторна автентифікація", () => {
     await expect(page).toHaveURL(/\/filters$/);
   });
 
-  test("розділ у налаштуваннях є, і за замовчуванням 2FA вимкнена", async ({
-    signedIn: page,
-  }) => {
+  test("розділ у налаштуваннях є, і за замовчуванням 2FA вимкнена", async ({ signedIn: page }) => {
     await page.goto("/settings");
 
     const section = page.getByRole("region", { name: SECTION });
