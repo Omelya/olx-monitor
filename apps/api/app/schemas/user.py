@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-from app.models.user import DEFAULT_LIST_VIEW, DEFAULT_PLAN
+from app.models.user import DEFAULT_LIST_VIEW, DEFAULT_PLAN, DEFAULT_ROLE
 
 if TYPE_CHECKING:
     from app.models.user import User
@@ -38,6 +38,18 @@ ListView = Literal["list", "grid"]
 #: назв полиць розійшовся б із цим мовчки, і маршрут почав би приймати назву,
 #: якої модель не знає.
 UserPlan = Literal["free", "paid"]
+
+#: Роль в адмініструванні сервісу: `user`, `moderator` чи `superadmin`.
+#:
+#: `Literal` з тих самих міркувань, що й `ListView` та `UserPlan`: колонка —
+#: звичайний `String(16)`, а словник стереже цей тип. Літерали доводиться
+#: дублювати з `Role` (`Literal` вимагає констант на місці), тож копію стереже
+#: тест (`tests/test_roles.py::test_role_literal_matches_model`).
+#:
+#: 🔴 **Тільки на читання.** На відміну від `UserPlan`, який приймається ще й
+#: на вхід (`PlanAssignment`), цей тип поки що лише віддається в `GET /me`:
+#: ендпоінта, що видає ролі, немає — їх виставляють `scripts/grant_role.py`.
+UserRole = Literal["user", "moderator", "superadmin"]
 
 
 class UserRead(BaseModel):
@@ -75,6 +87,27 @@ class UserRead(BaseModel):
             "відповідає `403 admin_required` незалежно від того, що показав клієнт."
         ),
         examples=[False],
+    )
+    role: UserRole = Field(
+        default=DEFAULT_ROLE.value,
+        description=(
+            "Роль **цієї людини** в адмініструванні сервісу: `user` — звичайний "
+            "користувач, `moderator` — метрики плюс блокування, `superadmin` — усе "
+            "разом зі зміною полиць і видачею ролей. Виставляються ролі поки що лише "
+            "скриптом на сервері (`scripts/grant_role.py`).\n\n"
+            "🔴 **Це розгорнута відповідь на те саме питання, на яке `is_admin` "
+            "відповідає одним бітом**, і в модератора вони розходяться: тут "
+            "`moderator`, а там `false`. Обидва поля лишаються навмисно — `is_admin` "
+            "уже в контракті й має споживачів, а тлумачити «чи є хоч якісь підвищені "
+            "права» через нього не можна взагалі.\n\n"
+            "⚠️ Це **підказка для інтерфейсу**, а не дозвіл — рівно як `is_admin`: "
+            "поле каже, чи є сенс малювати адмінський розділ. Кожен адміністративний "
+            "маршрут перевіряє роль сам (`ModeratorUser` / `SuperadminUser` у "
+            "`app/api/deps.py`) і відповідає `403 admin_required` незалежно від того, "
+            "що показав клієнт. Понад роль ті ж залежності вимагають ще й увімкненої "
+            "2FA, тож `moderator` тут не означає, що адмінка відкриється просто зараз."
+        ),
+        examples=["user"],
     )
     email_verified_at: datetime | None = Field(
         default=None,
@@ -176,6 +209,7 @@ class UserRead(BaseModel):
             email=user.email,
             is_active=user.is_active,
             is_admin=user.is_admin,
+            role=cast(UserRole, user.role),
             email_verified_at=user.email_verified_at,
             list_view=cast(ListView, user.list_view),
             plan=cast(UserPlan, user.plan),

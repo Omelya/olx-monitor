@@ -11,7 +11,8 @@ import { TextField } from "@/components/form/text-field";
 import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
-import { DEFAULT_AUTHED_ROUTE, LOGIN_ROUTE } from "@/lib/routes";
+import { MFA_REQUIRED_CODE } from "@/lib/auth/contract";
+import { DEFAULT_AUTHED_ROUTE, LOGIN_ROUTE, MFA_ROUTE } from "@/lib/routes";
 import {
   PASSWORD_MIN_LENGTH,
   registerSchema,
@@ -46,6 +47,13 @@ export function RegisterForm() {
     });
 
     if (!result.ok) {
+      // Практично недосяжно (щойно створений акаунт 2FA не має), але гілка в
+      // Route Handler-і є — і поводитися тут інакше, ніж на вході, означало б
+      // мати два різні входи, з яких другий ніхто ніколи не перевіряв.
+      if (result.code === MFA_REQUIRED_CODE) {
+        router.push(MFA_ROUTE);
+        return;
+      }
       setFormError(result.message);
       return;
     }

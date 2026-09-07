@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { ACCOUNT_RESTORE_WINDOW_DAYS } from "@/lib/account/restore-window";
-import { DEFAULT_AUTHED_ROUTE, REGISTER_ROUTE, safeNextPath } from "@/lib/routes";
+import { MFA_REQUIRED_CODE } from "@/lib/auth/contract";
+import { DEFAULT_AUTHED_ROUTE, MFA_ROUTE, REGISTER_ROUTE, safeNextPath } from "@/lib/routes";
 import { loginSchema, type LoginInput, type LoginValues } from "@/lib/validation/auth";
 
 import { submitAuthForm } from "./auth-submit";
@@ -63,6 +64,17 @@ export function LoginForm() {
     });
 
     if (!result.ok) {
+      // Пароль зійшовся, але сесії ще немає: акаунт під другим фактором.
+      // Челендж уже лежить у власній куці (його поставив Route Handler), тож
+      // тут лишається тільки довести людину до екрана коду — і донести туди
+      // `?next=`, інакше після другого кроку вона потрапила б не туди, куди
+      // йшла, а в застосунок «за замовчуванням».
+      if (result.code === MFA_REQUIRED_CODE) {
+        const next =
+          redirectTo === DEFAULT_AUTHED_ROUTE ? "" : `?next=${encodeURIComponent(redirectTo)}`;
+        router.push(`${MFA_ROUTE}${next}`);
+        return;
+      }
       // Акаунт видалено, але пароль вірний — пропонуємо повернути, а не сваримось.
       if (result.code === "account_deleted" && result.message) {
         setRestorable(result.message);

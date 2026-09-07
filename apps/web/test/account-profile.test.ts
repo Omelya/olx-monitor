@@ -24,6 +24,7 @@ const PAID_USER: UserRead = {
   email: "me@example.com",
   is_active: true,
   is_admin: false,
+  role: "user",
   email_verified_at: "2026-08-20T09:41:03.114000Z",
   list_view: "grid",
   plan: "paid",
@@ -70,6 +71,19 @@ describe("toAccountProfile", () => {
     assert.equal(profile.email, "me@example.com");
     assert.equal(profile.emailVerifiedAt, "2026-08-20T09:41:03.114000Z");
     assert.equal(profile.listView, "grid");
+  });
+
+  test("роль прокидається як є — і не виводиться з `is_admin`", () => {
+    // 🔴 Найдорожчий рядок цього тесту — модератор. `is_admin` у нього
+    // `false` (поле відповідає на «чи все дозволено»), а роль підвищена, і
+    // будь-яка спроба вивести одне з іншого зламала б саме цей випадок —
+    // тихо й на користь безпеки в неправильний бік.
+    const moderator = toAccountProfile({ ...PAID_USER, role: "moderator" });
+    assert.equal(moderator.role, "moderator");
+    assert.equal(moderator.plan, "paid", "роль не має чіпати полицю");
+
+    assert.equal(toAccountProfile(PAID_USER).role, "user");
+    assert.equal(toAccountProfile({ ...PAID_USER, role: "superadmin" }).role, "superadmin");
   });
 
   test("непідтверджена пошта — `null`, а не `undefined`", () => {
