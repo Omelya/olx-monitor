@@ -51,13 +51,34 @@ export async function dropSession(): Promise<void> {
 
 export type LoginResult = { ok: true; tokens: TokenPair } | { ok: false; failure: ApiFailure };
 
+/**
+ * Результат `POST /auth/login`, у якого з'явилася третя гілка.
+ *
+ * Бекенд від хвилі 2FA відповідає на логін **розрізнюваним об'єднанням**:
+ * `mfa_required: false` — пара токенів (як завжди), `mfa_required: true` —
+ * лише короткоживучий челендж, який треба обміняти на токени в
+ * `POST /auth/login/mfa`.
+ *
+ * ⚠️ **Другий крок у інтерфейсі ще не зроблений — це наступна задача.** Поки
+ * його немає, ця гілка чесно доїжджає сюди окремим варіантом і не змішується
+ * з успіхом: тип не дозволяє випадково покласти в куку токени, яких у
+ * відповіді немає. Саме заради цієї гарантії бекенд і зроблено об'єднанням, а
+ * не однією схемою з необов'язковими полями.
+ */
+export type LoginOutcome = LoginResult | { ok: false; mfaRequired: true; mfaToken: string };
+
 /** `POST /auth/login`. Куки не пише — це робить викликач. */
-export async function login(email: string, password: string): Promise<LoginResult> {
+export async function login(email: string, password: string): Promise<LoginOutcome> {
   try {
     const { data, error, response } = await createApiClient().POST("/auth/login", {
       body: { email, password },
     });
     if (data) {
+      // Звуження за літеральним полем — те, заради чого контракт зроблено
+      // об'єднанням: доти, доки ознака не перевірена, полів `data` немає.
+      if (data.mfa_required) {
+        return { ok: false, mfaRequired: true, mfaToken: data.mfa_token };
+      }
       return { ok: true, tokens: data };
     }
     return { ok: false, failure: toApiFailure(response.status, error) };
@@ -88,8 +109,14 @@ export async function restoreAccount(email: string, password: string): Promise<L
   }
 }
 
-/** `POST /auth/register`. Токенів не видає — після нього треба логінитися. */
-export async function register(email: string, password: string): Promise<LoginResult> {
+/** `POST /auth/register`. Токенів не видає — після нього треба логінитися.
+ *
+ * Тип результату — `LoginOutcome`, а не `LoginResult`, бо всередині він
+ * робить саме логін. Гілка «потрібен другий крок» тут недосяжна на практиці
+ * (щойно зареєстрований акаунт 2FA не має), але вигадувати їй окремий тип
+ * означало б стверджувати це в системі типів, а гарантії такої немає.
+ */
+export async function register(email: string, password: string): Promise<LoginOutcome> {
   try {
     const { error, response } = await createApiClient().POST("/auth/register", {
       body: { email, password },

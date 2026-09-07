@@ -10,7 +10,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response, status
 
-from app.api.deps import AccessTokenPayload, AuthServiceDep, MailDep, RateLimiterDep, SessionDep
+from app.api.deps import (
+    AccessTokenPayload,
+    AuthServiceDep,
+    MailDep,
+    MfaServiceDep,
+    RateLimiterDep,
+    SessionDep,
+)
 from app.core.config import settings
 from app.core.errors import error_responses
 from app.core.rate_limit import (
@@ -18,16 +25,22 @@ from app.core.rate_limit import (
     ACCOUNT_RESTORE_PER_IP,
     LOGIN_PER_ACCOUNT,
     LOGIN_PER_IP,
+    MFA_VERIFY_PER_ACCOUNT,
+    MFA_VERIFY_PER_IP,
     REGISTER_PER_ACCOUNT,
     REGISTER_PER_IP,
     client_ip,
 )
+from app.core.security import create_mfa_challenge_token
 from app.schemas.auth import (
     AccountRestoreRequest,
     EmailVerificationConfirm,
     EmailVerificationResult,
     LoginRequest,
+    LoginResult,
     LogoutRequest,
+    MfaChallenge,
+    MfaLoginRequest,
     RefreshRequest,
     RegisterRequest,
     TokenPair,
@@ -110,11 +123,20 @@ async def register(
 
 @router.post(
     "/login",
-    response_model=TokenPair,
-    summary="Увійти й отримати пару токенів",
+    response_model=LoginResult,
+    summary="Увійти: пара токенів або виклик другого фактора",
     description=(
-        "Повертає короткоживучий `access_token` (для звичайних запитів) і довгоживучий "
-        "`refresh_token` (лише для `POST /auth/refresh`).\n\n"
+        "🔴 **Відповідь має дві форми, і розрізняє їх поле `mfa_required`.**\n\n"
+        "* `mfa_required: false` — 2FA не увімкнена, вхід завершено: у відповіді "
+        "короткоживучий `access_token` (для звичайних запитів) і довгоживучий "
+        "`refresh_token` (лише для `POST /auth/refresh`). Це **та сама** відповідь, що "
+        "маршрут віддавав завжди, плюс одне нове поле-ознака.\n"
+        "* `mfa_required: true` — увімкнена 2FA: токенів у відповіді немає **жодних**, "
+        "є лише короткоживучий `mfa_token`. Його треба віддати в `POST /auth/login/mfa` "
+        "разом із кодом. Як `Authorization: Bearer` цей токен не працює ніде.\n\n"
+        "Гілки розведені літеральним полем, а не необов'язковими токенами, навмисно: "
+        "у TypeScript це звуження типу, тобто клієнт **не скомпілюється**, якщо "
+        "збереже токени, не перевіривши ознаку.\n\n"
         "На невірний email і на невірний пароль відповідь однакова — щоб не можна було "
         "перебором з'ясувати, які email зареєстровані.\n\n"
         "🔴 **Видалений акаунт — `403` з кодом `account_deleted`**, і тільки після того, "
@@ -137,14 +159,94 @@ async def login(
     payload: LoginRequest,
     request: Request,
     auth: AuthServiceDep,
+    mfa: MfaServiceDep,
     limiter: RateLimiterDep,
-) -> TokenPair:
+) -> LoginResult:
     account = (LOGIN_PER_ACCOUNT, payload.email)
     await limiter.guard((LOGIN_PER_IP, client_ip(request)), account)
     user = await auth.authenticate(payload.email, payload.password)
+
+    if await mfa.is_enabled(user):
+        # 🔴 Лічильник спроб тут НЕ скидаємо — на відміну від гілки нижче й на
+        # відміну від того, як цей маршрут поводився до появи 2FA.
+        #
+        # Причина в тому, що саме означає скидання. Рядок нижче читається як
+        # «хто ввійшов, той не перебирає», і поки вхід закінчувався тут, це
+        # була правда. З 2FA вдалий перший крок доводить лише «ця людина знає
+        # пароль» — а це рівно те становище, у якому опиняється зловмисник із
+        # витоку паролів. Скидати йому лічильник означало б віддати
+        # безкоштовний скид ліміту за пред'явлення краденого пароля: маючи
+        # його, він міг би нескінченно чергувати вдалий перший крок і пачку
+        # спроб підбору коду, і акаунтний ліміт перестав би існувати.
+        #
+        # Тому лічильник живе далі, а скидає його `POST /auth/login/mfa` —
+        # після справді завершеного входу.
+        challenge = create_mfa_challenge_token(user.id)
+        return MfaChallenge(mfa_token=challenge.token, expires_in=challenge.expires_in)
+
     # Хто ввійшов, той не перебирає: серію невдалих спроб по цьому обліковому
     # запису забуваємо. Лічильник IP лишається — див. `RateLimiter.reset`.
     await limiter.reset(account)
+    return auth.issue_tokens(user)
+
+
+@router.post(
+    "/login/mfa",
+    response_model=TokenPair,
+    summary="Другий крок входу: код двофакторної автентифікації",
+    description=(
+        "Обмінює `mfa_token` із `POST /auth/login` разом із кодом на **пару токенів**. "
+        "Відповідь тут завжди одна — та сама `TokenPair`, що й у логіні без 2FA.\n\n"
+        "У полі `code` приймається **або** шестизначний код із застосунку-"
+        "автентифікатора, **або** код відновлення (`XXXX-XXXX`). Пробіли, дефіси й "
+        "регістр не мають значення — код нормалізується.\n\n"
+        "🔴 **Код одноразовий.** Той самий код TOTP приймається рівно один раз, навіть "
+        "поки не минули його 30 секунд: повторна спроба дає `401 invalid_mfa_code`, як і "
+        "будь-який невірний код. Код відновлення так само гасне після використання.\n\n"
+        "Приймається розбіжність годинників у **±1 крок** (±30 с). Ширше вікно — це вже "
+        "не про годинник, а про послаблення захисту.\n\n"
+        "Прострочений або чужий `mfa_token` — `401`, як і будь-який непридатний токен. "
+        "Невірний код — `401 invalid_mfa_code`, без уточнення, що саме не так: різниця "
+        "у відповідях розповідала б, чи був підглянутий код правильним.\n\n"
+        "Окремий випадок — `503 mfa_secret_unreadable`: секрет у базі не розшифровується "
+        "(на сервері змінили `JWT_SECRET_KEY`). Код людини при цьому правильний, і "
+        "єдиний вихід — код відновлення; саме тому в цього стану окремий код помилки, а "
+        "не мовчазна відмова.\n\n"
+        "**Обмеження частоти суворіше за логінове** — і за адресою, і за обліковим "
+        "записом: код це шість цифр, тобто мільйон варіантів, і без вужчої межі другий "
+        "фактор перебирався б швидше за перший. На вичерпаному ліміті — `429` із "
+        "`Retry-After`."
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_409_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ),
+)
+async def login_mfa(
+    payload: MfaLoginRequest,
+    request: Request,
+    auth: AuthServiceDep,
+    mfa: MfaServiceDep,
+    limiter: RateLimiterDep,
+) -> TokenPair:
+    # Токен розбираємо ПЕРШИМ — до лічильника за акаунтом, бо вимір тут саме
+    # обліковий запис із токена, а не email із тіла (його клієнт на другому
+    # кроці вже не шле). Вимір за IP при цьому в тій самій `guard` нижче: до
+    # неї доходить лише запит із придатним челенджем, а непридатні відсікає
+    # сам розбір токена, який нічого не коштує.
+    user = await auth.resolve_mfa_challenge(payload.mfa_token)
+    account = (MFA_VERIFY_PER_ACCOUNT, str(user.id))
+    await limiter.guard((MFA_VERIFY_PER_IP, client_ip(request)), account)
+
+    await mfa.verify_login_code(user, payload.code)
+    # Ось тепер вхід справді завершено — і саме тут доречно забути невдалі
+    # спроби. Гасимо обидва лічильники входу: і другого кроку, і першого
+    # (`LOGIN_PER_ACCOUNT`), який `POST /auth/login` навмисно лишив жити, поки
+    # другий фактор не пред'явлено (див. коментар там).
+    await limiter.reset(account, (LOGIN_PER_ACCOUNT, user.email))
     return auth.issue_tokens(user)
 
 

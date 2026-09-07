@@ -14,6 +14,13 @@
 Обидва відмовляють **однаково** — тим самим `403 admin_required`, який не
 називає ні потрібної ролі, ні наявної; чому саме так, у докстрінгу
 `get_moderator_user`.
+
+🔴 Обидва гейти ролей вимагають ще й **увімкненої 2FA** (`_require_admin_mfa`):
+роль сама по собі перепусткою більше не є. Відмова тут — єдине місце в
+проєкті, де код помилки інформативний (`admin_mfa_required` замість
+`admin_required`), і це безпечно рівно тому, що бачить його лише той, хто вже
+є адміністратором; докладно — у докстрінгах `_require_admin_mfa` і
+`AdminMfaRequiredError`.
 """
 
 from __future__ import annotations
@@ -28,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_session
-from app.core.errors import AdminRequiredError, AuthenticationError
+from app.core.errors import AdminMfaRequiredError, AdminRequiredError, AuthenticationError
 from app.core.rate_limit import (
     TELEGRAM_LINK_PER_IP,
     TELEGRAM_LINK_PER_USER,
@@ -59,6 +66,7 @@ from app.services import (
 from app.services.auth import EmailNotVerifiedError
 from app.services.channels import WebPushUnavailableError
 from app.services.filter_values import FilterValueValidator
+from app.services.mfa import MfaService
 from app.telegram import TelegramNotConfiguredError, TelegramTransport, open_transport
 from app.webhook import WebhookTransport
 from app.webhook import build_transport as build_webhook_transport
@@ -98,6 +106,10 @@ def get_filter_listing_service(session: SessionDep) -> FilterListingService:
 
 def get_channel_service(session: SessionDep) -> ChannelService:
     return ChannelService(session)
+
+
+def get_mfa_service(session: SessionDep) -> MfaService:
+    return MfaService(session)
 
 
 def get_notification_service(session: SessionDep) -> NotificationService:
@@ -188,6 +200,7 @@ def get_webhook_transport() -> WebhookTransport | None:
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+MfaServiceDep = Annotated[MfaService, Depends(get_mfa_service)]
 FilterServiceDep = Annotated[FilterService, Depends(get_filter_service)]
 FilterListingServiceDep = Annotated[FilterListingService, Depends(get_filter_listing_service)]
 ChannelServiceDep = Annotated[ChannelService, Depends(get_channel_service)]
@@ -264,8 +277,41 @@ async def get_verified_user(user: CurrentUser) -> User:
 VerifiedUser = Annotated[User, Depends(get_verified_user)]
 
 
-async def get_moderator_user(user: VerifiedUser) -> User:
-    """Модератор або суперадмін: роль **плюс** підтверджена пошта.
+async def _require_admin_mfa(user: User, mfa: MfaService) -> None:
+    """Гейт другого фактора для адмінських маршрутів. Спільний для обох ролей.
+
+    🔴 **Вимога власника: адмін без 2FA не має доступу до адмінських
+    ендпоінтів узагалі.** Роль сама по собі більше не є перепусткою — і це не
+    надмірність: адмінський токен відкриває чужі дані й незворотні дії, тобто
+    ціна викраденого пароля адміністратора незрівнянна з ціною викраденого
+    пароля користувача. Другий фактор — рівно те, що робить її знову
+    порівнянною.
+
+    ⚠️ **Порядок перевірок і чому він саме такий.** Спершу пошта
+    (`VerifiedUser`), потім роль, і аж тоді 2FA. Наслідок навмисний: код
+    `admin_mfa_required` бачить **лише той, хто вже є адміністратором**, —
+    тобто окремий (тобто інформативний) код відмови не стає оракулом для
+    стороннього. Той упирається в `admin_required` і не дізнається ні про
+    існування цього коду, ні про те, що адмінські ролі взагалі є. Докладно —
+    у докстрінгу `AdminMfaRequiredError`, це єдиний виняток із правила
+    неінформативної відмови в усьому проєкті.
+
+    ⚠️ **Курка й яйце розв'язана не тут, а в маршрутах `/me/mfa/*`**: вони
+    стоять поверх звичайного `VerifiedUser` і за цим гейтом НЕ ховаються, тож
+    наявний суперадмін, який після цієї зміни втратив адмінку, завжди може
+    підключити собі 2FA й повернутися. Аварійний вихід на випадок, коли й це
+    не спрацювало, лишається тим самим — `scripts/grant_role.py` на сервері.
+
+    Ціна — один додатковий `SELECT` у `user_totp` на адмінський запит.
+    Адмінських запитів у сервісі одиниці на день, і платити рядок за
+    обов'язковість другого фактора тут явно варто.
+    """
+    if not await mfa.is_enabled(user):
+        raise AdminMfaRequiredError
+
+
+async def get_moderator_user(user: VerifiedUser, mfa: MfaServiceDep) -> User:
+    """Модератор або суперадмін: роль, підтверджена пошта **і** увімкнена 2FA.
 
     🔴 Будується поверх `VerifiedUser`, а не поверх `CurrentUser`, і це не
     економія рядка. Адміністратор із непідтвердженою поштою — це одне з двох:
@@ -300,19 +346,24 @@ async def get_moderator_user(user: VerifiedUser) -> User:
     не розрізняє «ти не адміністратор», «ти лише модератор» і «такого
     користувача немає». Докладно — у докстрінгу `AdminRequiredError`.
 
+    🔴 **Третя перевірка — увімкнена 2FA** (`_require_admin_mfa`), і вона
+    остання навмисно: її окремий код відмови має діставатися лише тому, хто
+    вже пройшов дві попередні, тобто вже є адміністратором. Див. там же.
+
     `VerifiedUser` вирішується один раз: FastAPI кешує залежності в межах запиту.
     """
     if user.role not in MODERATOR_ROLES:
         raise AdminRequiredError
+    await _require_admin_mfa(user, mfa)
     return user
 
 
-async def get_superadmin_user(user: VerifiedUser) -> User:
-    """Суперадмін і більше ніхто: роль **плюс** підтверджена пошта.
+async def get_superadmin_user(user: VerifiedUser, mfa: MfaServiceDep) -> User:
+    """Суперадмін і більше ніхто: роль, підтверджена пошта **і** увімкнена 2FA.
 
     Усе, що написано в `get_moderator_user` про `VerifiedUser`, про
-    перевірку переліком і про fail-closed, стосується й цієї залежності — вони
-    відрізняються рівно однією множиною.
+    перевірку переліком, про fail-closed і про гейт 2FA, стосується й цієї
+    залежності — вони відрізняються рівно однією множиною.
 
     🔴 **Відмова модераторові байт у байт така сама, як відмова звичайному
     користувачеві**, і це вимога, а не збіг. Якби текст відмови відрізнявся
@@ -327,6 +378,7 @@ async def get_superadmin_user(user: VerifiedUser) -> User:
     """
     if user.role not in SUPERADMIN_ROLES:
         raise AdminRequiredError
+    await _require_admin_mfa(user, mfa)
     return user
 
 

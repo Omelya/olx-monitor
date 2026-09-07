@@ -250,6 +250,47 @@ LOGIN_PER_ACCOUNT: Final = RateLimitRule(
     private=True,
 )
 
+#: Другий крок входу, вимір «до кого». Рахується **обліковий запис із
+#: челендж-токена**, а не надісланий email: на цьому кроці особу вже
+#: встановлено першим кроком, тож приховувати існування акаунта тут нема від
+#: кого — і вимір за id точніший, ніж за рядком, який клієнт більше не шле.
+#:
+#: 🔴 **Суворіше за логін** (5 проти 8), і це обов'язково. Пароль живе в
+#: просторі, який перебрати неможливо; TOTP-код — це шість цифр, тобто мільйон
+#: варіантів, і без вужчої межі другий фактор перебирався б швидше за перший.
+#: До того ж сюди доходить лише той, хто пароль уже знає: це остання межа
+#: перед акаунтом, а не перша.
+MFA_VERIFY_PER_ACCOUNT: Final = RateLimitRule(
+    "mfa:account",
+    settings.mfa_rate_limit_per_account,
+    settings.mfa_rate_limit_window_seconds,
+)
+
+#: Той самий крок за IP — з тією ж роллю, що в решті парних вимірів: спіймати
+#: перебір по багатьох акаунтах з однієї машини.
+MFA_VERIFY_PER_IP: Final = RateLimitRule(
+    "mfa:ip",
+    settings.mfa_rate_limit_per_ip,
+    settings.mfa_rate_limit_window_seconds,
+)
+
+#: Підтвердження й вимикання 2FA у власних налаштуваннях, вимір користувача.
+#: Та сама поверхня перебору, що й другий крок входу (маршрут приймає той
+#: самий шестизначний код), тільки під уже виданим access-токеном — тобто
+#: рівно те саме міркування, що в `PASSWORD_CHANGE_PER_USER`.
+MFA_MANAGE_PER_USER: Final = RateLimitRule(
+    "mfa-manage:user",
+    settings.mfa_rate_limit_per_account,
+    settings.mfa_rate_limit_window_seconds,
+)
+
+#: Той самий набір маршрутів за IP.
+MFA_MANAGE_PER_IP: Final = RateLimitRule(
+    "mfa-manage:ip",
+    settings.mfa_rate_limit_per_ip,
+    settings.mfa_rate_limit_window_seconds,
+)
+
 #: Реєстрація за IP: захист від масового створення акаунтів.
 REGISTER_PER_IP: Final = RateLimitRule(
     "register:ip",

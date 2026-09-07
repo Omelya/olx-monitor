@@ -7,7 +7,10 @@
 
 from app.schemas.auth import (
     LoginRequest,
+    LoginResult,
     LogoutRequest,
+    MfaChallenge,
+    MfaLoginRequest,
     RefreshRequest,
     RegisterRequest,
     TokenPair,
@@ -42,6 +45,13 @@ from app.schemas.filter import (
     ItemState,
     OwnerType,
     SortBy,
+)
+from app.schemas.mfa import (
+    MfaConfirmRequest,
+    MfaDisableRequest,
+    MfaRecoveryCodes,
+    MfaSetupRead,
+    MfaStatusRead,
 )
 from app.schemas.notification import (
     ListingChange,
@@ -89,7 +99,15 @@ __all__ = [
     "ItemState",
     "ListingChange",
     "LoginRequest",
+    "LoginResult",
     "LogoutRequest",
+    "MfaChallenge",
+    "MfaConfirmRequest",
+    "MfaDisableRequest",
+    "MfaLoginRequest",
+    "MfaRecoveryCodes",
+    "MfaSetupRead",
+    "MfaStatusRead",
     "NotificationChannelRead",
     "NotificationDeliveryRead",
     "NotificationListing",
