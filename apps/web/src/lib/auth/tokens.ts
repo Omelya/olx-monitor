@@ -14,6 +14,28 @@ export const ACCESS_TOKEN_COOKIE = "olx_access_token";
 export const REFRESH_TOKEN_COOKIE = "olx_refresh_token";
 
 /**
+ * Кука челендж-токена другого кроку входу.
+ *
+ * 🔴 **Окрема кука, а не та сама, що в access-токена, і це головне рішення
+ * другого кроку.** Челендж — це недороблена сесія: він доводить лише те, що
+ * пароль зійшовся, і в `Authorization: Bearer` не працює ніде (див.
+ * `MfaChallenge` у бекенді). Але воротар (`middleware.ts`) вирішує, чи людина
+ * ввійшла, за `isTokenUsable(ACCESS_TOKEN_COOKIE)` — а той перевіряє **лише
+ * підпис і строк**. Челендж-токен обидві перевірки проходить. Поклади його в
+ * ту саму куку — і воротар пустив би людину в застосунок, не спитавши код,
+ * тобто другий фактор перестав би існувати саме тоді, коли він увімкнений.
+ *
+ * Ім'я тому й інше: жодна перевірка сесії цієї куки не читає взагалі, і
+ * зробити це випадково неможливо — треба назвати константу явно.
+ *
+ * **Чому кука, а не приховане поле форми.** Токен так само не потрапляє в JS
+ * (`httpOnly`), його не видно в DOM і не лишається в історії браузера, а
+ * екран коду переживає перезавантаження сторінки — на відміну від поля, яке
+ * після F5 зникло б разом із можливістю доввійти.
+ */
+export const MFA_CHALLENGE_COOKIE = "olx_mfa_challenge";
+
+/**
  * За скільки секунд до `exp` вважаємо access-токен уже протухлим.
  * Запас на дорогу до бекенду і на розбіжність годинників.
  */
@@ -126,4 +148,25 @@ export function clearedTokenCookies(): [TokenCookie, TokenCookie] {
     { name: ACCESS_TOKEN_COOKIE, value: "", options: cookieOptions(0) },
     { name: REFRESH_TOKEN_COOKIE, value: "", options: cookieOptions(0) },
   ];
+}
+
+/**
+ * Кука з челендж-токеном другого кроку.
+ *
+ * `maxAge` — рівно `expires_in` від бекенда, тобто кука вмирає разом із самим
+ * токеном. Пережити його вона не має права: протухлий челендж у браузері
+ * означав би екран уведення коду, який гарантовано відповість 401, і людина
+ * не зрозуміла б, чому правильний код не приймається.
+ */
+export function mfaChallengeCookie(token: string, expiresIn: number): TokenCookie {
+  return {
+    name: MFA_CHALLENGE_COOKIE,
+    value: token,
+    options: cookieOptions(Math.max(0, expiresIn)),
+  };
+}
+
+/** Порожня кука челенджа — щоб браузер стер її після вдалого (чи кинутого) входу. */
+export function clearedMfaChallengeCookie(): TokenCookie {
+  return { name: MFA_CHALLENGE_COOKIE, value: "", options: cookieOptions(0) };
 }

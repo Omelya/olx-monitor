@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
-import { mfaStepNotImplemented, type AuthEndpointResult } from "@/lib/auth/contract";
-import { persistSession, register } from "@/lib/auth/session";
+import { MFA_REQUIRED_CODE, type AuthEndpointResult } from "@/lib/auth/contract";
+import { persistMfaChallenge, persistSession, register } from "@/lib/auth/session";
 import { registerSchema } from "@/lib/validation/auth";
 
 /**
@@ -24,8 +24,15 @@ export async function POST(request: Request): Promise<NextResponse<AuthEndpointR
   const result = await register(parsed.data.email, parsed.data.password);
   if ("mfaRequired" in result) {
     // Практично недосяжно: щойно створений акаунт 2FA не має. Гілка існує, бо
-    // `register()` всередині робить логін, а той її тепер має.
-    return NextResponse.json(mfaStepNotImplemented(), { status: 401 });
+    // `register()` всередині робить логін, а той її тепер має — і поводиться
+    // вона так само, як у логіні: челендж у власну куку, форму — на екран
+    // коду. Вигадувати тут окрему поведінку означало б мати два різні входи.
+    await persistMfaChallenge(result.mfaToken, result.expiresIn);
+    return NextResponse.json({
+      ok: false,
+      code: MFA_REQUIRED_CODE,
+      message: "Потрібен код двофакторної автентифікації",
+    });
   }
   if (!result.ok) {
     return NextResponse.json(

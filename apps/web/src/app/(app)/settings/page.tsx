@@ -5,8 +5,10 @@ import { DeleteAccount } from "@/components/account/delete-account";
 import { EmailVerification } from "@/components/account/email-verification";
 import { PlanSummary } from "@/components/account/plan-summary";
 import { SettingsSection } from "@/components/account/settings-section";
+import { TwoFactor } from "@/components/account/two-factor";
 import { InfoNote } from "@/components/info-note";
 import { readMe } from "@/lib/auth/me";
+import { readMfaStatus } from "@/lib/auth/mfa";
 
 export const metadata: Metadata = { title: "Налаштування — OLX Monitor" };
 
@@ -30,13 +32,20 @@ export const dynamic = "force-dynamic";
  * Профіль читаємо через `readMe()` — він у `React.cache()`, і layout уже зробив
  * цей запит, тож зайвого оберту до API тут немає.
  *
+ * Двофакторна автентифікація стоїть одразу після пароля, і це не абищо: це
+ * другий (і сильніший) спосіб захистити той самий вхід, тож людина, яка
+ * прийшла сюди «зміцнити акаунт», бачить обидва варіанти поруч, а не в різних
+ * кінцях сторінки.
+ *
  * Секція «Ваша полиця» показує **числа цієї людини** з того самого профілю, а
  * сітку обох полиць — окрема публічна сторінка `/plans`, куди веде посилання
  * звідси. Свого пункту в шапці вона не отримала з тієї ж причини, що й
  * видалення акаунта: запас ширини там від'ємний (`apps/web/README.md`).
  */
 export default async function SettingsPage() {
-  const profile = await readMe();
+  // Обидва запити паралельно: вони незалежні, а сторінка `force-dynamic`, тож
+  // послідовні `await` просто додали б один оберт до API в час відповіді.
+  const [profile, mfaStatus] = await Promise.all([readMe(), readMfaStatus()]);
   const email = profile?.email;
 
   return (
@@ -75,6 +84,13 @@ export default async function SettingsPage() {
         description="Зміна пароля розлогінює всі інші пристрої — цей лишається в сесії."
       >
         <ChangePasswordForm />
+      </SettingsSection>
+
+      <SettingsSection
+        title="Двофакторна автентифікація"
+        description="Другий крок при вході: код із застосунку на телефоні."
+      >
+        <TwoFactor status={mfaStatus} email={email} />
       </SettingsSection>
 
       <InfoNote>

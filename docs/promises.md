@@ -337,7 +337,7 @@ Wachete ~$50 (`docs/competitors.md:273`). У Sniping Tool наші 180 с ляг
 залежність `SuperadminUser` (`apps/api/app/api/deps.py:388`; `AdminUser` тепер
 її аліас). Другого шляху немає:
 `PATCH /me/preferences` полицю не приймає — у схемі є рівно `list_view`
-(`apps/api/app/schemas/user.py:200`), і **це навмисно**, а не недоробка.
+(`apps/api/app/schemas/user.py:234`), і **це навмисно**, а не недоробка.
 Маршрут, яким людина ставить собі `paid` сама, зробив би платну полицю
 безкоштовною роздачею; поки оплати немає, self-serve upgrade означав би саме
 це.

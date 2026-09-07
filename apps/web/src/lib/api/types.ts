@@ -72,8 +72,15 @@ export type DistrictList = components["schemas"]["DistrictList"];
 export type CategoryList = components["schemas"]["CategoryList"];
 export type DictionarySource = components["schemas"]["DictionarySource"];
 export type TokenPair = components["schemas"]["TokenPair"];
+/** Друга форма відповіді логіна: челендж замість токенів (`mfa_required: true`). */
+export type MfaChallenge = components["schemas"]["MfaChallenge"];
+export type MfaStatusRead = components["schemas"]["MfaStatusRead"];
+export type MfaSetupRead = components["schemas"]["MfaSetupRead"];
+export type MfaRecoveryCodes = components["schemas"]["MfaRecoveryCodes"];
 export type PasswordChangeRequest = components["schemas"]["PasswordChangeRequest"];
 export type UserRead = components["schemas"]["UserRead"];
+/** Роль в адмініструванні сервісу — те саме об'єднання, що в `UserRead.role`. */
+export type UserRole = UserRead["role"];
 export type PlanList = components["schemas"]["PlanList"];
 export type PlanRead = components["schemas"]["PlanRead"];
 /** Машинна назва полиці — те саме об'єднання, що в `UserRead.plan` і `PlanRead.name`. */

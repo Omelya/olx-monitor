@@ -12,7 +12,7 @@
  * факт, а не як збій, — і перевіряти їх лише очима не варто.
  */
 
-import type { PlanName, UserRead } from "@/lib/api/types";
+import type { PlanName, UserRead, UserRole } from "@/lib/api/types";
 import { toListView, type ListView } from "@/lib/listings/view";
 
 /** Профіль поточного користувача в тому обсязі, який потрібен інтерфейсу. */
@@ -22,6 +22,25 @@ export interface AccountProfile {
   emailVerifiedAt: string | null;
   /** Яким виглядом показувати списки оголошень — вибір людини з профілю. */
   listView: ListView;
+  /**
+   * Роль людини в адмініструванні сервісу (`user` / `moderator` / `superadmin`).
+   *
+   * ⚠️ **Споживача в інтерфейсі поки немає** — розділ адміністрування приїде
+   * окремою хвилею. Поле лежить тут заздалегідь, бо це контракт, а не UI:
+   * прокинути його пізніше означало б правити ще й тест розкладки й серверний
+   * `GET /me` в той самий момент, коли з'явиться перший екран.
+   *
+   * 🔴 **Не плутати з `is_admin` бекенда, і саме тому це поле знадобилося.**
+   * `is_admin` відповідає на «чи все дозволено», тобто в модератора там
+   * `false`; питання «чи є в людини бодай якісь підвищені права» відповідає
+   * тільки роль. Інтерфейс, який вирішував би це через `is_admin`, сховав би
+   * адмінку від модератора.
+   *
+   * ⚠️ Як і `is_admin`, це **підказка, а не дозвіл**: кожен адмінський маршрут
+   * перевіряє роль сам, на бекенді, і `403` не залежить від того, що показав
+   * клієнт.
+   */
+  role: UserRole;
   /**
    * Полиця цієї людини — машинна назва (`free` / `paid`).
    *
@@ -82,6 +101,7 @@ export function toAccountProfile(user: UserRead): AccountProfile {
     email: user.email,
     emailVerifiedAt: user.email_verified_at ?? null,
     listView: toListView(user.list_view),
+    role: user.role,
     plan: user.plan,
     minCheckIntervalSeconds: user.min_check_interval_seconds,
     maxActiveFilters: user.max_active_filters,

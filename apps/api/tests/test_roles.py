@@ -43,6 +43,7 @@ from app.core.redis import get_redis
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.models import User
 from app.models.user import DEFAULT_ROLE, MODERATOR_ROLES, ROLES, SUPERADMIN_ROLES, Role
+from app.schemas.user import UserRole
 from app.services.roles import (
     LastSuperadminError,
     NotSuperadminError,
@@ -218,6 +219,50 @@ async def test_is_admin_cannot_be_assigned(client: AsyncClient, db_session: Asyn
 
     with pytest.raises(AttributeError):
         user.is_admin = True  # type: ignore[misc]
+
+
+def test_role_literal_matches_model() -> None:
+    """`Literal` у схемі — копія `Role`, і копія має лишатися копією.
+
+    Той самий сторож, що `test_plan_literal_matches_model` для полиці:
+    розгорнути enum усередину `Literal` не можна, тож дублювання неминуче.
+    Тест ловить момент, коли до моделі додали четверту роль, а до схеми — ні.
+    Без нього людина з новою роллю просто не пройшла б серіалізацію `/me`, і
+    виглядало б це як «бекенд не знає власного користувача».
+    """
+    assert set(UserRole.__args__) == {role.value for role in ROLES}  # type: ignore[attr-defined]
+
+
+async def test_me_shows_the_role_where_is_admin_says_false(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """🔴 `GET /me` віддає роль — і в модератора вона розходиться з `is_admin`.
+
+    Заради цього рядка поле й додавалося. `is_admin` відповідає на «чи все
+    дозволено», тобто в модератора там `false`, і клієнт, який тлумачив би
+    його як «чи є хоч якісь підвищені права», сховав би адмінку від того, кому
+    вона належить. `role` відповідає на друге питання окремо.
+
+    Обидва поля перевіряються поруч навмисно: тест має падати і тоді, коли
+    `role` зникне, і тоді, коли хтось «спростить» `is_admin` до
+    `role != user`.
+    """
+    tokens = await create_user_with_tokens(client, "role-me@example.com")
+    headers = auth_headers(tokens["access_token"])
+
+    body = (await client.get("/me", headers=headers)).json()
+    assert body["role"] == "user"
+    assert body["is_admin"] is False
+
+    await set_role(db_session, "role-me@example.com", Role.MODERATOR)
+    body = (await client.get("/me", headers=headers)).json()
+    assert body["role"] == "moderator"
+    assert body["is_admin"] is False, "модератор — не повний адміністратор"
+
+    await set_role(db_session, "role-me@example.com", Role.SUPERADMIN)
+    body = (await client.get("/me", headers=headers)).json()
+    assert body["role"] == "superadmin"
+    assert body["is_admin"] is True
 
 
 # ═══ 3. Гейти крізь HTTP ═════════════════════════════════════════════
