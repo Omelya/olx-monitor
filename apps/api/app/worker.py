@@ -36,6 +36,7 @@ celery_app = Celery(
         "app.tasks.lifecycle",
         "app.tasks.price_aggregates",
         "app.tasks.admin_audit",
+        "app.tasks.auth_events",
     ],
 )
 
@@ -158,6 +159,17 @@ celery_app.conf.update(
             "task": "app.tasks.admin_audit.purge_old_admin_audit_log",
             "schedule": float(settings.admin_audit_purge_interval_seconds),
             "options": {"expires": settings.admin_audit_purge_interval_seconds},
+        },
+        # Строк зберігання журналу подій автентифікації (`auth_events`).
+        # Той самий добовий ритм, що й у сусідів, але строк утричі коротший за
+        # журнал адмінських дій (90 днів проти року): там дії адміністрації,
+        # тут — сирі IP користувачів, тобто персональні дані, і коротший строк
+        # є платою за рішення зберігати їх не хешем
+        # (`app/services/auth_events.py`).
+        "purge-old-auth-events": {
+            "task": "app.tasks.auth_events.purge_old_auth_events",
+            "schedule": float(settings.auth_event_purge_interval_seconds),
+            "options": {"expires": settings.auth_event_purge_interval_seconds},
         },
     },
 )

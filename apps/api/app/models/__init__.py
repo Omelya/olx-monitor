@@ -7,10 +7,16 @@
 """
 
 from app.models.admin_audit_log import AdminAuditLog
+from app.models.auth_event import (
+    IP_MAX_LENGTH,
+    USER_AGENT_MAX_LENGTH,
+    AuthEvent,
+)
 from app.models.base import Base
 from app.models.email_address import EMAIL_MAX_LENGTH, EmailAddress
 from app.models.enums import (
     AdminAction,
+    AuthEventType,
     ChannelType,
     DeliveryFailure,
     DeliveryStatus,
@@ -45,11 +51,15 @@ from app.models.user_mfa import UserRecoveryCode, UserTotp
 
 __all__ = [
     "EMAIL_MAX_LENGTH",
+    "IP_MAX_LENGTH",
     "REMOVED_GRACE_PERIOD",
     "REMOVED_GRACE_PERIOD_SECONDS",
+    "USER_AGENT_MAX_LENGTH",
     "WATCH_DEFAULT_CHECK_INTERVAL_SECONDS",
     "AdminAction",
     "AdminAuditLog",
+    "AuthEvent",
+    "AuthEventType",
     "Base",
     "ChannelType",
     "DeliveryFailure",
