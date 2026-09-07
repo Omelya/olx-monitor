@@ -7,11 +7,13 @@ import { Metric, MetricGroup } from "@/components/admin/metric";
 import { MfaRequired } from "@/components/admin/mfa-required";
 import { AccessBadges, PlanBadge, RoleBadge } from "@/components/admin/user-badges";
 import { UserActions } from "@/components/admin/user-actions";
+import { UserContentViewer } from "@/components/admin/user-content";
 import { ApiErrorState } from "@/components/api-error-state";
 import { ButtonLink } from "@/components/button-link";
 import { InfoNote } from "@/components/info-note";
 import { Card, CardContent } from "@/components/ui/card";
 import { listUserAudit, readUserCard } from "@/lib/admin/data";
+import { availableActions } from "@/lib/admin/users-contract";
 import { readMe } from "@/lib/auth/me";
 import { isSuperadmin } from "@/lib/auth/roles";
 import { ADMIN_USERS_ROUTE } from "@/lib/routes";
@@ -70,6 +72,10 @@ export default async function AdminUserCardPage({ params }: { params: Promise<{ 
   const user = result.data;
   const audit = await listUserAudit(userId, CARD_AUDIT_LIMIT);
   const canManageRoles = isSuperadmin(me?.role);
+  // Та сама чиста функція, що всередині `UserActions`: розкладка «хто що
+  // бачить» лишається в одному місці, і сторінка не заводить власного правила
+  // про те, кому показувати вміст.
+  const actions = availableActions(canManageRoles);
 
   return (
     <div className="flex flex-col gap-6">
@@ -114,6 +120,33 @@ export default async function AdminUserCardPage({ params }: { params: Promise<{ 
           />
         </CardContent>
       </Card>
+
+      {/*
+        🔴 Перегляд вмісту — **окрема картка, а не кнопка серед решти дій**, і
+        цей поділ повторює той, що на бекенді. Решта дій щось міняє в акаунті;
+        ця нічого не міняє й натомість показує чужі особисті дані. Спільний
+        рядок кнопок ставив би її в один ряд із «змінити полицю» — тобто
+        вчив би, що це така сама рутина.
+
+        Модератор цієї картки не бачить узагалі (не бачить заблокованою):
+        `availableActions().viewContent` false, і сам маршрут віддасть йому той
+        самий 403, що й сторонньому.
+      */}
+      {actions.viewContent ? (
+        <Card>
+          <CardContent className="flex flex-col gap-4 pt-6">
+            <div className="flex flex-col gap-1">
+              <h2 className="font-heading text-base font-medium">Вміст акаунта</h2>
+              <p className="text-muted-foreground text-xs leading-relaxed">
+                Фільтри людини й оголошення, які вони знайшли. Дефолт адмінки — числа; вміст
+                показується окремою дією, з обов&apos;язковою причиною, і кожен такий перегляд лишає
+                рядок у журналі.
+              </p>
+            </div>
+            <UserContentViewer userId={user.id} email={user.email} />
+          </CardContent>
+        </Card>
+      ) : null}
 
       <MetricGroup
         title="Стан акаунта"

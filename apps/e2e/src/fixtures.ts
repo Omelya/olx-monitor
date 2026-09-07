@@ -31,12 +31,24 @@ interface Fixtures {
   /**
    * Суперадміністратор із увімкненою 2FA — свій на кожен тест.
    *
-   * ⚠️ **Мінімальна версія; розширює її наступна задача хвилі.** Тут є рівно
-   * те, без чого адмінка не відкривається взагалі: роль і другий фактор.
+   * Тут є рівно те, без чого адмінка не відкривається взагалі: роль і другий
+   * фактор.
    */
   adminAccount: AdminAccount;
   /** Сторінка з уже пройденими **обома** кроками входу адміністратора. */
   signedInAdmin: Page;
+  /**
+   * **Модератор** із увімкненою 2FA — окремо від суперадміністратора.
+   *
+   * 🔴 Потрібен рівно для тверджень про те, чого модератор **не** бачить:
+   * кнопок полиці, ролі й перегляду вмісту. Роль тут не деталь налаштування, а
+   * предмет тесту, і підмінити її прапорцем у наявній фікстурі не можна —
+   * розкладка прав приїжджає з `readMe()`, тобто з бекенда, і перевіряти
+   * треба саме її.
+   */
+  moderatorAccount: AdminAccount;
+  /** Сторінка з уже пройденими обома кроками входу модератора. */
+  signedInModerator: Page;
 }
 
 interface WorkerFixtures {
@@ -60,6 +72,17 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 
   signedInAdmin: async ({ page, adminAccount }, use) => {
     await signInAsAdmin(page, adminAccount);
+    await use(page);
+  },
+
+  moderatorAccount: async ({}, use) => {
+    await use(await createAdminAccount("moderator", "e2e-moder"));
+  },
+
+  signedInModerator: async ({ page, moderatorAccount }, use) => {
+    // Вхід той самий двокроковий: 2FA вимагається від будь-якої адмінської
+    // ролі, а не лише від суперадміна.
+    await signInAsAdmin(page, moderatorAccount);
     await use(page);
   },
 

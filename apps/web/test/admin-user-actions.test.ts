@@ -11,6 +11,13 @@
  * модератора, і найтихіший спосіб її зламати — сховати блокування «про всяк
  * випадок» разом із ролями, бо обидві дії адмінські.
  *
+ * 🔴 **Перегляд вмісту перевіряється окремо від полиці й ролі**, хоч видимість
+ * у нього та сама. Ті дві — про права всередині сервісу, і найгірше, що
+ * станеться від помилки, — зайва відмова бекенда. Ця віддає **чужі особисті
+ * дані**, і помилка тут коштує зовсім іншого: модератор побачив би спосіб
+ * подивитися, що людина шукає. Тому твердження своє, з власною назвою, — щоб
+ * його не можна було зняти заодно з рештою.
+ *
  * ⚠️ Причина, з якої тут перевіряється чиста функція, а не компонент: умова
  * всередині JSX не перевіряється нічим, а `node --test` до React не ходить
  * (див. `test/resolve-alias.mjs`).
@@ -40,10 +47,20 @@ describe("Видимість дій над акаунтом", () => {
     assert.equal(availableActions(isSuperadmin("moderator")).block, true);
   });
 
-  test("суперадмін бачить усі три дії", () => {
+  test("суперадмін бачить усі чотири дії", () => {
     const actions = availableActions(isSuperadmin("superadmin"));
 
-    assert.deepEqual(actions, { block: true, plan: true, role: true });
+    // `deepEqual` по всьому об'єкту, а не по полях поодинці: нова дія в
+    // `AvailableActions` має **зламати** цей тест і потрапити сюди свідомо.
+    // Перевірка по полях мовчки пропустила б дію, показану всім.
+    assert.deepEqual(actions, { block: true, plan: true, role: true, viewContent: true });
+  });
+
+  test("модератор не бачить кнопки перегляду вмісту", () => {
+    // Найдорожче твердження файлу: решта дій, показаних помилково, дає зайву
+    // відмову бекенда, а ця — чужі пошукові запити на екрані в того, кому їх
+    // бачити не можна.
+    assert.equal(availableActions(isSuperadmin("moderator")).viewContent, false);
   });
 
   test("блокування доступне кожній ролі адміністрації", () => {
@@ -57,7 +74,17 @@ describe("Видимість дій над акаунтом", () => {
   test("прапорець, а не роль: розкладка ролей лишається в одному місці", () => {
     // Функція нічого не знає про назви ролей навмисно — інакше в застосунку
     // з'явився б другий словник прав, який мовчки розійшовся б з `roles.ts`.
-    assert.deepEqual(availableActions(true), { block: true, plan: true, role: true });
-    assert.deepEqual(availableActions(false), { block: true, plan: false, role: false });
+    assert.deepEqual(availableActions(true), {
+      block: true,
+      plan: true,
+      role: true,
+      viewContent: true,
+    });
+    assert.deepEqual(availableActions(false), {
+      block: true,
+      plan: false,
+      role: false,
+      viewContent: false,
+    });
   });
 });

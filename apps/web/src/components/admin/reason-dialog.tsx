@@ -18,15 +18,23 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { isReasonValid, type AdminActionResult } from "@/lib/admin/users-contract";
+import { isReasonValid, type AdminMaybeDataResult } from "@/lib/admin/users-contract";
 import { LOGIN_ROUTE } from "@/lib/routes";
 
 /**
  * Діалог адмінської дії з полем причини.
  *
- * Один компонент на всі чотири дії (блокування, розблокування, полиця, роль),
- * бо в них однакова форма розмови: підтвердити намір, пояснити навіщо,
- * побачити відмову, якщо правило не дозволяє.
+ * Один компонент на всі п'ять дій (блокування, розблокування, полиця, роль,
+ * перегляд вмісту), бо в них однакова форма розмови: підтвердити намір,
+ * пояснити навіщо, побачити відмову, якщо правило не дозволяє.
+ *
+ * ⚠️ **Успіх буває двох видів, і компонент розрізняє їх одним прапорцем.**
+ * Чотири дії щось **міняють**: після них правильно закрити діалог і попросити
+ * роутер перечитати сторінку — новий стан прийде з сервера. П'ята нічого не
+ * міняє, а **повертає** чужий вміст, і `router.refresh()` після неї змив би з
+ * екрана рівно те, заради чого її викликали (а повторний показ коштував би ще
+ * одного рядка в журналі). Тому дія, яка щось повертає, передає `onSuccess` і
+ * розпоряджається результатом сама.
  *
  * 🔴 **Причина — не формальність, і клієнт це підтверджує теж.** Для
  * блокування й видачі ролі бекенд відмовляє `422` на порожній причині
@@ -43,7 +51,7 @@ import { LOGIN_ROUTE } from "@/lib/routes";
  * (`_clean_reason()` у `app/services/admin_audit.py`), інакше рядок із самих
  * пробілів пройшов би кнопку й отримав 422.
  */
-export function ReasonDialog({
+export function ReasonDialog<T = void>({
   trigger,
   title,
   description,
@@ -55,6 +63,7 @@ export function ReasonDialog({
   destructive = false,
   extraFields,
   onConfirm,
+  onSuccess,
 }: {
   /**
    * Кнопка, що відкриває діалог.
@@ -78,7 +87,15 @@ export function ReasonDialog({
   destructive?: boolean;
   /** Поля, специфічні для дії (вибір полиці чи ролі). */
   extraFields?: ReactNode;
-  onConfirm: (reason: string) => Promise<AdminActionResult>;
+  onConfirm: (reason: string) => Promise<AdminMaybeDataResult<T>>;
+  /**
+   * Що зробити з результатом, якщо дія його повертає.
+   *
+   * Заданий `onSuccess` **скасовує** `router.refresh()`: див. докстрінг
+   * компонента. Не заданий — поводимося як раніше, тобто як дія, що змінює
+   * стан.
+   */
+  onSuccess?: (data: T) => void;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -110,6 +127,12 @@ export function ReasonDialog({
       setOpen(false);
       setReason("");
       toast.success(successMessage);
+      if (onSuccess && result.data !== undefined) {
+        // Дія повернула дані — показує їх викликач; перечитувати сторінку не
+        // можна, це змило б їх з екрана.
+        onSuccess(result.data);
+        return;
+      }
       // Картка й перелік перемальовуються серверним рендером: `revalidatePath`
       // у Server Action уже скинув їхній кеш, лишилося попросити роутер
       // перечитати сторінку.

@@ -1589,6 +1589,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/admin/users/{user_id}/content": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Подивитися вміст акаунта (лишає слід у журналі)
+     * @description Віддає **фільтри людини й оголошення, які вони знайшли**: назву, пошукові параметри, інтервал, стан і зріз найсвіжіших знахідок під кожним фільтром.
+     *
+     *     🔴 **Тільки для суперадміністратора.** Модератор отримує тут байт у байт ту саму відмову, що й сторонній: читати числа по чужому акаунту — щоденна робота підтримки, а дивитися, **що саме** людина шукає, — ні.
+     *
+     *     🔴 **Кожен успішний виклик лишає рядок `user_content_viewed`** із вашою поштою, часом і причиною. Причина **обов'язкова**: порожня — `422`, і вміст при цьому не віддається.
+     *
+     *     🔴 **Якщо запис у журнал не вдався, вміст не віддається** — запис і відповідь ідуть однією транзакцією. Це протилежно журналу входів, де збій запису не заважає дії: тут підзвітність важливіша за доступність.
+     *
+     *     **Чому `POST`, а не `GET`:** причина не має осідати в логах проксі та історії браузера, а результат не має віддаватися повторно з кешу без нового рядка в журналі. Розбір — у докстрінгу модуля.
+     *
+     *     Паролів, токенів, TOTP-секретів і кодів відновлення тут немає й бути не може: запити сервісу цих колонок не вибирають узагалі.
+     *
+     *     Неіснуючий `user_id` — `404`, але лише для суперадміністратора: решта впирається в `403` раніше, ніж маршрут піде в базу.
+     */
+    post: operations["view_user_content"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -2442,6 +2474,165 @@ export interface components {
        * @description Причина, якщо status=error
        */
       error?: string | null;
+    };
+    /**
+     * ContentFilterRead
+     * @description Фільтр людини разом зі зрізом його знахідок.
+     *
+     *     `params` — найчутливіше поле всієї відповіді: це буквально те, що людина
+     *     шукає. Воно ж і єдина причина, з якої перегляд вмісту буває корисним, — і
+     *     саме через нього маршрут вимагає пояснення.
+     */
+    ContentFilterRead: {
+      /**
+       * Id
+       * @description Ідентифікатор фільтра.
+       * @example 314
+       */
+      id: number;
+      /**
+       * Name
+       * @description Як людина назвала фільтр.
+       * @example iPhone у Києві
+       */
+      name: string;
+      /**
+       * Is Active
+       * @description Чи опитується фільтр зараз.
+       * @example true
+       */
+      is_active: boolean;
+      /**
+       * Params
+       * @description Пошукові параметри фільтра — те, що саме людина шукає.
+       * @example {
+       *       "price_to": 30000,
+       *       "query": "iphone 15"
+       *     }
+       */
+      params: {
+        [key: string]: unknown;
+      };
+      /**
+       * Check Interval Seconds
+       * @description Як часто опитується.
+       * @example 300
+       */
+      check_interval_seconds: number;
+      /**
+       * Created At
+       * Format: date-time
+       * @description Коли створено.
+       */
+      created_at: string;
+      /**
+       * Last Checked At
+       * @description Коли востаннє перевірявся.
+       */
+      last_checked_at?: string | null;
+      /**
+       * Listings Total
+       * @description Скільки **всього** оголошень знайшов цей фільтр. Може бути значно більшим за довжину `listings`: там лише зріз найсвіжіших.
+       * @example 143
+       */
+      listings_total: number;
+      /**
+       * Listings
+       * @description Зріз найсвіжіших знахідок цього фільтра, не більший за стелю сервісу.
+       */
+      listings: components["schemas"]["ContentListingRead"][];
+    };
+    /**
+     * ContentListingRead
+     * @description Оголошення, знайдене чужим фільтром, — у тому обсязі, який видно адміну.
+     *
+     *     Ні опису, ні координат, ні даних продавця, ні сирого `raw` від OLX: щоб
+     *     зрозуміти, що саме знаходить фільтр, вистачає заголовка, ціни, міста й
+     *     посилання. Решта — чужі персональні дані без питання, на яке вони
+     *     відповідають.
+     */
+    ContentListingRead: {
+      /**
+       * Id
+       * @description Ідентифікатор оголошення в нашій базі.
+       * @example 9012
+       */
+      id: number;
+      /**
+       * Olx Id
+       * @description Ідентифікатор на боці джерела.
+       * @example 812345678
+       */
+      olx_id: number;
+      /**
+       * Url
+       * @description Посилання на оголошення.
+       */
+      url: string;
+      /**
+       * Title
+       * @description Заголовок.
+       * @example iPhone 15 Pro 256Gb
+       */
+      title: string;
+      /**
+       * Price
+       * @description Ціна, якщо вказана.
+       */
+      price?: string | null;
+      /**
+       * Currency
+       * @description Валюта ціни.
+       * @example UAH
+       */
+      currency?: string | null;
+      /**
+       * City Name
+       * @description Місто.
+       * @example Київ
+       */
+      city_name?: string | null;
+      /**
+       * Status
+       * @description Стан оголошення.
+       * @example active
+       */
+      status: string;
+      /**
+       * Published At
+       * @description Коли опубліковано.
+       */
+      published_at?: string | null;
+      /**
+       * Matched At
+       * Format: date-time
+       * @description Коли цей фільтр його знайшов.
+       */
+      matched_at: string;
+    };
+    /**
+     * ContentViewRequest
+     * @description Тіло перегляду вмісту: сама причина, і вона **обов'язкова**.
+     *
+     *     🔴 **Причина їде в тілі, а не в query, і саме тому маршрут — `POST`.**
+     *     `GET /admin/users/{id}/content?reason=...` виглядав би природніше для
+     *     читання, але текст причини потрапив би в лог зворотного проксі, в історію
+     *     браузера й у `Referer` наступного запиту — тобто пояснення, навіщо
+     *     дивилися чужі дані, розтеклося б по трьох місцях, жодне з яких не є
+     *     журналом. Тіло `POST` не логується й не кешується.
+     *
+     *     Форма — та сама, що в `BlockRequest`: `min_length=1` і спільна стеля
+     *     `REASON_MAX_LENGTH`. Схема тут перший рубіж, сервіс журналу
+     *     (`REASON_REQUIRED` в `app/services/admin_audit.py`) — останній; причину з
+     *     самих пробілів зріже саме він, і 422 прийде звідти.
+     */
+    ContentViewRequest: {
+      /**
+       * Reason
+       * @description Навіщо дивимося чужий вміст. **Обов'язкова**: цей перегляд лишає рядок у журналі з вашим ім'ям і цією причиною, і саме її прочитає людина, чиї дані ви відкрили.
+       * @example Скарга на шахрайські оголошення, звернення #2117
+       */
+      reason: string;
     };
     /**
      * Currency
@@ -5421,6 +5612,41 @@ export interface components {
       notifications_last_day: number;
       /** @description Створене навантаження за останню добу. */
       load: components["schemas"]["UserLoadRead"];
+    };
+    /**
+     * UserContentPage
+     * @description Вміст чужого акаунта. Кожна така відповідь **уже** залишила рядок `user_content_viewed` у журналі — див. опис маршруту.
+     */
+    UserContentPage: {
+      /**
+       * Filters
+       * @description Фільтри людини, найновіші згори.
+       */
+      filters: components["schemas"]["ContentFilterRead"][];
+      /**
+       * Total
+       * @description Скільки всього фільтрів у цієї людини.
+       * @example 7
+       */
+      total: number;
+      /**
+       * Limit
+       * @description Скільки просили.
+       * @example 20
+       */
+      limit: number;
+      /**
+       * Offset
+       * @description Скільки пропустили.
+       * @example 0
+       */
+      offset: number;
+      /**
+       * Has More
+       * @description Чи є ще фільтри далі.
+       * @example false
+       */
+      has_more: boolean;
     };
     /**
      * UserLoadRead
@@ -11134,6 +11360,112 @@ export interface operations {
            *       "error": {
            *         "code": "email_not_verified",
            *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  view_user_content: {
+    parameters: {
+      query?: {
+        /** @description Скільки фільтрів повернути. */
+        limit?: number;
+        /** @description Скільки фільтрів пропустити. */
+        offset?: number;
+      };
+      header?: never;
+      path: {
+        /** @description Чий вміст дивимося */
+        user_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ContentViewRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UserContentPage"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
            *       }
            *     }
            */

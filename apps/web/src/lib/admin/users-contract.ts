@@ -24,6 +24,28 @@ export interface AdminActionFailure {
 export type AdminActionResult = { ok: true } | AdminActionFailure;
 
 /**
+ * Результат дії, яка не лише міняє стан, а й **щось повертає**.
+ *
+ * Потрібен рівно одному сценарію — перегляду вмісту акаунта. Решта адмінських
+ * дій відповідає «вийшло / не вийшло», і домальовувати їм порожнє поле `data`
+ * заради однієї несхожої дії означало б зробити типовий випадок гіршим заради
+ * винятку. Форма невдачі при цьому спільна (`AdminActionFailure`), тож діалог
+ * показує відмову однаково, що б дія не повертала.
+ */
+export type AdminDataResult<T> = { ok: true; data: T } | AdminActionFailure;
+
+/**
+ * Результат дії у вигляді, який приймає діалог, — з даними або без них.
+ *
+ * `AdminActionResult` тут **підтип**, а не окрема гілка: чотири дії, що нічого
+ * не повертають, лишаються написаними як були (`{ ok: true }`), і додавати їм
+ * `data: undefined` заради спільного типу не довелося. `T` для них виводиться
+ * в `void`, а `data?` робить його необов'язковим — тобто узагальнення нічого
+ * не коштувало наявним викликам.
+ */
+export type AdminMaybeDataResult<T> = { ok: true; data?: T } | AdminActionFailure;
+
+/**
  * Чи придатна причина для дії, яка її вимагає.
  *
  * 🔴 **Планка та сама, що на бекенді, — непорожній рядок, і не більше.**
@@ -78,6 +100,17 @@ export interface AvailableActions {
   plan: boolean;
   /** Видача ролі — тільки суперадмін. */
   role: boolean;
+  /**
+   * Перегляд вмісту акаунта — **тільки суперадмін**.
+   *
+   * 🔴 Не «доступно з обмеженнями», а не показується модератору взагалі: це
+   * єдина дія адмінки, яка віддає чужі дані, і бачити її в переліку означало
+   * б знати, що такий спосіб існує. Модератор працює з числами, і розділ має
+   * виглядати так, ніби іншого шляху немає — бо для нього його справді немає
+   * (`POST /admin/users/{id}/content` віддасть йому той самий `403`, що й
+   * сторонньому).
+   */
+  viewContent: boolean;
 }
 
 /**
@@ -87,5 +120,5 @@ export interface AvailableActions {
  *   тут розійшовся б із першим мовчки.
  */
 export function availableActions(isSuperadmin: boolean): AvailableActions {
-  return { block: true, plan: isSuperadmin, role: isSuperadmin };
+  return { block: true, plan: isSuperadmin, role: isSuperadmin, viewContent: isSuperadmin };
 }
