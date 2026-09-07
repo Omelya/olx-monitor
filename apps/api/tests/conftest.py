@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -41,7 +42,7 @@ from alembic.config import Config
 from fakeredis.aioredis import FakeRedis
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
-from sqlalchemy import Connection, text, update
+from sqlalchemy import Connection, event, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app.api.deps import get_mail_transport, get_webhook_transport, get_webpush_transport
@@ -340,6 +341,68 @@ async def create_user_with_tokens(
     """
     await register_user(client, email, password, verified=verified)
     return await login_user(client, email, password)
+
+
+class QueryCounter:
+    """Лічильник SQL-запитів у межах блоку `with`. Доказова база анти-N+1.
+
+    🔴 **Потрібен, бо «немає N+1» неможливо перевірити твердженням про
+    результат.** Маршрут із п'ятьма підзапитами на рядок віддає рівно ті самі
+    числа, що й маршрут із п'ятьма груповими запитами; різниця видна лише в
+    тому, скільки разів код сходив у базу. Тому єдиний спосіб зафіксувати цю
+    властивість — лічити запити, а єдиний спосіб довести, що вона не зникне, —
+    порівняти два прогони з різним розміром сторінки.
+
+    Слухач вішається на `sync_engine` конкретного з'єднання, а не на клас
+    `Engine` глобально: тести бігають в одній сесії pytest, і глобальний
+    слухач лічив би чужі запити з паралельних фікстур.
+
+    ⚠️ Лічаться **всі** оператори, включно з `SAVEPOINT`/`RELEASE`, які
+    породжує `join_transaction_mode="create_savepoint"` (див. докстрінг модуля).
+    Це навмисно: тест порівнює **дві** цифри між собою, а не звіряє одну з
+    константою, тож стала домішка скорочується й не робить перевірку крихкою.
+    """
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    @property
+    def count(self) -> int:
+        return len(self.statements)
+
+
+@contextmanager
+def count_queries(session: AsyncSession) -> Iterator[QueryCounter]:
+    """Порахувати запити, які пройдуть через з'єднання цієї сесії.
+
+    Сесію передають, а не engine, рівно тому, що застосунок під тестом ходить
+    у базу **тією самою** сесією (її підставляє фікстура `client`), — тож
+    лічильник бачить запити HTTP-маршруту, а не лише ті, що тест зробив сам.
+    """
+    counter = QueryCounter()
+    # Сесія тесту прив'язана до з'єднання (див. фікстуру `db_session`), і
+    # `get_bind().engine` віддає вже **синхронний** `Engine` — той самий, у
+    # який стріляє asyncpg під капотом. У випадку прив'язки до `AsyncEngine`
+    # потрібен його `.sync_engine`; підтримуються обидва, щоб хелпер не
+    # ламався від зміни в обв'язці фікстур.
+    bind = session.get_bind().engine
+    engine = getattr(bind, "sync_engine", bind)
+
+    def before_cursor_execute(
+        conn: object,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: object,
+        executemany: bool,
+    ) -> None:
+        counter.statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before_cursor_execute)
+    try:
+        yield counter
+    finally:
+        event.remove(engine, "before_cursor_execute", before_cursor_execute)
 
 
 def error_code(response: object) -> str:
