@@ -1550,6 +1550,45 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/admin/suspicious": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Підозрілі акаунти: скор, підстави й кластери пов'язаних
+     * @description Перелік акаунтів, які **варто подивитися**, найвищий скор згори — разом із поясненням, чому кожен туди потрапив.
+     *
+     *     🔴 **Сервіс за цим переліком НІЧОГО не робить автоматично.** Ні бану, ні сповільнення, ні зниження полиці: скор — це «наскільки варто подивитися», а не «наскільки винен». Єдина дія лишається ручною — `POST /admin/users/{user_id}/block`, і вона вимагає причини.
+     *
+     *     🔴 **Кожен рядок несе `signals` — підстави з цифрами, а не голий скор.** Це зроблено, щоб з висновком можна було **не погодитися**: «3 акаунти з підмережі 203.0.113.0/24 за 24 год» перевіряється й спростовується, «скор 40» — ні.
+     *
+     *     **Чотири сигнали й межі кожного:**
+     *
+     *     1. `shared_ip` — кілька акаунтів з однієї адреси або підмережі (/24 для IPv4, /64 для IPv6). ⚠️ **Найслабший сигнал переліку.** NAT провайдера, корпоративна мережа, гуртожиток, кав'ярня і звичайна сім'я — це чесні люди з однією адресою, і їх у будь-якому сервісі більше, ніж шахраїв. Сам по собі цей сигнал підставою для дій **не є**.
+     *     2. `email_alias` — кілька акаунтів зводяться до однієї скриньки. Знімається `+alias` (поширено скрізь) і крапки — ⚠️ **лише на Gmail**, бо на власному домені `i.van@` та `ivan@` це дві різні людини. Найсильніший сигнал: спільна скринька це факт, а не збіг.
+     *     3. `registration_burst` — сплеск реєстрацій з адреси/підмережі за вікно. ⚠️ Спільний офіс у день запуску виглядає так само.
+     *     4. `abuse_burst` — сплеск відмов (429 і невдалі входи) від акаунта або з адреси. Це і є «спроби ддосити». ⚠️ Так само виглядає зламаний клієнт зі старим паролем — і, що важливо, так само виглядає **жертва** чужого перебору.
+     *
+     *     **Кластер** — акаунти, пов'язані з цим **прямим** спільним ключем. Транзитивних ланцюжків («A і B ділять одну мережу, B і C — іншу») він навмисно не будує: на спільних підмережах такі ланцюжки зливаються в один «кластер» на пів бази й перестають щось означати. `cluster` обрізаний до `ANTIFRAUD_MAX_CLUSTER_SIZE`, `cluster_size` — повний.
+     *
+     *     ⚠️ **IP тут показується** — єдине місце адмінки, де так. Без адреси пояснення не має сенсу, і саме заради цього власник дозволив зберігати IP у сирому вигляді; ціна рішення — ретеншен `auth_events` у 90 днів.
+     *
+     *     **Порожня відповідь — нормальна.** Ні подій у вікні, ні спрацювань порогів — це `200` з порожнім `items`, а не помилка.
+     *
+     *     Доступ — **модератор або суперадмін**, обов'язково з увімкненою 2FA. Адміністратор без другого фактора отримує `403 admin_mfa_required`, усі інші — `403 admin_required`.
+     */
+    get: operations["read_suspicious"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -1798,6 +1837,44 @@ export interface components {
       ip?: string | null;
     };
     /**
+     * AdminOverviewRead
+     * @description Знімок навантаження на сервіс: чотири групи, два джерела, одне вікно.
+     */
+    AdminOverviewRead: {
+      /**
+       * Window Hours
+       * @description За скільки останніх годин пораховано групу `polling`. Може відрізнятися від запитаного: значення поза дозволеним діапазоном підтягується до межі, а не відхиляється помилкою.
+       * @example 24
+       */
+      window_hours: number;
+      /**
+       * Window Start
+       * Format: date-time
+       * @description Початок вікна (UTC) — щоб клієнт не перераховував його з годин самотужки.
+       */
+      window_start: string;
+      /**
+       * Window End
+       * Format: date-time
+       * @description Кінець вікна (UTC): мить, на яку зібрано знімок.
+       */
+      window_end: string;
+      /** @description Що відбувалося за вікно: походи, їхні результати й ціна в запитах до OLX. */
+      polling: components["schemas"]["PollingOverviewRead"];
+      /** @description Вердикт сторожа частки успішних. `null` — вердикту ще (чи вже) немає: свіжий стенд, де перевірка не встигла відпрацювати, або недоступний Redis. **Це не помилка й не «все погано»** — просто висновку немає. */
+      health: components["schemas"]["PollHealthRead"] | null;
+      /**
+       * Health Stale
+       * @description Чи вердикт протух — тобто чи сторож іще живий. `true` означає, що `health` описує минуле й довіряти йому не варто. `null` разом із `health`.
+       * @example false
+       */
+      health_stale: boolean | null;
+      /** @description Стеля одночасних запитів до OLX і те, як вона зайнята зараз. */
+      olx: components["schemas"]["OlxOverviewRead"];
+      /** @description Скільки роботи чекає просто зараз. */
+      queue: components["schemas"]["QueueOverviewRead"];
+    };
+    /**
      * AdminUserCard
      * @description Картка одного акаунта: те саме, що в переліку, плюс подробиці.
      *
@@ -1981,44 +2058,6 @@ export interface components {
       created_at: string;
       /** @description Числа по акаунту. */
       aggregates: components["schemas"]["UserAggregatesRead"];
-    };
-    /**
-     * AdminOverviewRead
-     * @description Знімок навантаження на сервіс: чотири групи, два джерела, одне вікно.
-     */
-    AdminOverviewRead: {
-      /**
-       * Window Hours
-       * @description За скільки останніх годин пораховано групу `polling`. Може відрізнятися від запитаного: значення поза дозволеним діапазоном підтягується до межі, а не відхиляється помилкою.
-       * @example 24
-       */
-      window_hours: number;
-      /**
-       * Window Start
-       * Format: date-time
-       * @description Початок вікна (UTC) — щоб клієнт не перераховував його з годин самотужки.
-       */
-      window_start: string;
-      /**
-       * Window End
-       * Format: date-time
-       * @description Кінець вікна (UTC): мить, на яку зібрано знімок.
-       */
-      window_end: string;
-      /** @description Що відбувалося за вікно: походи, їхні результати й ціна в запитах до OLX. */
-      polling: components["schemas"]["PollingOverviewRead"];
-      /** @description Вердикт сторожа частки успішних. `null` — вердикту ще (чи вже) немає: свіжий стенд, де перевірка не встигла відпрацювати, або недоступний Redis. **Це не помилка й не «все погано»** — просто висновку немає. */
-      health: components["schemas"]["PollHealthRead"] | null;
-      /**
-       * Health Stale
-       * @description Чи вердикт протух — тобто чи сторож іще живий. `true` означає, що `health` описує минуле й довіряти йому не варто. `null` разом із `health`.
-       * @example false
-       */
-      health_stale: boolean | null;
-      /** @description Стеля одночасних запитів до OLX і те, як вона зайнята зараз. */
-      olx: components["schemas"]["OlxOverviewRead"];
-      /** @description Скільки роботи чекає просто зараз. */
-      queue: components["schemas"]["QueueOverviewRead"];
     };
     /**
      * BenchmarkVerdict
@@ -5060,6 +5099,196 @@ export interface components {
      * @enum {string}
      */
     SortBy: "created_at:desc" | "filter_float_price:asc" | "filter_float_price:desc";
+    /**
+     * SuspiciousAccountRead
+     * @description Рядок переліку: акаунт, скор, підстави й кластер пов'язаних.
+     *
+     *     Полів акаунта тут навмисно **менше**, ніж у `AdminUserRead`: ні полиці, ні
+     *     агрегатів навантаження, ні лічильників. Цей екран відповідає на одне
+     *     питання — «чому цей акаунт тут», — а решту про людину показує її картка
+     *     (`GET /admin/users/{id}`), куди адміністратор перейде свідомо.
+     * @example {
+     *       "cluster": [
+     *         41,
+     *         42,
+     *         43
+     *       ],
+     *       "cluster_size": 3,
+     *       "created_at": "2026-09-06T10:00:00Z",
+     *       "email": "ivan+2@gmail.com",
+     *       "is_active": true,
+     *       "last_ip": "203.0.113.7",
+     *       "last_seen_at": "2026-09-07T09:12:00Z",
+     *       "score": 50,
+     *       "signals": [],
+     *       "user_id": 42
+     *     }
+     */
+    SuspiciousAccountRead: {
+      /**
+       * User Id
+       * @description Ідентифікатор акаунта.
+       * @example 42
+       */
+      user_id: number;
+      /**
+       * Email
+       * @description Пошта акаунта — так, як вона в базі.
+       */
+      email: string;
+      /**
+       * Is Active
+       * @description `false` — акаунт уже заблоковано. Тут це головне поле дії: заблокований у переліку означає, що з ним уже розібралися.
+       * @example true
+       */
+      is_active: boolean;
+      /**
+       * Created At
+       * Format: date-time
+       * @description Коли акаунт зареєстровано.
+       */
+      created_at: string;
+      /**
+       * Score
+       * @description Сума ваг спрацьованих сигналів. 🔴 Читати як «наскільки варто подивитися», а не «наскільки винен»: жодних автоматичних дій за цим числом сервіс не робить і робити не буде.
+       * @example 50
+       */
+      score: number;
+      /**
+       * Signals
+       * @description 🔴 Чому саме цей акаунт тут — перелік підстав із цифрами. **Ніколи не порожній**: рядок без підстав у цей перелік не потрапляє.
+       */
+      signals: components["schemas"]["SuspiciousSignalRead"][];
+      /**
+       * Cluster
+       * @description Акаунти, пов'язані з цим прямим спільним ключем (підмережа або нормалізована пошта), включно з ним самим. Обрізаний до `ANTIFRAUD_MAX_CLUSTER_SIZE` — повний розмір у `cluster_size`.
+       * @example [
+       *       41,
+       *       42,
+       *       43
+       *     ]
+       */
+      cluster: number[];
+      /**
+       * Cluster Size
+       * @description Повний розмір кластера, **не обрізаний**. Якщо він більший за довжину `cluster` — решту не показано, а не «немає».
+       * @example 3
+       */
+      cluster_size: number;
+      /**
+       * Last Ip
+       * @description Остання адреса, з якої акаунт щось робив у вікні. ⚠️ Єдине місце адмінки, де IP показується, — без нього пояснення не має сенсу. `null`, якщо у вікні від акаунта не було подій з розпізнаною адресою.
+       * @example 203.0.113.7
+       */
+      last_ip: string | null;
+      /**
+       * Last Seen At
+       * @description Коли акаунт востаннє щось робив у межах вікна.
+       */
+      last_seen_at: string | null;
+    };
+    /**
+     * SuspiciousPageRead
+     * @description Сторінка переліку. Конверт із `total` — наскрізна конвенція проєкту.
+     *
+     *     `window_hours` повертається назад навмисно: параметр підрізається стелею
+     *     (`ANTIFRAUD_MAX_WINDOW_HOURS`), і без відповіді про фактичне вікно клієнт
+     *     підписав би графік числом, якого сервер не використовував.
+     * @example {
+     *       "has_more": false,
+     *       "items": [],
+     *       "limit": 20,
+     *       "offset": 0,
+     *       "total": 0,
+     *       "window_hours": 24
+     *     }
+     */
+    SuspiciousPageRead: {
+      /**
+       * Items
+       * @description Акаунти, найвищий скор згори. Порожній перелік — нормальна відповідь.
+       */
+      items: components["schemas"]["SuspiciousAccountRead"][];
+      /**
+       * Total
+       * @description Скільки всього акаунтів має хоч один сигнал.
+       * @example 7
+       */
+      total: number;
+      /**
+       * Limit
+       * @description Скільки просили.
+       * @example 20
+       */
+      limit: number;
+      /**
+       * Offset
+       * @description Скільки пропустили.
+       * @example 0
+       */
+      offset: number;
+      /**
+       * Has More
+       * @description Чи є ще рядки далі.
+       * @example false
+       */
+      has_more: boolean;
+      /**
+       * Window Hours
+       * @description Вікно, за яким **фактично** рахували (уже після стелі).
+       * @example 24
+       */
+      window_hours: number;
+    };
+    /**
+     * SuspiciousSignalRead
+     * @description Одна підстава: що спрацювало, скільки важить і чому саме так.
+     *
+     *     Три поля різного призначення, і жодне не замінює інші. `code` читає
+     *     машина (фронт обирає іконку й формулювання), `detail` читає людина,
+     *     `evidence` дає цифри, які можна перевірити самостійно — не повіривши ні
+     *     коду, ні тексту.
+     * @example {
+     *       "code": "shared_ip",
+     *       "detail": "3 акаунти із підмережі 203.0.113.0/24 за 24 год. ⚠️ …",
+     *       "evidence": {
+     *         "accounts": 3,
+     *         "subnet": "203.0.113.0/24"
+     *       },
+     *       "weight": 10
+     *     }
+     */
+    SuspiciousSignalRead: {
+      /**
+       * Code
+       * @description Стабільний код сигналу: `shared_ip`, `email_alias`, `registration_burst`, `abuse_burst`. Текст пояснення можна переписати, код — ні.
+       * @example shared_ip
+       */
+      code: string;
+      /**
+       * Weight
+       * @description Скільки цей сигнал додав до скора. Береться з налаштувань.
+       * @example 10
+       */
+      weight: number;
+      /**
+       * Detail
+       * @description 🔴 Пояснення для людини, з цифрами й **із названими межами сигналу**. Саме за ним адміністратор може не погодитися з висновком.
+       */
+      detail: string;
+      /**
+       * Evidence
+       * @description Цифри, з яких зроблено висновок: поріг, підрахунок, вікно, ключ (підмережа або нормалізована пошта). Щоб перевірити висновок, а не повірити йому.
+       * @example {
+       *       "accounts": 3,
+       *       "subnet": "203.0.113.0/24",
+       *       "threshold": 3
+       *     }
+       */
+      evidence: {
+        [key: string]: unknown;
+      };
+    };
     /**
      * TelegramLinkRead
      * @description Відповідь `POST /channels/telegram/link-token`.
@@ -10188,86 +10417,6 @@ export interface operations {
       };
     };
   };
-  read_overview: {
-    parameters: {
-      query?: {
-        /** @description За скільки останніх годин рахувати групу `polling`. Дефолт — доба: на ній видно і нічний спад, і ранковий пік, тоді як коротше вікно показує фазу, а не картину. Стеля — тиждень: сліди походів довше не зберігаються, тож ширше вікно однаково не додало б даних. Групи `health`, `olx` і `queue` описують **поточну мить** і від цього параметра не залежать. */
-        window_hours?: number;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["AdminOverviewRead"];
-        };
-      };
-      /** @description Токен відсутній, прострочений або відкликаний */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          /**
-           * @example {
-           *       "error": {
-           *         "code": "unauthorized",
-           *         "message": "Токен недійсний або прострочений"
-           *       }
-           *     }
-           */
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          /**
-           * @example {
-           *       "error": {
-           *         "code": "email_not_verified",
-           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
-           *       }
-           *     }
-           */
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          /**
-           * @example {
-           *       "error": {
-           *         "code": "validation_error",
-           *         "message": "Дані не пройшли валідацію",
-           *         "details": [
-           *           {
-           *             "field": "params",
-           *             "message": "price_from не може бути більшим за price_to"
-           *           }
-           *         ]
-           *       }
-           *     }
-           */
-          "application/json": components["schemas"]["ErrorResponse"];
-        };
-      };
-    };
-  };
   get_user: {
     parameters: {
       query?: never;
@@ -10821,6 +10970,170 @@ export interface operations {
            *       "error": {
            *         "code": "filter_not_found",
            *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_overview: {
+    parameters: {
+      query?: {
+        /** @description За скільки останніх годин рахувати групу `polling`. Дефолт — доба: на ній видно і нічний спад, і ранковий пік, тоді як коротше вікно показує фазу, а не картину. Стеля — тиждень: сліди походів довше не зберігаються, тож ширше вікно однаково не додало б даних. Групи `health`, `olx` і `queue` описують **поточну мить** і від цього параметра не залежать. */
+        window_hours?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminOverviewRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_suspicious: {
+    parameters: {
+      query?: {
+        /** @description За скільки останніх годин рахувати сигнали. Дефолт — `ANTIFRAUD_WINDOW_HOURS` (24 год): усі чотири сигнали є **сплесками**, а ширше вікно розмиває сплеск у фон і робить детект тим гіршим, чим довше живе сервіс. Стеля — 168 год. */
+        window_hours?: number | null;
+        /** @description Скільки рядків повернути. */
+        limit?: number;
+        /** @description Скільки рядків пропустити. */
+        offset?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SuspiciousPageRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
            *       }
            *     }
            */
