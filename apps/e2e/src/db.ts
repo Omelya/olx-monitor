@@ -613,3 +613,31 @@ export async function seedWatch(seed: SeedWatch): Promise<number> {
     client.release();
   }
 }
+
+/**
+ * Виставити роль напряму в базі — мінімальна заміна `scripts/grant_role.py`.
+ *
+ * 🔴 **Через API це зробити неможливо, і саме тому тут UPDATE.** Роль видає
+ * `POST /admin/users/{id}/role`, до якого має дійти вже наявний суперадмін із
+ * увімкненою 2FA, — тобто щоб завести першого адміністратора, потрібен
+ * адміністратор. Те саме коло розриває й сам сервіс: `scripts/grant_role.py`
+ * навмисно обходить правила `app/services/roles.py`. Тест робить те саме
+ * одним запитом замість запуску скрипта в чужому контейнері.
+ *
+ * ⚠️ **Журналу від цього не з'являється**, і це правильно: `admin_audit_log`
+ * веде дії **адміністраторів**, а тут ролі ще ні в кого немає. Тест, який
+ * перевіряє журнал, має спиратися на дії, зроблені через UI, а не на цю
+ * підготовку.
+ */
+export async function grantRole(
+  email: string,
+  role: "user" | "moderator" | "superadmin",
+): Promise<void> {
+  const result = await db().query("UPDATE users SET role = $2 WHERE email = $1", [
+    email.toLowerCase(),
+    role,
+  ]);
+  if (result.rowCount !== 1) {
+    throw new Error(`роль ${role} не виставлено: акаунта ${email} немає`);
+  }
+}

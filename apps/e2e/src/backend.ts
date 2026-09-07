@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import { verifyAccountEmail, type WatchStatus } from "./db";
+import { grantRole, verifyAccountEmail, type WatchStatus } from "./db";
+import { nextTotp, totp } from "./totp";
 
 /**
  * Прямий клієнт до API — те, чим тести **готують** собі дані.
@@ -245,4 +246,64 @@ export interface ChannelRecord {
 /** Список своїх каналів, найновіші згори. */
 export async function listChannels(account: Account): Promise<ChannelRecord[]> {
   return call<ChannelRecord[]>("/channels", { token: account.tokens.access_token });
+}
+
+/**
+ * Адміністратор із увімкненою 2FA — те, без чого адмінка не відкривається.
+ *
+ * ⚠️ **Мінімальна версія фікстури.** Її розширюватиме наступна задача хвилі
+ * (повна e2e-фікстура адміна); тут зроблено рівно те, без чого не працює
+ * жоден адмінський сценарій.
+ *
+ * Три кроки, і кожен обов'язковий:
+ *
+ * 1. **Роль** — прямим UPDATE (`grantRole`), бо через API її видає лише вже
+ *    наявний суперадмін: щоб завести першого, потрібен перший. Те саме коло
+ *    розриває й `scripts/grant_role.py` на бекенді.
+ * 2. **2FA** — справжнім шляхом через API (`/me/mfa/setup` + `/confirm`), а не
+ *    записом у базу: секрет там лежить **зашифрованим**, і підкласти його
+ *    руками означало б повторити схему шифрування бекенда в тестах, де вона
+ *    мовчки розійдеться з першою ж зміною ключа.
+ * 3. **Підтверджена пошта** — уже робить `createAccount()`.
+ *
+ * 🔴 **Без 2FA бекенд віддасть `403 admin_mfa_required` на кожен адмінський
+ * маршрут**, і тест побачить екран-гейт замість розділу, який перевіряє.
+ *
+ * ⚠️ **Токени в поверненому `Account` — від входу ДО ввімкнення 2FA**, і вони
+ * лишаються робочими: увімкнення другого фактора наявні сесії не відкликає.
+ * Для запитів до API з тесту цього досить; вхід у браузері — це вже два кроки
+ * (див. `signInAsAdmin` у `fixtures.ts`).
+ */
+export interface AdminAccount extends Account {
+  /** Секрет TOTP — тест грає ним роль застосунку-автентифікатора. */
+  totpSecret: string;
+  /** Код, витрачений на підтвердження підключення: удруге він не спрацює. */
+  usedCode: string;
+  role: "moderator" | "superadmin";
+}
+
+export async function createAdminAccount(
+  role: "moderator" | "superadmin" = "superadmin",
+  prefix = "e2e-admin",
+): Promise<AdminAccount> {
+  const account = await createAccount(prefix);
+  await grantRole(account.email, role);
+
+  const setup = await call<{ secret: string; provisioning_uri: string }>("/me/mfa/setup", {
+    method: "POST",
+    token: account.tokens.access_token,
+  });
+  const usedCode = totp(setup.secret);
+  await call<unknown>("/me/mfa/confirm", {
+    method: "POST",
+    token: account.tokens.access_token,
+    body: JSON.stringify({ code: usedCode }),
+  });
+
+  return { ...account, totpSecret: setup.secret, usedCode, role };
+}
+
+/** Наступний код TOTP, гарантовано не той, що вже витрачений. */
+export function freshTotp(secret: string, used: string): string {
+  return nextTotp(secret, used);
 }
