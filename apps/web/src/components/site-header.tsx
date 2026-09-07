@@ -4,6 +4,8 @@ import Link from "next/link";
 import { HeaderNav } from "@/components/header-nav";
 import { LogoutButton } from "@/components/logout-button";
 import { ThemeToggle } from "@/components/theme-toggle";
+import type { UserRole } from "@/lib/api/types";
+import { isModerator } from "@/lib/auth/roles";
 import { FILTERS_ROUTE } from "@/lib/routes";
 
 /**
@@ -35,8 +37,18 @@ import { FILTERS_ROUTE } from "@/lib/routes";
  *
  * Ховати саме пошту (а не підписи) — бо підписи потрібні щоразу, коли треба
  * кудись перейти, а власна адреса — одноразова довідка «під ким я зайшов».
+ *
+ * 🔴 **`role` вирішує лише те, чи показувати пункт «Адмінка».** Звичайний
+ * користувач не має бачити навіть натяку на її існування — інакше посилання
+ * саме по собі стає повідомленням «адмінка є, спробуй зайти». Це та сама
+ * картина, яку тримає `notFound()` у `(admin)/layout.tsx`: для того, хто не
+ * адмін, адмінки в сервісі немає ніде — ні в шапці, ні за адресою.
+ *
+ * ⚠️ Прапорець тут — **підказка інтерфейсу, а не дозвіл**: доступ стереже
+ * серверний layout, і сховане посилання нічого не захищає само по собі. Воно
+ * лише прибирає з очей те, чого людині все одно не відкриють.
  */
-export function SiteHeader({ email }: { email?: string }) {
+export function SiteHeader({ email, role }: { email?: string; role?: UserRole }) {
   return (
     <header className="bg-background/80 sticky top-0 z-40 border-b backdrop-blur">
       <div className="mx-auto flex h-14 max-w-3xl items-center gap-2 px-4">
@@ -55,7 +67,7 @@ export function SiteHeader({ email }: { email?: string }) {
             {email}
           </span>
         ) : null}
-        <HeaderNav />
+        <HeaderNav admin={isModerator(role)} />
         <ThemeToggle />
         <LogoutButton />
       </div>

@@ -25,14 +25,26 @@ import type { UserRole } from "@/lib/api/types";
 /**
  * Ролі, яким видно адмінку: читання метрик і модерація.
  *
- * `Set<UserRole>`, а не масив із `satisfies`: перевірка тут — це `has()`, і
- * від структури потрібна саме належність. Тип елемента лишається `UserRole`,
- * тож помилка в написанні ролі ламає збірку.
+ * 🔴 **`Record<UserRole, boolean>`, а не масив із `satisfies` і не `Set`.**
+ * Обидві альтернативи перевіряють лише те, що вже написане, — що кожен
+ * елемент **належить** `UserRole`, — і мовчать про пропущеного члена. Нова
+ * роль на бекенді проїхала б повз збірку, а людина з нею просто не побачила б
+ * адмінки: тихо й без жодної помилки. `Record` вимагає ключ на кожного члена
+ * об'єднання, тож поява ролі в схемі ламає `tsc` доти, доки хтось свідомо не
+ * впише, що їй дозволено. Перелік має бути **повним**, а не лише правильним.
  */
-const MODERATOR_ROLES: ReadonlySet<UserRole> = new Set<UserRole>(["moderator", "superadmin"]);
+const MODERATOR_ROLES: Record<UserRole, boolean> = {
+  user: false,
+  moderator: true,
+  superadmin: true,
+};
 
 /** Ролі з повними правами: зміна полиці, видача ролей, перегляд чужих даних. */
-const SUPERADMIN_ROLES: ReadonlySet<UserRole> = new Set<UserRole>(["superadmin"]);
+const SUPERADMIN_ROLES: Record<UserRole, boolean> = {
+  user: false,
+  moderator: false,
+  superadmin: true,
+};
 
 /**
  * Чи має людина **хоч якісь** підвищені права — тобто чи пускати її в адмінку.
@@ -48,7 +60,7 @@ const SUPERADMIN_ROLES: ReadonlySet<UserRole> = new Set<UserRole>(["superadmin"]
  * Роль fail-**closed**, як і на бекенді (див. `DEFAULT_ROLE`).
  */
 export function isModerator(role: UserRole | undefined): boolean {
-  return role !== undefined && MODERATOR_ROLES.has(role);
+  return role !== undefined && MODERATOR_ROLES[role];
 }
 
 /**
@@ -61,5 +73,5 @@ export function isModerator(role: UserRole | undefined): boolean {
  * них не з'явилася потім у вигляді порівняння рядків на місці.
  */
 export function isSuperadmin(role: UserRole | undefined): boolean {
-  return role !== undefined && SUPERADMIN_ROLES.has(role);
+  return role !== undefined && SUPERADMIN_ROLES[role];
 }

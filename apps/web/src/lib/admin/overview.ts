@@ -74,7 +74,15 @@ export const MAX_WINDOW_HOURS = 168;
  * на бекенді: воно є, але кнопка перемикача має підсвітитися ще до відповіді.
  */
 export function parseWindowHours(raw: string | string[] | undefined): number {
-  const value = Number(Array.isArray(raw) ? raw[0] : raw);
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  // ⚠️ Порожній рядок відсіюється **до** `Number()`, бо `Number("")` — це `0`,
+  // а не `NaN`. Без цього рядка `?window_hours=` (параметр є, значення немає)
+  // затиснувся б до нижньої межі й тихо показав годинне вікно замість доби —
+  // тобто порожнеча означала б «одна година», хоч людина не просила нічого.
+  if (first === undefined || first.trim() === "") {
+    return DEFAULT_WINDOW_HOURS;
+  }
+  const value = Number(first);
   if (!Number.isFinite(value)) {
     return DEFAULT_WINDOW_HOURS;
   }
