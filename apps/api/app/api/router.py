@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     admin,
+    admin_overview,
     admin_users,
     auth,
     channels,
@@ -35,3 +36,7 @@ api_router.include_router(admin.router)
 # Одразу після `admin`: обидва живуть під префіксом `/admin` і за тим самим
 # гейтом. Розбір, чому їх два файли, — у докстрінгу `admin_users.py`.
 api_router.include_router(admin_users.router)
+# Ще один модуль під тим самим префіксом `/admin`: дашборд навантаження нічого
+# не змінює й відкритий модераторові, тоді як `admin_users.py` — дії
+# суперадміна над користувачами (див. докстрінг `admin_overview.py`).
+api_router.include_router(admin_overview.router)
