@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.routes import (
     admin,
     admin_overview,
+    admin_suspicious,
     admin_users,
     auth,
     channels,
@@ -40,3 +41,7 @@ api_router.include_router(admin_users.router)
 # не змінює й відкритий модераторові, тоді як `admin_users.py` — дії
 # суперадміна над користувачами (див. докстрінг `admin_overview.py`).
 api_router.include_router(admin_overview.router)
+# Останній під префіксом `/admin`: антифрод так само нічого не змінює й так
+# само відкритий модераторові, але це не дашборд про сервіс, а детект, який
+# сам називає імена (див. докстрінг `admin_suspicious.py`).
+api_router.include_router(admin_suspicious.router)
