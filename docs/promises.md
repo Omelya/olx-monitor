@@ -100,8 +100,8 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 
 - **Код:** `apps/api/app/services/price_drop.py:163` (`worth_sending` — пороги
   приходять аргументом саме тому, що «варте сповіщення» тепер не має відповіді
-  без питання «кому»); дефолти — `apps/api/app/core/config.py:349`
-  (`price_drop_min_percent = 5`) і `apps/api/app/core/config.py:354`
+  без питання «кому»); дефолти — `apps/api/app/core/config.py:365`
+  (`price_drop_min_percent = 5`) і `apps/api/app/core/config.py:370`
   (`price_drop_min_amount = 500`); власні пороги фільтра —
   `apps/api/app/models/filter.py:138`, а `NULL → дефолт` розбирається в одному
   місці — `apps/api/app/services/price_drop.py:125` (`DropThresholds.resolve`).
@@ -113,7 +113,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   (`test_filter_without_own_thresholds_behaves_exactly_as_before`).
 - **Межа обіцянки:** поріг у гривнях рахується у валюті оголошення, курсів
   у сервісі немає, тож для $ і € він виходить суворішим — тобто помилка йде
-  в бік мовчання (`apps/api/app/core/config.py:354`, коментар там же).
+  в бік мовчання (`apps/api/app/core/config.py:370`, коментар там же).
 
 ### 1.4. У сповіщенні про здешевлення видно стару ціну поруч із новою
 
@@ -169,7 +169,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   сторінка — `apps/api/app/services/filter_listings.py:147`. Строк —
   `apps/api/app/services/lifecycle.py:102` (архівування) і `:169` (видалення),
   числа — `LISTING_ARCHIVE_AFTER_DAYS` = 14 і `LISTING_DELETE_AFTER_DAYS` = 90
-  (`apps/api/app/core/config.py:194`, `:200`).
+  (`apps/api/app/core/config.py:210`, `:216`).
 - **Перевірка:** `tests/test_filter_listings.py:243` —
   `test_removed_listing_keeps_its_status` (зняте віддається зі
   `status: removed`, а не зникає). Що строк справді настає, а не лише
@@ -265,7 +265,7 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
 рішення 4); до того 180 с справді були спільними для всіх, і саме тому цей
 розділ раніше стверджував протилежне.
 
-- **Код:** межа платної полиці — `apps/api/app/core/config.py:709`
+- **Код:** межа платної полиці — `apps/api/app/core/config.py:725`
   (`min_check_interval_seconds = 180`); межа безкоштовної —
   `apps/api/app/services/plans.py:138` (`FREE_MIN_CHECK_INTERVAL_SECONDS`,
   6 годин). Яку з двох застосувати, вирішує полиця користувача, а не
@@ -444,9 +444,9 @@ OLX») немає ні на сторінці, ні в листі, ні в опи
 обмеження, яке колись «оптимізують»:
 
 - не частіше ніж раз на 180 с на фільтр навіть на платній полиці —
-  `apps/api/app/core/config.py:709` (на безкоштовній — 6 год,
+  `apps/api/app/core/config.py:725` (на безкоштовній — 6 год,
   `apps/api/app/services/plans.py:138`);
-- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:744`
+- не менше 2 с між запитами в OLX — `apps/api/app/core/config.py:760`
   (`olx_min_request_interval_seconds = 2.0`);
 - не більше 2 одночасних запитів — `apps/api/app/core/config.py:94`
   (`olx_max_concurrent_requests = 2`).
