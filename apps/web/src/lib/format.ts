@@ -15,11 +15,48 @@ const dateTimeFormatter = new Intl.DateTimeFormat("uk-UA", {
   timeZone: TIME_ZONE,
 });
 
+/**
+ * Те саме, але з роком: «14 лист. 2025 р., 09:12».
+ *
+ * Рік у форматі з'являється лише для дат поза поточним роком. Дописувати його
+ * завжди означало б повторювати «2026 р.» у кожному рядку стрічки, де майже всі
+ * оголошення — цьогорічні; не дописувати ніколи (як було) означає, що «14 лист.,
+ * 09:12» у стрічці з піврічною історією не відрізнити від торішнього.
+ */
+const dateTimeWithYearFormatter = new Intl.DateTimeFormat("uk-UA", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: TIME_ZONE,
+});
+
+/** Рік у поясі сервісу, а не в поясі середовища: `getFullYear()` тут збрехав би. */
+const yearFormatter = new Intl.DateTimeFormat("uk-UA", {
+  year: "numeric",
+  timeZone: TIME_ZONE,
+});
+
 const relativeFormatter = new Intl.RelativeTimeFormat("uk-UA", { numeric: "auto" });
 
-export function formatDateTime(iso: string): string {
+/**
+ * Абсолютна дата з часом. Рік показуємо, тільки якщо дата не з поточного року
+ * (`now` параметром — щоб це можна було перевірити тестом, не чіпаючи годинник).
+ */
+export function formatDateTime(iso: string, now: number = Date.now()): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? "—" : dateTimeFormatter.format(date);
+  if (Number.isNaN(date.getTime())) {
+    return "—";
+  }
+  const sameYear = yearFormatter.format(date) === yearFormatter.format(new Date(now));
+  return sameYear ? dateTimeFormatter.format(date) : dateTimeWithYearFormatter.format(date);
+}
+
+/** Повна дата з роком завжди — для підказки, де місця вистачає і здогадок бути не має. */
+export function formatDateTimeFull(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "—" : dateTimeWithYearFormatter.format(date);
 }
 
 const MINUTE = 60;
@@ -47,7 +84,7 @@ export function formatRelativeTime(iso: string, now: number = Date.now()): strin
   if (magnitude < 7 * DAY) {
     return relativeFormatter.format(Math.round(seconds / DAY), "day");
   }
-  return formatDateTime(iso);
+  return formatDateTime(iso, now);
 }
 
 /** 300 → «кожні 5 хвилин». Слова відмінюються, бо «кожні 1 годину» читати боляче. */

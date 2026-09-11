@@ -98,13 +98,19 @@ export function ListingCard({
               isGrid ? null : "mt-auto",
             )}
           >
+            {/*
+              `withAbsolute` — щоб поруч із «3 дні тому» стояла й сама дата.
+              Саме тут дата — не прикраса: питання «коли це оголошення взагалі
+              з'явилось» задають стрічці, а не картці історії, і відповідати на
+              нього підказкою `title` не можна — на телефоні її не видно.
+            */}
             <span className="inline-flex items-center gap-1">
               <ClockIcon aria-hidden className="size-3.5 shrink-0" />
-              знайдено <RelativeTime iso={item.matched_at} />
+              знайдено <RelativeTime iso={item.matched_at} withAbsolute />
             </span>
             {item.published_at ? (
               <span className="inline-flex items-center gap-1">
-                додано на OLX <RelativeTime iso={item.published_at} />
+                додано на OLX <RelativeTime iso={item.published_at} withAbsolute />
               </span>
             ) : null}
           </p>

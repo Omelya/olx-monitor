@@ -630,9 +630,11 @@ function Delivery({ item }: { item: HistoryItem }) {
   return (
     <div className="mt-3 space-y-2">
       <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        {/* Дата з роком поруч із «3 дні тому» — те саме, що у стрічці фільтра
+            (`filters/listing-card.tsx`): словник у цих карток спільний. */}
         <span className="inline-flex min-w-0 items-center gap-1">
           <ClockIcon aria-hidden className="size-3.5 shrink-0" />
-          <RelativeTime iso={item.created_at} />
+          <RelativeTime iso={item.created_at} withAbsolute />
         </span>
         <Source source={item.source} />
         <DeliveryStatus item={item} />
