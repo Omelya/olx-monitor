@@ -641,3 +641,262 @@ export async function grantRole(
     throw new Error(`роль ${role} не виставлено: акаунта ${email} немає`);
   }
 }
+
+// ────────────────────── Реєстри авто (панель «Дані про авто») ──────────────────────
+
+/**
+ * Атрибути авто так, як їх пише **продавець** — у `listings.raw->'params'`.
+ *
+ * 🔴 Ключі тут короткі (`vin_number`, `car_brand`, …), без префіксів
+ * `filter_enum_`/`filter_float_`: ті належать простору імен фільтрів пошуку, а
+ * в тілі оголошення OLX кладе інші. Помилитися неймспейсом легко, і ціна
+ * помилки неочевидна — сервіс не впаде, а тихо віддасть `no_vin` на кожному
+ * оголошенні, тобто тест перевірятиме зовсім не той стан, що задумано
+ * (`app/olx/models.py::VIN_PARAM_KEY`, `app/services/vehicle_report.py`).
+ *
+ * Об'єм двигуна — **в літрах**, як і в OLX; у реєстрі він у см³, і приведення
+ * робить бекенд.
+ */
+export interface ListingVehicleParams {
+  vin?: string;
+  brand?: string;
+  model?: string;
+  /** Рік випуску за оголошенням. Саме тут роблять розбіжність із реєстром. */
+  year?: number;
+  color?: string;
+  body?: string;
+  fuel?: string;
+  /** Об'єм двигуна **в літрах** (`2.0`), а не в см³. */
+  engineLitres?: number;
+}
+
+/** Одна реєстраційна дія в наборі МВС. */
+export interface RegistryActionSeed {
+  vin: string;
+  /** Дата дії, `YYYY-MM-DD`. */
+  registeredOn: string;
+  /**
+   * Код операції. Довідник `vehicle_oper_codes` наповнює **міграція**, тож
+   * сіяти його не треба: 315 — зміна власника, 254 і 440 — технічні, 540 —
+   * вибракування.
+   */
+  operCode: number;
+  brand?: string;
+  model?: string;
+  /** Рік випуску **за реєстром**. */
+  makeYear?: number;
+  color?: string;
+  body?: string;
+  fuel?: string;
+  /** Об'єм двигуна в **см³**, як у наборі МВС. */
+  capacityCm3?: number;
+  /** Рік вивантаження, з якого приїхав рядок. За замовчуванням — рік дії. */
+  sourceYear?: number;
+}
+
+export interface SeedVehicleListing {
+  userId: number;
+  title: string;
+  /**
+   * Категорія OLX. За замовчуванням 108 («Легкові автомобілі») — єдина, у якій
+   * бекенд узагалі дивиться на VIN. Інша дає `not_a_vehicle`.
+   */
+  categoryId?: number | null;
+  price?: number | null;
+  currency?: string | null;
+  params?: ListingVehicleParams;
+}
+
+/**
+ * Оголошення про авто, яке **бачить** цей користувач, — з атрибутами в `raw`.
+ *
+ * Окрема сідалка, а не прапорець у `seedNotification`: та не торкається ні
+ * `raw`, ні `category_id` взагалі, а панель «Дані про авто» живе рівно з них.
+ *
+ * ⚠️ **Видимість — обов'язкова частина підготовки, а не деталь.**
+ * `GET /listings/{id}/vehicle-report` віддає 404 на оголошення, якого людина
+ * не бачила (`app/services/listings.py::listing_is_visible`), і сторінка
+ * історії тоді теж 404 — тест упав би на «сторінки немає» замість своєї теми.
+ * Видимість дає рядок стеження, бо він не потребує ні фільтра, ні збігу.
+ *
+ * @returns id оголошення — те саме, що в адресі `/history/{listingId}`.
+ */
+export async function seedVehicleListing(seed: SeedVehicleListing): Promise<number> {
+  const client = await db().connect();
+  try {
+    await client.query("BEGIN");
+
+    const olxId = nextOlxId();
+    const params = vehicleParamRows(seed.params ?? {});
+    const listing = await client.query<{ id: string }>(
+      `INSERT INTO listings (olx_id, url, title, price, currency, category_id, category_type, raw)
+       VALUES ($1, $2, $3, $4, $5, $6, 'offer', $7::jsonb)
+       RETURNING id`,
+      [
+        olxId,
+        `https://www.olx.ua/d/uk/obyavlenie/e2e-auto-${olxId}.html`,
+        seed.title,
+        seed.price ?? null,
+        seed.currency ?? null,
+        seed.categoryId === undefined ? 108 : seed.categoryId,
+        JSON.stringify({ params }),
+      ],
+    );
+    const listingId = listing.rows[0]!.id;
+
+    // Стеження — найдешевший спосіб зробити оголошення видимим (див. вище), і
+    // воно ж дає джерело для сповіщення: у схемі заповнене рівно одне з
+    // `filter_id` / `watch_id`.
+    const watch = await client.query<{ id: string }>(
+      "INSERT INTO listing_watches (user_id, listing_id) VALUES ($1, $2) RETURNING id",
+      [seed.userId, listingId],
+    );
+    await client.query(
+      `INSERT INTO notifications (user_id, watch_id, listing_id, type, event_key,
+                                  delivery_status, sent_at, created_at)
+       VALUES ($1, $2, $3, 'new_listing', '', 'sent', now(), now())`,
+      [seed.userId, watch.rows[0]!.id, listingId],
+    );
+
+    await client.query("COMMIT");
+    return Number(listingId);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** `params[]` у тому вигляді, у якому їх кладе парсер OLX: `{key, value}`. */
+function vehicleParamRows(params: ListingVehicleParams): { key: string; value: unknown }[] {
+  const rows: { key: string; value: unknown }[] = [];
+  const push = (key: string, value: string | number | undefined) => {
+    if (value !== undefined) {
+      rows.push({ key, value: String(value) });
+    }
+  };
+  push("vin_number", params.vin);
+  push("car_brand", params.brand);
+  push("car_model", params.model);
+  push("motor_year", params.year);
+  push("color", params.color);
+  push("car_body", params.body);
+  push("fuel_type", params.fuel);
+  push("motor_engine_size_litre", params.engineLitres);
+  return rows;
+}
+
+/**
+ * Ланцюжок реєстраційних дій МВС за VIN.
+ *
+ * Разом із рядками сіється й **мітка імпорту** (`vehicle_registry_imports`):
+ * без неї панель не має чого сказати про свіжість даних, і рядки про джерело
+ * зникають — тобто тест мовчки перевіряв би іншу розкладку.
+ */
+export async function seedVehicleRegistrations(actions: RegistryActionSeed[]): Promise<void> {
+  const client = await db().connect();
+  try {
+    await client.query("BEGIN");
+    for (const action of actions) {
+      const year = action.sourceYear ?? Number(action.registeredOn.slice(0, 4));
+      await client.query(
+        `INSERT INTO vehicle_registrations (vin, registered_on, oper_code, brand, model,
+                                            make_year, color, body, fuel, capacity, source_year)
+         VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT ON CONSTRAINT uq_vehicle_registrations_key DO NOTHING`,
+        [
+          action.vin,
+          action.registeredOn,
+          action.operCode,
+          action.brand ?? null,
+          action.model ?? null,
+          action.makeYear ?? null,
+          action.color ?? null,
+          action.body ?? null,
+          action.fuel ?? null,
+          action.capacityCm3 ?? null,
+          year,
+        ],
+      );
+      await client.query(
+        `INSERT INTO vehicle_registry_imports (source_year, resource_id, resource_modified_at,
+                                               imported_at, is_closed)
+         VALUES ($1, $2, now() - interval '14 days', now() - interval '2 days', true)
+         ON CONFLICT (source_year) DO NOTHING`,
+        [year, `e2e-${year}`],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Покласти VIN у реєстр розшуку Нацполіції.
+ *
+ * Мітку імпорту ставить `markStolenSnapshotImported` — окремо й навмисно
+ * (див. її опис).
+ */
+export async function seedStolenVehicle(seed: {
+  vin: string;
+  brand?: string;
+  model?: string;
+  color?: string;
+  seizedOn?: string;
+  organUnit?: string;
+}): Promise<void> {
+  await db().query(
+    `INSERT INTO stolen_vehicles (vin, seized_on, brand, model, color, organ_unit)
+     VALUES ($1, $2::date, $3, $4, $5, $6)`,
+    [
+      seed.vin,
+      seed.seizedOn ?? null,
+      seed.brand ?? null,
+      seed.model ?? null,
+      seed.color ?? null,
+      seed.organUnit ?? null,
+    ],
+  );
+}
+
+/**
+ * Мітка «знімок реєстру розшуку в нас є» — рядок у `registry_imports`.
+ *
+ * 🔴 **Без неї вердикт розшуку — `unknown`, а не `not_wanted`**, скільки б
+ * рядків не лежало в `stolen_vehicles`. Це навмисна засада бекенда
+ * (`app/services/vehicle_report.py::_wanted`): порожня таблиця означає «ми не
+ * перевіряли», а не «все гаразд», і вона ж — головна пастка цієї підготовки.
+ * Тест про «не в розшуку» **мусить** її кликати, тест про `unknown` — ні.
+ *
+ * ⚠️ Мітка **спільна на всю базу** (`dataset` — первинний ключ), тобто
+ * глобальний стан: тест, який покладається на її відсутність, не можна
+ * ганяти паралельно з тим, який її ставить. Тому обидва живуть в одному
+ * `describe` із `test.describe.configure({ mode: "serial" })`.
+ */
+export async function markStolenSnapshotImported(rows = 1): Promise<void> {
+  await db().query(
+    `INSERT INTO registry_imports (dataset, imported_at, rows, skipped)
+     VALUES ('stolen_vehicles', now(), $1, 0)
+     ON CONFLICT (dataset) DO UPDATE SET imported_at = EXCLUDED.imported_at`,
+    [rows],
+  );
+}
+
+/** Прибрати мітку знімка розшуку — щоб перевірити саме стан «не знаємо». */
+export async function clearStolenSnapshotMark(): Promise<void> {
+  await db().query("DELETE FROM registry_imports WHERE dataset = 'stolen_vehicles'");
+}
+
+/** VIN, якого точно немає ні в кого: 17 знаків без I, O та Q. */
+export function uniqueVin(prefix = "E2E"): string {
+  const body = `${Date.now()}${process.pid}${Math.floor(Math.random() * 1e6)}`.replace(
+    /[^0-9]/g,
+    "",
+  );
+  return `${prefix}${body}`.slice(0, 17).padEnd(17, "0").toUpperCase();
+}
