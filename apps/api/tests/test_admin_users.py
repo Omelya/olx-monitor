@@ -57,9 +57,6 @@ from tests.conftest import (
 )
 from tests.test_admin_access import set_role
 
-pytestmark = pytest.mark.anyio
-
-
 # ──────────────────────────────── хелпери ─────────────────────────────────
 
 

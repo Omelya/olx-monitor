@@ -17,6 +17,7 @@ from app.services.filters import FilterService
 from app.services.mfa import MfaService
 from app.services.notifications import NotificationService
 from app.services.price_benchmark import PriceBenchmarkService
+from app.services.vehicle_report import VehicleReportService
 from app.services.watches import WatchService
 
 __all__ = [
@@ -29,5 +30,6 @@ __all__ = [
     "MfaService",
     "NotificationService",
     "PriceBenchmarkService",
+    "VehicleReportService",
     "WatchService",
 ]

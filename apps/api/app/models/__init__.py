@@ -25,6 +25,7 @@ from app.models.enums import (
     NotificationSourceKind,
     NotificationType,
     PollRunStatus,
+    VehicleOperGroup,
     WatchStatus,
 )
 from app.models.filter import Filter
@@ -45,15 +46,22 @@ from app.models.notification_channel import NotificationChannel
 from app.models.notification_delivery import NotificationDelivery
 from app.models.poll_run import PollRun
 from app.models.price_aggregate import PriceAggregate
+from app.models.registry_import import REGISTRY_STOLEN_VEHICLES, RegistryImport
+from app.models.stolen_vehicle import StolenVehicle
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
 from app.models.user_mfa import UserRecoveryCode, UserTotp
+from app.models.vehicle_oper_code import SEED_OPER_CODES, VehicleOperCode
+from app.models.vehicle_registration import VehicleRegistration
+from app.models.vehicle_registry_import import VehicleRegistryImport
 
 __all__ = [
     "EMAIL_MAX_LENGTH",
     "IP_MAX_LENGTH",
+    "REGISTRY_STOLEN_VEHICLES",
     "REMOVED_GRACE_PERIOD",
     "REMOVED_GRACE_PERIOD_SECONDS",
+    "SEED_OPER_CODES",
     "USER_AGENT_MAX_LENGTH",
     "WATCH_DEFAULT_CHECK_INTERVAL_SECONDS",
     "AdminAction",
@@ -81,9 +89,15 @@ __all__ = [
     "PollRun",
     "PollRunStatus",
     "PriceAggregate",
+    "RegistryImport",
+    "StolenVehicle",
     "TelegramAccount",
     "User",
     "UserRecoveryCode",
     "UserTotp",
+    "VehicleOperCode",
+    "VehicleOperGroup",
+    "VehicleRegistration",
+    "VehicleRegistryImport",
     "WatchStatus",
 ]

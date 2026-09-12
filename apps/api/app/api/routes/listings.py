@@ -25,10 +25,21 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Path, Response, status
 
-from app.api.deps import CurrentUser, PriceBenchmarkServiceDep, WatchServiceDep
+from app.api.deps import (
+    CurrentUser,
+    PriceBenchmarkServiceDep,
+    VehicleReportServiceDep,
+    WatchServiceDep,
+)
 from app.core.errors import error_responses
 from app.schemas.price_benchmark import PriceBenchmarkRead
+from app.schemas.vehicle_report import (
+    RegistryAction,
+    VehicleAttributes,
+    VehicleReportRead,
+)
 from app.schemas.watch import WatchRead
+from app.services.vehicle_report import VehicleAttributes as ServiceAttributes
 
 router = APIRouter(prefix="/listings", tags=["listings"])
 
@@ -83,6 +94,85 @@ async def read_listing_price_benchmark(
         listings=result.listings,
         scope=result.scope,
         window_days=result.window_days,
+    )
+
+
+@router.get(
+    "/{listing_id}/vehicle-report",
+    response_model=VehicleReportRead,
+    summary="Що реєстр знає про авто з цього оголошення",
+    description=(
+        "Звіт про авто за **VIN** з тіла оголошення: звірка з реєстром МВС, "
+        "ланцюжок реєстраційних дій і вердикт реєстру розшуку Нацполіції.\n\n"
+        "🔴 **Поле `status` — головне, і станів у нього більше двох.** "
+        "`no_vin` — продавець не вказав VIN, і це **найчастіший** стан: VIN є "
+        "лише у чверті оголошень. `invalid_vin` — у полі VIN написано щось, що "
+        "VIN-ом не є (13 % заповнених). `not_a_vehicle` — оголошення не з "
+        "категорії легкових авто. `not_found` — VIN валідний, але в реєстрі "
+        "його немає. `found` — є хоча б одна дія. Жоден із перших чотирьох "
+        "станів не є помилкою: це **відповіді**, а не порожнеча, і клієнт має "
+        "показати кожен своїм текстом.\n\n"
+        "🔴 **`not_found` НЕ означає «авто чисте».** Реєстр МВС веде дії з "
+        "**2021 року**: авто, яке відтоді не міняло власника й не знімалося з "
+        "обліку, у вивантаженні просто відсутнє — це 21,1 % валідних VIN-ів. "
+        "Надрукувати тут «перевірку пройдено» означало б збрехати покупцю.\n\n"
+        "🔴 **`registry_actions` — це дії в реєстрі з 2021 року, а не повна "
+        "історія авто,** і `owner_changes_since_2021` — не «скільки власників "
+        "було в авто». Повнота набору не перевірена, тож сильнішого твердження "
+        "ці дані не витримують. У лічильник іде лише група `owner_change`: "
+        "технічні дії (`254` «належний користувач», `410` заміна номера, `440` "
+        "втрата свідоцтва) власника не міняють, і без цього поділу одна "
+        "господиня авто перетворилася б на шістьох власників.\n\n"
+        "**`wanted`** зіставляє **лише точну рівність повного 17-знакового "
+        "VIN**. Пошук підрядком чи за маркою давав 1,7 % хибних звинувачень, "
+        "тому його тут немає. ⚠️ `not_wanted` віддається лише тоді, коли знімок "
+        "розшуку в нас справді є; якщо він жодного разу не заливався — "
+        "`unknown`, бо порожня таблиця означає «не перевіряли», а не «не в "
+        "розшуку».\n\n"
+        "**`scrapped`** винесено окремим полем: код `540` («зняття з обліку "
+        "через вибракування») — найсильніший негативний сигнал для покупця, і "
+        "ховати його серед інших дій не можна.\n\n"
+        "⚠️ **Відповідь не актуальна на сьогодні.** `registry_updated_at` і "
+        "`imported_at` кажуть, наскільки вона свіжа: лаг публікації набору — "
+        "**від 11 днів**, тож дія цього тижня тут ще не з'явиться. Поле "
+        "`attribution` містить обов'язкову за CC BY 4.0 назву джерела — "
+        "показуйте її дослівно.\n\n"
+        "**Пробігу й даних про ДТП тут немає й не буде** — безкоштовного "
+        "джерела для них не існує, а в наборі МВС немає навіть колонки пробігу. "
+        "Полів під них не заведено навмисно: `null` клієнт прочитав би як «ще "
+        "не завантажилось»." + _VISIBILITY_NOTE
+    ),
+    responses=error_responses(
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_404_NOT_FOUND,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ),
+)
+async def read_listing_vehicle_report(
+    user: CurrentUser,
+    reports: VehicleReportServiceDep,
+    listing_id: int = ListingId,
+) -> VehicleReportRead:
+    report = await reports.for_listing(user.id, listing_id)
+    return VehicleReportRead(
+        status=report.status,
+        vin=report.vin,
+        registry=_attributes(report.registry),
+        listing=_attributes(report.listing),
+        registry_actions=[
+            RegistryAction(
+                registered_on=action.registered_on,
+                oper_code=action.oper_code,
+                name=action.name,
+                group=action.group,
+            )
+            for action in report.actions
+        ],
+        owner_changes_since_2021=report.owner_changes,
+        scrapped=report.scrapped,
+        wanted=report.wanted,
+        registry_updated_at=report.registry_updated_at,
+        imported_at=report.imported_at,
     )
 
 
@@ -161,3 +251,19 @@ async def remove_listing_from_watchlist(
 ) -> Response:
     await watches.delete_for_listing(user.id, listing_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _attributes(source: ServiceAttributes | None) -> VehicleAttributes | None:
+    """Атрибути авто з сервісу → схема. `None` лишається `None`: порожній
+    об'єкт замість нього клієнт прочитав би як «звірка є, просто все порожнє»."""
+    if source is None:
+        return None
+    return VehicleAttributes(
+        brand=source.brand,
+        model=source.model,
+        make_year=source.make_year,
+        color=source.color,
+        body=source.body,
+        fuel=source.fuel,
+        capacity=source.capacity,
+    )

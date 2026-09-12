@@ -37,6 +37,8 @@ celery_app = Celery(
         "app.tasks.price_aggregates",
         "app.tasks.admin_audit",
         "app.tasks.auth_events",
+        "app.tasks.vehicle_registry",
+        "app.tasks.stolen_vehicles",
     ],
 )
 
@@ -159,6 +161,40 @@ celery_app.conf.update(
             "task": "app.tasks.admin_audit.purge_old_admin_audit_log",
             "schedule": float(settings.admin_audit_purge_interval_seconds),
             "options": {"expires": settings.admin_audit_purge_interval_seconds},
+        },
+        # Імпорт реєстру МВС «Відомості про ТЗ та їх власників» (місія М99).
+        # 🔴 Ритм тут не дорівнює ритму набору. Набір оновлюється раз на
+        # місяць, але задача бере **один рік за тік** — інакше перше наповнення
+        # (шість років, 580 МБ, 11,87 млн рядків) не вклалося б у жодну межу
+        # часу. При місячному тіку воно розтяглося б на пів року, тому тік
+        # добовий: наповнення займає тиждень, а після нього закриті роки
+        # відсікаються **до** завантаження, і на добу лишається лише поточний
+        # рік (~50 МБ). Хто цінує трафік вище за свіжість — піднімає
+        # `MVS_IMPORT_INTERVAL_SECONDS` до місяця, задача від цього не міняється.
+        # ⚠️ Задача має власні межі часу замість спільних 600 с — див.
+        # `app/tasks/vehicle_registry.py`.
+        "import-vehicle-registry": {
+            "task": "app.tasks.vehicle_registry.import_vehicle_registry",
+            "schedule": float(settings.mvs_import_interval_seconds),
+            # Пропущені тіки виконувати підряд немає сенсу: кожен із них узяв би
+            # той самий рік, що й найсвіжіший, і відрізнявся б лише тим, що
+            # качав би його вдруге.
+            "options": {"expires": settings.mvs_import_interval_seconds},
+        },
+        # Імпорт реєстру розшуку Нацполіції (`CarsWanted.json`, місія М99).
+        # Ритм — раз на добу, хоч портал і позначає набір як «оновлюється
+        # частіше за раз на добу»: файл цілий (35 МБ) і перебудовується зі
+        # знімка повністю, тож частіший тік качав би ті самі мегабайти заради
+        # годин свіжості на сигналі, де мірою є доба.
+        # На відміну від сусіда вище, ця задача НЕ має власних меж часу:
+        # живий прохід — 7,3 с на 79 365 записів, тобто спільні 600 с покривають
+        # його з вісімдесятикратним запасом (`app/tasks/stolen_vehicles.py`).
+        "import-stolen-vehicles": {
+            "task": "app.tasks.stolen_vehicles.import_stolen_vehicles",
+            "schedule": float(settings.carswanted_import_interval_seconds),
+            # Накопичені пропущені тіки виконувати підряд немає сенсу: кожен із
+            # них скачав би той самий цілий знімок, що й найсвіжіший.
+            "options": {"expires": settings.carswanted_import_interval_seconds},
         },
         # Строк зберігання журналу подій автентифікації (`auth_events`).
         # Той самий добовий ритм, що й у сусідів, але строк утричі коротший за
