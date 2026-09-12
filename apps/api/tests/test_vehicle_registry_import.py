@@ -35,9 +35,13 @@ from app.models import (
     VehicleRegistration,
     VehicleRegistryImport,
 )
-from app.mvs import CkanClient, MvsUnknownHeaderError
+from app.mvs import CkanClient, MvsUnknownHeaderError, RegistrationRow
 from app.services.vehicle_registry_import import (
+    _COLUMNS_PER_ROW,
+    _MAX_QUERY_PARAMS,
     RegistryImportReport,
+    _as_values,
+    _effective_batch_rows,
     import_registry_year,
     is_year_closed,
 )
@@ -462,3 +466,58 @@ async def test_report_serialises_for_the_celery_result_backend(
     assert payload["rows_written"] == 4
     # Дата — рядком, щоб JSON-серіалізатор Celery не спіткнувся на datetime.
     assert payload["resource_modified_at"] == "2026-09-01T11:02:10.508375+00:00"
+
+
+# ─────────────────── межа bind-параметрів PostgreSQL ───────────────────
+
+
+def test_batch_never_exceeds_the_postgres_parameter_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """🔴 Пачка × 11 колонок не має перевищувати 32 767 параметрів на запит.
+
+    Це не мікрооптимізація, а єдине, що відрізняє робочий імпорт від імпорту,
+    який падає завжди. Дефолт 5 000 давав 55 000 параметрів, і живий прохід по
+    2021 року вмирав на **першій же** пачці з `InterfaceError`. На фікстурах у
+    п'ять рядків цього не видно ніколи — тому межа перевіряється числом, а не
+    прогоном.
+    """
+    for wanted in (1, 100, 2_000, 5_000, 1_000_000):
+        monkeypatch.setattr(settings, "mvs_import_batch_rows", wanted)
+        rows = _effective_batch_rows()
+        assert rows >= 1
+        assert rows * _COLUMNS_PER_ROW <= _MAX_QUERY_PARAMS, (
+            f"пачка на {rows} рядків дає {rows * _COLUMNS_PER_ROW} параметрів — "
+            "PostgreSQL стільки не прийме"
+        )
+
+
+def test_a_modest_batch_setting_is_honoured_as_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Нижче межі число беруть як задано — обрізання не має бути самодіяльністю."""
+    monkeypatch.setattr(settings, "mvs_import_batch_rows", 500)
+
+    assert _effective_batch_rows() == 500
+
+
+def test_the_row_column_count_matches_what_is_actually_written() -> None:
+    """`_COLUMNS_PER_ROW` мусить дорівнювати реальній ширині рядка.
+
+    Константа, з якої рахується межа, — це друге місце, де записано число
+    колонок. Розійдеться з першим (додали колонку в `_as_values`, забули тут) —
+    і межа знову стане неправильною, тихо.
+    """
+    row = RegistrationRow(
+        vin="JTDBR32E060123456",
+        registered_on=date(2021, 5, 5),
+        oper_code=100,
+        oper_name="ПЕРВИННА РЕЄСТРАЦІЯ",
+        brand="TOYOTA",
+        model="COROLLA",
+        make_year=2010,
+        color="СІРИЙ",
+        body="СЕДАН",
+        fuel="БЕНЗИН",
+        capacity=1598,
+    )
+
+    assert len(_as_values(row, 2021)) == _COLUMNS_PER_ROW
