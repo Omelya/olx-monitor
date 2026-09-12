@@ -37,6 +37,13 @@ export type ListingStatus = components["schemas"]["ListingStatus"];
 export type PriceBenchmarkRead = components["schemas"]["PriceBenchmarkRead"];
 export type BenchmarkVerdict = components["schemas"]["BenchmarkVerdict"];
 export type SegmentScope = components["schemas"]["SegmentScope"];
+export type VehicleReportRead = components["schemas"]["VehicleReportRead"];
+export type VehicleReportStatus = components["schemas"]["VehicleReportStatus"];
+export type VehicleAttributes = components["schemas"]["VehicleAttributes"];
+export type RegistryAction = components["schemas"]["RegistryAction"];
+/** Клас реєстраційної дії — закритий словник, на ньому будуються повні `Record<…>`. */
+export type VehicleOperGroup = components["schemas"]["VehicleOperGroup"];
+export type WantedVerdict = components["schemas"]["WantedVerdict"];
 export type ListingChange = components["schemas"]["ListingChange"];
 export type ChannelType = components["schemas"]["ChannelType"];
 export type DeliveryStatus = components["schemas"]["DeliveryStatus"];

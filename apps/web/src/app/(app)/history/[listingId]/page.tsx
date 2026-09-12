@@ -7,9 +7,10 @@ import { ApiErrorState } from "@/components/api-error-state";
 import { NotificationEventCard } from "@/components/history/notification-card";
 import { PriceBenchmark } from "@/components/history/price-benchmark";
 import { RetentionNotice } from "@/components/history/retention-notice";
+import { VehicleReport } from "@/components/history/vehicle-report";
 import { Badge } from "@/components/ui/badge";
 import { formatMoney, plural } from "@/lib/format";
-import { readListingPriceBenchmark } from "@/lib/listings/data";
+import { readListingPriceBenchmark, readListingVehicleReport } from "@/lib/listings/data";
 import { listingStatusLabel } from "@/lib/listings/status";
 import { listListingNotifications } from "@/lib/notifications/data";
 import { HISTORY_ROUTE } from "@/lib/routes";
@@ -50,11 +51,13 @@ export default async function ListingHistoryPage({
     notFound();
   }
 
-  // Бенчмарк їде в тому ж `Promise.all`, що й історія: це два незалежні
-  // читання однієї сторінки, і послідовно вони лише додали б їй затримки.
-  const [page, benchmark] = await Promise.all([
+  // Бенчмарк і звіт про авто їдуть у тому ж `Promise.all`, що й історія: це
+  // три незалежні читання однієї сторінки, і послідовно вони лише додали б їй
+  // затримки.
+  const [page, benchmark, vehicle] = await Promise.all([
     listListingNotifications(id),
     readListingPriceBenchmark(id),
+    readListingVehicleReport(id),
   ]);
   if (!page.ok) {
     if (page.failure.status === 404) {
@@ -114,6 +117,15 @@ export default async function ListingHistoryPage({
           мережі — ні, і видавати одне за одне не можна.
         */}
         {benchmark.ok ? <PriceBenchmark benchmark={benchmark.data} /> : null}
+
+        {/*
+          🔴 Панель авто не зникає на «даних немає» — `no_vin` і `not_found` це
+          названі відповіді сервісу, і мовчазне зникнення читалося б як «із
+          авто все гаразд». Зникає вона лише на **збої запиту**: це вже не
+          відповідь, і видавати одне за одне не можна — так само, як із
+          бенчмарком вище.
+        */}
+        {vehicle.ok ? <VehicleReport report={vehicle.data} /> : null}
 
         <p className="text-muted-foreground text-sm">
           {total} {plural(total, "подія", "події", "подій")} — найновіші згори.

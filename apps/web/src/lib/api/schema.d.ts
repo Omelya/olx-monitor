@@ -734,6 +734,42 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/listings/{listing_id}/vehicle-report": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Що реєстр знає про авто з цього оголошення
+     * @description Звіт про авто за **VIN** з тіла оголошення: звірка з реєстром МВС, ланцюжок реєстраційних дій і вердикт реєстру розшуку Нацполіції.
+     *
+     *     🔴 **Поле `status` — головне, і станів у нього більше двох.** `no_vin` — продавець не вказав VIN, і це **найчастіший** стан: VIN є лише у чверті оголошень. `invalid_vin` — у полі VIN написано щось, що VIN-ом не є (13 % заповнених). `not_a_vehicle` — оголошення не з категорії легкових авто. `not_found` — VIN валідний, але в реєстрі його немає. `found` — є хоча б одна дія. Жоден із перших чотирьох станів не є помилкою: це **відповіді**, а не порожнеча, і клієнт має показати кожен своїм текстом.
+     *
+     *     🔴 **`not_found` НЕ означає «авто чисте».** Реєстр МВС веде дії з **2021 року**: авто, яке відтоді не міняло власника й не знімалося з обліку, у вивантаженні просто відсутнє — це 21,1 % валідних VIN-ів. Надрукувати тут «перевірку пройдено» означало б збрехати покупцю.
+     *
+     *     🔴 **`registry_actions` — це дії в реєстрі з 2021 року, а не повна історія авто,** і `owner_changes_since_2021` — не «скільки власників було в авто». Повнота набору не перевірена, тож сильнішого твердження ці дані не витримують. У лічильник іде лише група `owner_change`: технічні дії (`254` «належний користувач», `410` заміна номера, `440` втрата свідоцтва) власника не міняють, і без цього поділу одна господиня авто перетворилася б на шістьох власників.
+     *
+     *     **`wanted`** зіставляє **лише точну рівність повного 17-знакового VIN**. Пошук підрядком чи за маркою давав 1,7 % хибних звинувачень, тому його тут немає. ⚠️ `not_wanted` віддається лише тоді, коли знімок розшуку в нас справді є; якщо він жодного разу не заливався — `unknown`, бо порожня таблиця означає «не перевіряли», а не «не в розшуку».
+     *
+     *     **`scrapped`** винесено окремим полем: код `540` («зняття з обліку через вибракування») — найсильніший негативний сигнал для покупця, і ховати його серед інших дій не можна.
+     *
+     *     ⚠️ **Відповідь не актуальна на сьогодні.** `registry_updated_at` і `imported_at` кажуть, наскільки вона свіжа: лаг публікації набору — **від 11 днів**, тож дія цього тижня тут ще не з'явиться. Поле `attribution` містить обов'язкову за CC BY 4.0 назву джерела — показуйте її дослівно.
+     *
+     *     **Пробігу й даних про ДТП тут немає й не буде** — безкоштовного джерела для них не існує, а в наборі МВС немає навіть колонки пробігу. Полів під них не заведено навмисно: `null` клієнт прочитав би як «ще не завантажилось».
+     *
+     *     Видно лише **свої** оголошення — ті, що знайшов один із фільтрів людини або за якими вона стежить. Чуже чи неіснуюче оголошення однаково дає `404`.
+     */
+    get: operations["read_listing_vehicle_report"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/listings/{listing_id}/watch": {
     parameters: {
       query?: never;
@@ -5229,6 +5265,36 @@ export interface components {
       password: string;
     };
     /**
+     * RegistryAction
+     * @description Одна реєстраційна дія: коли, що і до якої групи належить.
+     */
+    RegistryAction: {
+      /**
+       * Registered On
+       * Format: date
+       * @description Дата дії за реєстром.
+       * @example 2023-04-17
+       */
+      registered_on: string;
+      /**
+       * Oper Code
+       * @description Код операції з реєстру МВС.
+       * @example 315
+       */
+      oper_code: number;
+      /**
+       * Name
+       * @description Людська назва операції — дослівна цитата з довідника реєстру. `null` — коду немає в довіднику (набір містить коди, яких МВС не розшифровує); тоді єдине, що про дію відомо, — її код і дата.
+       * @example ПЕРЕРЕЄСТРАЦІЯ ТЗ НА НОВ. ВЛАСН. ПО ДОГОВОРУ УКЛАДЕНОМУ В ТСЦ
+       */
+      name?: string | null;
+      /**
+       * @description Клас дії: `owner_change` — зміна власника, `first_registration` — первинна реєстрація чи ввезення, `technical` — технічна дія без зміни власника, `deregistration` — зняття з обліку, `unknown` — код не класифіковано. У лічильник власників іде **лише** `owner_change`.
+       * @example owner_change
+       */
+      group: components["schemas"]["VehicleOperGroup"];
+    };
+    /**
      * Role
      * @description Роль користувача в адмініструванні сервісу.
      *
@@ -5788,6 +5854,198 @@ export interface components {
        */
       created_at: string;
     };
+    /**
+     * VehicleAttributes
+     * @description Атрибути авто — як їх бачить один бік (реєстр або оголошення).
+     */
+    VehicleAttributes: {
+      /**
+       * Brand
+       * @description Марка.
+       * @example VOLKSWAGEN
+       */
+      brand?: string | null;
+      /**
+       * Model
+       * @description Модель.
+       * @example PASSAT
+       */
+      model?: string | null;
+      /**
+       * Make Year
+       * @description Рік випуску.
+       * @example 2008
+       */
+      make_year?: number | null;
+      /**
+       * Color
+       * @description Колір.
+       * @example СІРИЙ
+       */
+      color?: string | null;
+      /**
+       * Body
+       * @description Тип кузова.
+       * @example УНІВЕРСАЛ
+       */
+      body?: string | null;
+      /**
+       * Fuel
+       * @description Тип пального.
+       * @example ДИЗЕЛЬНЕ
+       */
+      fuel?: string | null;
+      /**
+       * Capacity
+       * @description Об'єм двигуна, **см³** (не літри).
+       * @example 1968
+       */
+      capacity?: number | null;
+    };
+    /**
+     * VehicleOperGroup
+     * @description Змістова група реєстраційної дії МВС — **наша** класифікація, не їхня.
+     *
+     *     Реєстр «Відомості про ТЗ та їх власників» групи не дає: у ньому є лише
+     *     `OPER_CODE` і `OPER_NAME` — машинний код і людська назва (§2.5.6 п. 4).
+     *     Але сценарій М99 ставить питання не «яка це операція», а «скільки в авто
+     *     було власників» і «чи його знімали з обліку», і відповідь на них — це
+     *     поділ 129 кодів на жменю змістових груп.
+     *
+     *     🔴 **Чому груп саме п'ять і чому вони живуть тут, а не разом із кодами.**
+     *     Самих кодів 129, і їх перелік **не стабільний між роками**: у 2024–2025
+     *     трапляється 124, у 2026 — 107, п'ять кодів нові, 22 зникли (§2.5.6 п. 4).
+     *     Тому коди тримаються **даними** (таблиця `vehicle_oper_codes`), а не в
+     *     коді. Група — навпаки: це наша модель предметної області, вона змінюється
+     *     рішенням, а не релізом МВС, і саме над нею пишеться логіка («рахувати
+     *     власників = рахувати дії групи `owner_change`»). Нативний enum ловить у
+     *     мить запису як одруківку в групі, так і спробу винайти шосту.
+     *
+     *     Частки за 2024–2026 (5 795 540 дій, §2.5.6 п. 4) — щоб було видно, що
+     *     поділ не умоглядний: зміна власника 54,3 %, первинна реєстрація 20,4 %,
+     *     технічні 22,8 %, зняття з обліку 2,5 %.
+     * @enum {string}
+     */
+    VehicleOperGroup:
+      "owner_change" | "first_registration" | "technical" | "deregistration" | "unknown";
+    /**
+     * VehicleReportRead
+     * @description Те, що реєстр знає про авто з оголошення.
+     * @example {
+     *       "attribution": "Дані реєстру МВС України та реєстру розшуку Національної поліції України, опубліковані на порталі відкритих даних data.gov.ua (CC BY 4.0)",
+     *       "imported_at": "2026-09-10T02:15:00Z",
+     *       "listing": {
+     *         "brand": "Volkswagen",
+     *         "fuel": "дизель",
+     *         "make_year": 2008,
+     *         "model": "Passat"
+     *       },
+     *       "owner_changes_since_2021": 1,
+     *       "registry": {
+     *         "body": "УНІВЕРСАЛ",
+     *         "brand": "VOLKSWAGEN",
+     *         "capacity": 1968,
+     *         "color": "СІРИЙ",
+     *         "fuel": "ДИЗЕЛЬНЕ",
+     *         "make_year": 2008,
+     *         "model": "PASSAT"
+     *       },
+     *       "registry_actions": [
+     *         {
+     *           "group": "technical",
+     *           "name": "НАЛЕЖНИЙ КОРИСТУВАЧ. РЕЄСТРАЦІЯ",
+     *           "oper_code": 254,
+     *           "registered_on": "2021-03-02"
+     *         },
+     *         {
+     *           "group": "owner_change",
+     *           "name": "ПЕРЕРЕЄСТРАЦІЯ ТЗ НА НОВ. ВЛАСН. ПО ДОГОВОРУ УКЛАДЕНОМУ В ТСЦ",
+     *           "oper_code": 315,
+     *           "registered_on": "2023-04-17"
+     *         }
+     *       ],
+     *       "registry_updated_at": "2026-08-30T00:00:00Z",
+     *       "scrapped": false,
+     *       "status": "found",
+     *       "vin": "WVWZZZ1JZ3W386752",
+     *       "wanted": "not_wanted"
+     *     }
+     * @example {
+     *       "attribution": "Дані реєстру МВС України та реєстру розшуку Національної поліції України, опубліковані на порталі відкритих даних data.gov.ua (CC BY 4.0)",
+     *       "registry_actions": [],
+     *       "status": "no_vin",
+     *       "wanted": "unknown"
+     *     }
+     */
+    VehicleReportRead: {
+      /**
+       * @description Чому звіт саме такий: `no_vin` — продавець не вказав VIN, `invalid_vin` — вказане не є VIN-ом, `not_a_vehicle` — оголошення не про авто, `not_found` — VIN валідний, але в реєстрі його немає, `found` — є хоча б одна дія. 🔴 `not_found` **не означає «авто чисте»**: реєстр веде дії з 2021 року.
+       * @example found
+       */
+      status: components["schemas"]["VehicleReportStatus"];
+      /**
+       * Vin
+       * @description Нормалізований VIN, за яким шукали. `null` при `no_vin`, `invalid_vin` і `not_a_vehicle` — шукати не було за чим.
+       * @example WVWZZZ1JZ3W386752
+       */
+      vin?: string | null;
+      /** @description Атрибути авто **як їх бачить реєстр** — з найсвіжішої дії за цим VIN. `null`, коли записів немає. */
+      registry?: components["schemas"]["VehicleAttributes"] | null;
+      /** @description Те саме **як каже оголошення** — поруч, щоб клієнт показав розбіжність. Цінність саме в ній: реєстр каже «СІРИЙ», оголошення «білий» — привід придивитися. Порожні поля означають, що продавець їх не заповнив; ми нічого не домальовуємо. */
+      listing?: components["schemas"]["VehicleAttributes"] | null;
+      /**
+       * Registry Actions
+       * @description 🔴 **Дії в реєстрі з 2021 року**, від найдавнішої до найновішої — це не повна історія авто, а рівно те, що є у вивантаженні. Порядок наш: у файлі 25,9 % історій лежать не за датою.
+       */
+      registry_actions?: components["schemas"]["RegistryAction"][];
+      /**
+       * Owner Changes Since 2021
+       * @description 🔴 Скільки дій **групи `owner_change`** у реєстрі з 2021 року. Це **не** «скільки власників було в авто»: реєстр веде дії з 2021 року, а повнота набору не перевірена. Технічні дії (`254` «належний користувач», `410` заміна номера, `440` втрата свідоцтва) сюди не входять — інакше одна господиня перетворилася б на шістьох власників. Некласифіковані коди (`unknown`) теж не рахуються. `null` — коли рахувати нема чого (`no_vin`, `invalid_vin`, `not_a_vehicle`, `not_found`).
+       * @example 1
+       */
+      owner_changes_since_2021?: number | null;
+      /**
+       * Scrapped
+       * @description ⚠️ У реєстрі є дія «зняття з обліку через ВИБРАКОВКУ» (код `540`). Найсильніший негативний сигнал для покупця, тому окремим полем, а не рядком у списку дій. `null` — коли реєстр мовчить.
+       * @example false
+       */
+      scrapped?: boolean | null;
+      /**
+       * @description Реєстр розшуку: `wanted` — точний збіг повного VIN, `not_wanted` — збігу немає **і знімок розшуку в нас є**, `unknown` — перевірити не було як (немає валідного VIN) або знімок жодного разу не заливався. Зіставлення лише за точною рівністю 17 знаків: пошук підрядком чи за маркою дає 1,7 % хибних звинувачень.
+       * @example not_wanted
+       */
+      wanted: components["schemas"]["WantedVerdict"];
+      /**
+       * Registry Updated At
+       * @description Коли МВС востаннє оновило сам ресурс. ⚠️ Лаг публікації — **від 11 днів**, тож це не «актуально на сьогодні»: дія, вчинена цього тижня, у відповіді ще не з'явиться.
+       * @example 2026-08-30T00:00:00Z
+       */
+      registry_updated_at?: string | null;
+      /**
+       * Imported At
+       * @description Коли ми востаннє залили цей набір до себе.
+       * @example 2026-09-10T02:15:00Z
+       */
+      imported_at?: string | null;
+      /**
+       * Attribution
+       * @description Атрибуція джерела — вимога ліцензії CC BY 4.0. Їде в схемі, щоб клієнт показав її дослівно, а не вигадував формулювання сам.
+       * @default Дані реєстру МВС України та реєстру розшуку Національної поліції України, опубліковані на порталі відкритих даних data.gov.ua (CC BY 4.0)
+       */
+      attribution: string;
+    };
+    /**
+     * VehicleReportStatus
+     * @description Чому звіт саме такий. Головне поле відповіді — і станів більше двох.
+     * @enum {string}
+     */
+    VehicleReportStatus: "no_vin" | "invalid_vin" | "not_a_vehicle" | "not_found" | "found";
+    /**
+     * WantedVerdict
+     * @description Чи є VIN у реєстрі розшуку Нацполіції.
+     * @enum {string}
+     */
+    WantedVerdict: "wanted" | "not_wanted" | "unknown";
     /**
      * WatchCreate
      * @description Тіло `POST /watches` — посилання й що саме сповіщати.
@@ -8723,6 +8981,86 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["PriceBenchmarkRead"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_listing_vehicle_report: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ідентифікатор оголошення в нашій базі */
+        listing_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VehicleReportRead"];
         };
       };
       /** @description Токен відсутній, прострочений або відкликаний */
