@@ -47,8 +47,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, date, datetime
+from typing import Any, Final
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -62,6 +62,7 @@ from app.models import (
     VehicleRegistryImport,
 )
 from app.mvs import (
+    MIN_YEAR,
     CkanClient,
     ParseCounters,
     RegistrationRow,
@@ -132,6 +133,34 @@ class _OperCodeSink:
 
     def note(self, row: RegistrationRow) -> None:
         self.seen.setdefault(row.oper_code, row.oper_name)
+
+
+#: 🔴 Стеля числа bind-параметрів в одному запиті на боці PostgreSQL: розмір
+#: поля в протоколі — `int16`, тобто 32 767, і це межа СЕРВЕРА, а не наша.
+#: Перевищення — не повільний запит, а `InterfaceError: the number of query
+#: arguments cannot exceed 32767`, тобто імпорт, який падає завжди.
+_MAX_QUERY_PARAMS: Final = 32_767
+
+#: Скільки колонок пише `_as_values` на рядок. Саме на це число множиться пачка,
+#: перетворюючись на параметри запиту.
+_COLUMNS_PER_ROW: Final = 11
+
+
+def _effective_batch_rows() -> int:
+    """Скільки рядків реально класти в один `INSERT`.
+
+    ⚠️ **`MVS_IMPORT_BATCH_ROWS` — це побажання, а не остаточне число.** Пачка
+    на 5 000 рядків — це 5 000 × 11 = 55 000 bind-параметрів, тобто вдвічі
+    більше за те, що PostgreSQL узагалі здатен прийняти в одному запиті. Тому
+    межа рахується тут і стоїть **між** налаштуванням і запитом: людина не має
+    ні знати про `int16` у протоколі, ні ділити подумки на кількість колонок,
+    а помилитися в цьому числі так, щоб імпорт падав, — не має бути можливості.
+
+    Обрізання мовчазне навмисно: це не збій конфігурації, а фізична межа, і
+    єдина осмислена реакція на неї — взяти найбільше з можливого.
+    """
+    wanted = max(settings.mvs_import_batch_rows, 1)
+    return min(wanted, _MAX_QUERY_PARAMS // _COLUMNS_PER_ROW)
 
 
 def _as_values(row: RegistrationRow, year: int) -> dict[str, Any]:
@@ -270,6 +299,52 @@ async def is_year_closed(session: AsyncSession, year: int) -> bool:
     return bool(stored)
 
 
+async def select_pending_year(session: AsyncSession, *, today: date | None = None) -> int | None:
+    """Який рік брати цим тіком — або `None`, якщо брати нічого.
+
+    🔴 **Один рік за тік, а не всі шість в одному виклику.** Перше наповнення —
+    це 580 МБ і 11,87 млн рядків, тобто години роботи. Однією задачею це
+    неможливо: `task_time_limit=600` у `app/worker.py` уб'є її на десятій
+    хвилині, і вбиватиме щоразу, тобто ранні роки не заллються ніколи. Тому
+    задача бере рівно один рік, виходить, і наступний тік бере наступний
+    незалитий — імпорт **продовжуваний за побудовою**, а не завдяки тому, що
+    хтось згадав його доштовхнути.
+
+    Порядок вибору — від найдавнішого незалитого до поточного:
+
+    1. **найраніший рік у діапазоні `MIN_YEAR…поточний`, про який у
+       `vehicle_registry_imports` ще немає рядка** — це початкове наповнення;
+    2. якщо всі роки вже бачені — **поточний рік**: він єдиний, що
+       перезаливається (`is_year_closed` пускає його завжди);
+    3. `None` — поточний рік іще не настав у межах `MIN_YEAR` (можливо лише при
+       зсунутому годиннику або хибному `MIN_YEAR`).
+
+    ⚠️ Рядок у `vehicle_registry_imports` з'являється **лише після повного**
+    проходу по року (`_remember_import` у самому кінці). Тож обірваний на
+    півдорозі рік лишається «не баченим» і буде взятий наступним тіком ще раз —
+    і дозаллє решту, бо `ON CONFLICT DO NOTHING` не дає дублів. Це і є
+    відповідь на «перезапуск після падіння не має починати все з нуля»: з нуля
+    він почне **читання файла**, але не запис у базу.
+    """
+    current_year = (today or datetime.now(UTC).date()).year
+    if current_year < MIN_YEAR:
+        return None
+
+    seen = set(
+        (
+            await session.scalars(
+                select(VehicleRegistryImport.source_year).where(
+                    VehicleRegistryImport.source_year.between(MIN_YEAR, current_year)
+                )
+            )
+        ).all()
+    )
+    for year in range(MIN_YEAR, current_year + 1):
+        if year not in seen:
+            return year
+    return current_year
+
+
 async def import_registry_year(
     session: AsyncSession,
     year: int,
@@ -324,7 +399,7 @@ async def _run_import(
     counters = ParseCounters()
     sink = _OperCodeSink()
     batch: list[dict[str, Any]] = []
-    batch_size = max(settings.mvs_import_batch_rows, 1)
+    batch_size = _effective_batch_rows()
 
     async with ckan.download(resource) as archive:
         with open_registry_csv(archive) as stream:
