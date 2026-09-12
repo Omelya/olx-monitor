@@ -25,6 +25,24 @@ sets) без зовнішнього сервісу. Інстанс свій на
 означала б справжні запити в Google і Mozilla з кожного прогону. Тест, якому
 канал потрібен, підставляє фальшивий транспорт через `get_mail_transport` /
 `get_webpush_transport` (див. `tests/mail_fakes.py`, `tests/webpush_fakes.py`).
+
+🔴 **Асинхронний плагін тут рівно один — `pytest-asyncio`.** Пакет `anyio`
+приїжджає транзитивно (httpx, starlette) і разом із собою тягне власний
+pytest-плагін, тож `@pytest.mark.anyio` у цьому сюїті «працює» — але означає
+другого власника тих самих async-тестів і фікстур. Це ламається так:
+`db_engine` нижче має **session** scope, а `anyio_backend` із того плагіна —
+**module**, і тест, позначений маркером, просить сесійну фікстуру з модульним
+запитом → `ScopeMismatch: You tried to access the module scoped fixture
+anyio_backend with a session scoped request object`. Оскільки цикл подій тут
+сесійний (`asyncio_default_test_loop_scope`), одна така помилка лишає
+з'єднання посеред операції, і далі сипляться сотні `another operation is in
+progress` — тобто падає ввесь прогін, а не три файли.
+
+Маркер стояв у `test_admin_users.py`, `test_admin_content.py` і
+`test_antifraud.py`; його знято — усе їде на `asyncio_mode = "auto"`, як і
+решта 76 файлів. Не повертай його: сторож у
+`tests/test_async_plugin_ownership.py` впаде. Якщо колись справді знадобиться
+anyio-бекенд, спершу перевизнач `anyio_backend` сесійною фікстурою тут.
 """
 
 from __future__ import annotations

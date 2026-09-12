@@ -59,8 +59,6 @@ from tests.conftest import (
 from tests.test_admin_access import set_role
 from tests.test_admin_users import add_users, make_actor
 
-pytestmark = pytest.mark.anyio
-
 #: Фіксована точка відліку. Усі події засіваються відносно неї, і вона ж
 #: передається в `score_suspicious(now=...)`: інакше «за добу» залежало б від
 #: годинника машини, і тест на межі вікна був би флаком.

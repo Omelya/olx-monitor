@@ -126,9 +126,7 @@ VEHICLE_REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset(
 #: Мітка свіжості заливання. Людини тут немає за побудовою — ім'я набору й
 #: мітки часу, — але таблиця однаково під сторожем: саме так «безпечна»
 #: службова табличка й обростає колонками на кшталт «хто запустив прохід».
-REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset(
-    {"dataset", "imported_at", "rows", "skipped"}
-)
+REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset({"dataset", "imported_at", "rows", "skipped"})
 
 #: Кожна таблиця з її списком — щоб усі перевірки нижче були спільними.
 GUARDED: tuple[tuple[type[Base], frozenset[str]], ...] = (
