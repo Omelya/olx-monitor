@@ -39,6 +39,7 @@ from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.vin import normalize_vin
 from app.olx.errors import OlxParseError
 from app.olx.text import strip_html
 
@@ -48,6 +49,13 @@ logger = logging.getLogger(__name__)
 PRICE_PARAM_KEY: Final = "price"
 #: Ключ у `params[]` зі станом товару: `new` / `used` (§8.2).
 STATE_PARAM_KEY: Final = "state"
+#: Ключ у `params[]`, під яким лежить VIN авто (§2.5.5 п. 1).
+#:
+#: ⚠️ **Не `filter_enum_vin_number`** — попри спокусу. Той префікс належить
+#: простору імен *фільтрів пошуку* (`docs/olx-api/samples/filters-motors.json`),
+#: а в тілі самого оголошення той самий VIN приїжджає коротким ключем
+#: `vin_number`. Переплутати їх — значить мовчки не знайти VIN ніколи.
+VIN_PARAM_KEY: Final = "vin_number"
 #: Розмір фото за замовчуванням для `OfferPhoto.url()`. 1000×1000 — рекомендація
 #: розвідки для Telegram (§8.4); `link` приймає будь-які значення.
 DEFAULT_PHOTO_SIZE: Final = 1000
@@ -493,6 +501,45 @@ def parse_price(params: Any) -> OfferPrice | None:
     if not isinstance(value, Mapping):
         return None
     return OfferPrice.from_param_value(value)
+
+
+def parse_vin(params: Any) -> str | None:
+    """VIN авто з `params[]` оголошення — нормалізований або `None`.
+
+    Публічна з тієї самої причини, що й `parse_price`: та сама структура лежить
+    у `listings.raw`, і звіт про авто (`app/services/vehicle_report.py`) читає
+    VIN звідти, а не з живої відповіді OLX. Знання про діалект OLX має жити в
+    одному модулі.
+
+    🔴 **`None` тут означає два різні стани, і розрізняє їх викликач.** Ключа
+    немає зовсім — продавець не вказав VIN (73 % оголошень, §2.5.5 п. 2); ключ
+    є, але `normalize_vin` його відкинув — VIN вказано, та він не VIN (13 % тих,
+    де поле заповнене: там трапляється і `1111111`, і номер кузова радянського
+    авто). Щоб звіт міг назвати обидва стани чесно, сира присутність значення
+    віддається окремо — `raw_vin`.
+
+    ⚠️ Форма `value` для полів типу `input` у зразках розвідки не зафіксована
+    (там лише `select` і `price`), тож беремо обидві: і голий рядок, і
+    `{"key"|"label": …}`, як у `select`. Дешевше, ніж дізнатися про помилку
+    здогадки з порожніх звітів у проді.
+    """
+    return normalize_vin(raw_vin(params))
+
+
+def raw_vin(params: Any) -> str | None:
+    """Те, що продавець написав у полі VIN, **без** перевірки формату.
+
+    Потрібне рівно для того, щоб відрізнити «VIN не вказано» від «вказано
+    сміття»: `parse_vin` обидва випадки зводить до `None`.
+    """
+    param = _find_param(params, VIN_PARAM_KEY)
+    if param is None:
+        return None
+    value = param.get("value")
+    if isinstance(value, Mapping):
+        value = value.get("key") or value.get("label")
+    text = _as_str(value)
+    return text or None
 
 
 def _parse_state(params: Any) -> str | None:
