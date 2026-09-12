@@ -52,6 +52,7 @@ from app.models.user import User
 from app.models.user_mfa import UserRecoveryCode, UserTotp
 from app.models.vehicle_oper_code import SEED_OPER_CODES, VehicleOperCode
 from app.models.vehicle_registration import VehicleRegistration
+from app.models.vehicle_registry_import import VehicleRegistryImport
 
 __all__ = [
     "EMAIL_MAX_LENGTH",
@@ -94,5 +95,6 @@ __all__ = [
     "VehicleOperCode",
     "VehicleOperGroup",
     "VehicleRegistration",
+    "VehicleRegistryImport",
     "WatchStatus",
 ]

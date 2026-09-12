@@ -35,7 +35,12 @@ from __future__ import annotations
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import StolenVehicle, VehicleOperCode, VehicleRegistration
+from app.models import (
+    StolenVehicle,
+    VehicleOperCode,
+    VehicleRegistration,
+    VehicleRegistryImport,
+)
 from app.models.base import Base
 
 #: 🔴 Усе, що дозволено тримати про реєстраційну дію: ключ зчеплення (VIN),
@@ -92,11 +97,37 @@ STOLEN_ALLOWED: frozenset[str] = frozenset(
     }
 )
 
+#: Стан імпорту набору МВС по роках. 🔴 Тут немає **жодної** колонки, що
+#: походить від конкретного авто чи рядка набору: лічильники, ідентифікатор
+#: ресурсу CKAN і дати. Саме тому таблиця стану й може існувати поряд із
+#: даними — вона не про машини й не про людей, вона про файли.
+REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset(
+    {
+        # Рік набору — він же ключ.
+        "source_year",
+        # `resource_id` ресурсу CKAN. Ідентифікатор ФАЙЛА на порталі відкритих
+        # даних, не запису й не особи: три ресурси 2022 року різняться лише
+        # ним (§2.5.6 п. 1).
+        "resource_id",
+        # Дві дати свіжості: коли МВС оновило ресурс і коли залили ми.
+        "resource_modified_at",
+        "imported_at",
+        # Рік закритий і більше не перекачується.
+        "is_closed",
+        # Лічильники проходу. Агрегати над мільйонами рядків, тобто до жодного
+        # окремого авто звести їх неможливо.
+        "rows_read",
+        "rows_written",
+        "rows_skipped_vin",
+    }
+)
+
 #: Кожна таблиця з її списком — щоб усі перевірки нижче були спільними.
 GUARDED: tuple[tuple[type[Base], frozenset[str]], ...] = (
     (VehicleRegistration, REGISTRATION_ALLOWED),
     (VehicleOperCode, OPER_CODE_ALLOWED),
     (StolenVehicle, STOLEN_ALLOWED),
+    (VehicleRegistryImport, REGISTRY_IMPORT_ALLOWED),
 )
 
 #: 🔴 Друга сітка — на випадок, якщо колонку внесуть до списку вище не
