@@ -39,8 +39,6 @@ from tests.conftest import auth_headers, create_user_with_tokens, error_code
 from tests.test_admin_access import set_role
 from tests.test_admin_users import audit_rows, make_actor, user_id_of
 
-pytestmark = pytest.mark.anyio
-
 #: Причина, яку тести передають маршруту. Рядок навмисно впізнаваний: його
 #: шукають і в журналі, і у відповіді.
 REASON = "Скарга на шахрайські оголошення, звернення #2117"
