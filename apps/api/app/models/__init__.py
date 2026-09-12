@@ -46,6 +46,7 @@ from app.models.notification_channel import NotificationChannel
 from app.models.notification_delivery import NotificationDelivery
 from app.models.poll_run import PollRun
 from app.models.price_aggregate import PriceAggregate
+from app.models.registry_import import REGISTRY_STOLEN_VEHICLES, RegistryImport
 from app.models.stolen_vehicle import StolenVehicle
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
@@ -57,6 +58,7 @@ from app.models.vehicle_registry_import import VehicleRegistryImport
 __all__ = [
     "EMAIL_MAX_LENGTH",
     "IP_MAX_LENGTH",
+    "REGISTRY_STOLEN_VEHICLES",
     "REMOVED_GRACE_PERIOD",
     "REMOVED_GRACE_PERIOD_SECONDS",
     "SEED_OPER_CODES",
@@ -87,6 +89,7 @@ __all__ = [
     "PollRun",
     "PollRunStatus",
     "PriceAggregate",
+    "RegistryImport",
     "StolenVehicle",
     "TelegramAccount",
     "User",

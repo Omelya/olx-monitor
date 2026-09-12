@@ -36,6 +36,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    RegistryImport,
     StolenVehicle,
     VehicleOperCode,
     VehicleRegistration,
@@ -101,7 +102,7 @@ STOLEN_ALLOWED: frozenset[str] = frozenset(
 #: походить від конкретного авто чи рядка набору: лічильники, ідентифікатор
 #: ресурсу CKAN і дати. Саме тому таблиця стану й може існувати поряд із
 #: даними — вона не про машини й не про людей, вона про файли.
-REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset(
+VEHICLE_REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset(
     {
         # Рік набору — він же ключ.
         "source_year",
@@ -122,12 +123,20 @@ REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset(
     }
 )
 
+#: Мітка свіжості заливання. Людини тут немає за побудовою — ім'я набору й
+#: мітки часу, — але таблиця однаково під сторожем: саме так «безпечна»
+#: службова табличка й обростає колонками на кшталт «хто запустив прохід».
+REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset(
+    {"dataset", "imported_at", "rows", "skipped"}
+)
+
 #: Кожна таблиця з її списком — щоб усі перевірки нижче були спільними.
 GUARDED: tuple[tuple[type[Base], frozenset[str]], ...] = (
     (VehicleRegistration, REGISTRATION_ALLOWED),
     (VehicleOperCode, OPER_CODE_ALLOWED),
     (StolenVehicle, STOLEN_ALLOWED),
-    (VehicleRegistryImport, REGISTRY_IMPORT_ALLOWED),
+    (VehicleRegistryImport, VEHICLE_REGISTRY_IMPORT_ALLOWED),
+    (RegistryImport, REGISTRY_IMPORT_ALLOWED),
 )
 
 #: 🔴 Друга сітка — на випадок, якщо колонку внесуть до списку вище не
