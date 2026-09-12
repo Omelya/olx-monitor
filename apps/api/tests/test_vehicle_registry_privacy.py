@@ -35,7 +35,7 @@ from __future__ import annotations
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import StolenVehicle, VehicleOperCode, VehicleRegistration
+from app.models import RegistryImport, StolenVehicle, VehicleOperCode, VehicleRegistration
 from app.models.base import Base
 
 #: 🔴 Усе, що дозволено тримати про реєстраційну дію: ключ зчеплення (VIN),
@@ -92,11 +92,17 @@ STOLEN_ALLOWED: frozenset[str] = frozenset(
     }
 )
 
+#: Мітка свіжості заливання. Людини тут немає за побудовою — ім'я набору й
+#: мітки часу, — але таблиця однаково під сторожем: саме так «безпечна»
+#: службова табличка й обростає колонками на кшталт «хто запустив прохід».
+REGISTRY_IMPORT_ALLOWED: frozenset[str] = frozenset({"dataset", "imported_at", "rows", "skipped"})
+
 #: Кожна таблиця з її списком — щоб усі перевірки нижче були спільними.
 GUARDED: tuple[tuple[type[Base], frozenset[str]], ...] = (
     (VehicleRegistration, REGISTRATION_ALLOWED),
     (VehicleOperCode, OPER_CODE_ALLOWED),
     (StolenVehicle, STOLEN_ALLOWED),
+    (RegistryImport, REGISTRY_IMPORT_ALLOWED),
 )
 
 #: 🔴 Друга сітка — на випадок, якщо колонку внесуть до списку вище не
