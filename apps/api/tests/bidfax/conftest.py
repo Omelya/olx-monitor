@@ -74,6 +74,17 @@ def not_a_lot() -> str:
 
 
 @pytest.fixture(scope="session")
+def challenge_real() -> str:
+    """✅ **Справжня** заглушка Cloudflare — 403, 5 986 Б (задача #939).
+
+    Пара до `lot_real`: другий бік тієї самої межі. `not_a_lot` поруч —
+    синтетична реконструкція цієї ж сторінки, і вона лишається, бо перевіряє
+    парсер; ця потрібна `_looks_like_challenge`, якій треба саме жива форма.
+    """
+    return load_lot("challenge-real-403")
+
+
+@pytest.fixture(scope="session")
 def lot_broken_vin() -> str:
     """Сторінка лоту, на якій VIN не є VIN за формою."""
     return load_lot("lot-broken-vin")
