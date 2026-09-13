@@ -28,6 +28,7 @@ import {
   LOT_LINK_LABEL,
   odometerText,
   salePriceText,
+  titleStatusText,
 } from "@/lib/listings/auction-report";
 
 /** Лот із прикладу в контракті — від нього відхиляємося в кожному тесті. */
@@ -308,5 +309,80 @@ describe("природа аукціонних даних", () => {
 
   test("без номера лоту заголовок лишається осмисленим", () => {
     assert.equal(lotTitle(lot({ lot_number: null })), "Аукціонний лот");
+  });
+});
+
+describe("тип тайтлу", () => {
+  /**
+   * 🔴 Головний тест цього блоку — рідний брат сторожа над `no_data`.
+   * «Тайтл: CLEAN» — єдине місце картки, де добру новину пише сам аукціон, і
+   * читається воно як «перевірку пройдено». Насправді `clean` каже лише, що
+   * страхова не списала авто; сам факт лоту з пошкодженням нікуди не дівається.
+   * Критерій 4 місії: жоден зі станів не читається як «авто чисте».
+   */
+  test("CLEAN не лишається голим словом", () => {
+    const text = titleStatusText("CLEAN");
+    assert.ok(text);
+    // Вихідний рядок лишається — за ним звіряються з bidfax.
+    assert.match(text, /^CLEAN/);
+    // …але сам по собі він більше не стоїть.
+    assert.notEqual(text, "CLEAN");
+    assert.match(text, /не списувала/i);
+    // І прямо сказано, чим це НЕ є.
+    assert.match(text, /не.*довідка про справність/i);
+  });
+
+  test("пояснення до CLEAN не обіцяє справності", () => {
+    const text = titleStatusText("CLEAN") ?? "";
+    for (const forbidden of [
+      /авто чист/i,
+      /без проблем/i,
+      /все гаразд/i,
+      /не пошкоджен/i,
+      /аварій не було/i,
+    ]) {
+      assert.doesNotMatch(text, forbidden, `CLEAN не сміє містити ${forbidden}`);
+    }
+  });
+
+  test("аварійні тайтли названі прямо", () => {
+    assert.match(titleStatusText("SALVAGE") ?? "", /списала/i);
+    assert.match(titleStatusText("REBUILT") ?? "", /відновили/i);
+    assert.match(titleStatusText("FLOOD") ?? "", /затоплен/i);
+  });
+
+  /**
+   * Живий лот 39160150 (bidfax, 13.09.2026) приніс саме такий рядок: аукціони
+   * дописують до тайтлу штат і обмеження, і словник має це витримувати.
+   */
+  test("тайтл із уточненням штату все одно розпізнається", () => {
+    const text = titleStatusText("CLEAR - DEALER ONLY (California)");
+    assert.ok(text);
+    assert.match(text, /^CLEAR - DEALER ONLY \(California\)/);
+    assert.match(text, /не списувала/i);
+  });
+
+  test("«Salvage Title» — той самий тайтл, що й «SALVAGE»", () => {
+    assert.match(titleStatusText("Salvage Title") ?? "", /списала/i);
+  });
+
+  /**
+   * 🔴 Тайтлів по штатах десятки. Вигадати переклад невідомому означало б
+   * підмінити документ здогадкою, тож невідоме віддається як є.
+   */
+  test("невідомий тайтл віддається без вигаданого перекладу", () => {
+    assert.equal(titleStatusText("AUTOBUY CERTIFICATE"), "AUTOBUY CERTIFICATE");
+  });
+
+  test("порожній тайтл лишається порожнім", () => {
+    assert.equal(titleStatusText(null), null);
+    assert.equal(titleStatusText("   "), null);
+  });
+
+  test("рядок у таблиці показує тайтл із поясненням", () => {
+    const row = lotRows(lot({ title_status: "CLEAN" })).find((r) => r.label === "Тайтл");
+    assert.ok(row);
+    assert.notEqual(row.value, "CLEAN");
+    assert.match(row.value, /CLEAN/);
   });
 });
