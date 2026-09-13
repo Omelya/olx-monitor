@@ -121,6 +121,17 @@ x-api-environment: &api-environment
   # Довідники OLX: строк свіжості кешу і строк його зберігання як резерву.
   DICTIONARY_CACHE_TTL_SECONDS: ${DICTIONARY_CACHE_TTL_SECONDS:-604800}
   DICTIONARY_CACHE_RETENTION_SECONDS: ${DICTIONARY_CACHE_RETENTION_SECONDS:-7776000}
+  # Доступ api до сервісу M12 (`app/bidfax/client.py`). Адреса — внутрішня за
+  # побудовою: порт fetcher-а назовні не публікується (див. сам сервіс нижче).
+  FETCHER_BASE_URL: ${FETCHER_BASE_URL:-http://fetcher:8100}
+  # 🔴 Та сама змінна, що читає й сам fetcher, — навмисно: це один секрет із
+  # двома читачами, і розводити його на два імені означало б завести спосіб
+  # мовчки їх розсинхронізувати (api слав би не той токен і діставав 401).
+  FETCHER_AUTH_TOKEN: ${FETCHER_AUTH_TOKEN:-}
+  # ⚠️ Більший за таймаут самого зовнішнього запиту навмисно: сюди входить
+  # очікування в черзі домену (до FETCHER_MAX_QUEUE_WAIT_SECONDS). Менше
+  # значення рвало б ту чергу — див. докстрінг `app/bidfax/client.py`.
+  API_FETCHER_TIMEOUT_SECONDS: ${API_FETCHER_TIMEOUT_SECONDS:-90}
 
 x-api-service: &api-service
   build:
@@ -258,6 +269,71 @@ services:
     # Разову задачу перезапускати не можна: невдала міграція крутилася б по
     # колу замість того, щоб чесно повалити деплой.
     restart: "no"
+
+  # ─────────────────────────────── fetcher ───────────────────────────────
+  # Сервіс М12 (§2.6 docs/roadmap.md): читає сторінки, які віддають 403
+  # звичайному HTTP-клієнту, і віддає їх HTML наявним парсерам.
+  #
+  # ⚠️ Окремий образ, а не спільний із api/worker/beat/bot. Чотири причини —
+  # у §2.6; практично вирішальна перша: рушій обходу має власний бюджет
+  # пам'яті, і всередині `api` він з'їдає її бюджет. Цей ризик у проєкті вже
+  # кусався — `next dev` під E2E падав з OOM саме на 8-ГБ вузлі.
+  #
+  # 🔴 **`ports:` тут НЕМАЄ, і це не недогляд.** Сервіс за задумом ходить куди
+  # скажуть, тому опублікований назовні `POST /fetch` — це відкритий проксі.
+  # Він доступний рівно з мережі `backend`, тобто зсередини стека, за іменем
+  # `http://fetcher:8100`. Перевірку цієї властивості тримає тест
+  # `apps/fetcher/tests/test_compose.py` — саме щоб рядок `ports:` не додали
+  # колись «щоб подивитись» і не забули прибрати.
+  fetcher:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.fetcher
+      target: prod
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-fetcher:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      # Redis — спільний зі стеком: своє сховище сервіс не заводить (§2.6).
+      # Імена без префікса `FETCHER_` навмисно: це та сама адреса, що в
+      # `*api-environment`, і двох джерел правди про неї бути не повинно.
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: ${REDIS_DB:-0}
+      FETCHER_LOG_LEVEL: ${FETCHER_LOG_LEVEL:-INFO}
+      # 🔴 Головне число сервісу: мінімальна пауза між зовнішніми запитами до
+      # ОДНОГО домену. Це чужий продакшн — зменшувати обережно й свідомо.
+      FETCHER_MIN_REQUEST_INTERVAL_SECONDS: ${FETCHER_MIN_REQUEST_INTERVAL_SECONDS:-3}
+      FETCHER_MAX_QUEUE_WAIT_SECONDS: ${FETCHER_MAX_QUEUE_WAIT_SECONDS:-60}
+      FETCHER_TIMEOUT_SECONDS: ${FETCHER_TIMEOUT_SECONDS:-20}
+      FETCHER_MAX_RETRIES: ${FETCHER_MAX_RETRIES:-3}
+      # `0` — «назавжди»: історія проданого лоту не міняється. Саме цим
+      # тримається критерій 5 М100 («повторний показ того самого VIN не
+      # породжує жодного нового запиту»), тому дефолт не чіпати без причини.
+      FETCHER_CACHE_TTL_SECONDS: ${FETCHER_CACHE_TTL_SECONDS:-0}
+      FETCHER_NEGATIVE_CACHE_TTL_SECONDS: ${FETCHER_NEGATIVE_CACHE_TTL_SECONDS:-2592000}
+      # ⚠️ Конфіг під проксі є, підключення немає: платний сервіс — це витрата,
+      # і вона не узгоджена. Порожнє — штатний і єдиний перевірений стан.
+      FETCHER_PROXY_URL: ${FETCHER_PROXY_URL:-}
+      # Другий рубіж доступу (перший — відсутність `ports:` вище). Порожній —
+      # штатно для стека, де сервіс живе лише в `backend`.
+      FETCHER_AUTH_TOKEN: ${FETCHER_AUTH_TOKEN:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request
+          sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8100/health", timeout=5).status == 200 else 1)
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 20s
+    networks: [backend]
 
   # ───────────────────────────────── web ─────────────────────────────────
   web:

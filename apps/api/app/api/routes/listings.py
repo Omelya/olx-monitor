@@ -34,11 +34,14 @@ from app.api.deps import (
 from app.core.errors import error_responses
 from app.schemas.price_benchmark import PriceBenchmarkRead
 from app.schemas.vehicle_report import (
+    AuctionLotRead,
+    AuctionReportRead,
     RegistryAction,
     VehicleAttributes,
     VehicleReportRead,
 )
 from app.schemas.watch import WatchRead
+from app.services.vehicle_report import AuctionReport as ServiceAuction
 from app.services.vehicle_report import VehicleAttributes as ServiceAttributes
 
 router = APIRouter(prefix="/listings", tags=["listings"])
@@ -137,10 +140,35 @@ async def read_listing_price_benchmark(
         "**від 11 днів**, тож дія цього тижня тут ще не з'явиться. Поле "
         "`attribution` містить обов'язкову за CC BY 4.0 назву джерела — "
         "показуйте її дослівно.\n\n"
-        "**Пробігу й даних про ДТП тут немає й не буде** — безкоштовного "
-        "джерела для них не існує, а в наборі МВС немає навіть колонки пробігу. "
-        "Полів під них не заведено навмисно: `null` клієнт прочитав би як «ще "
-        "не завантажилось»." + _VISIBILITY_NOTE
+        "**Пробігу й даних про ДТП з реєстру МВС тут немає й не буде** — "
+        "безкоштовного джерела для них не існує, а в наборі МВС немає навіть "
+        "колонки пробігу. Полів під них не заведено навмисно: `null` клієнт "
+        "прочитав би як «ще не завантажилось».\n\n"
+        "**`auction`** — окремий блок про американські аукціони (Copart/IAAI у "
+        "тому вигляді, як їх публікує bidfax). 🔴 **`auction.status = no_data` "
+        "не є доброю новиною й не означає нічого:** сховище аукціонних лотів "
+        "наповнюється **поштучно й вручну**, а не знімком джерела, тож "
+        "більшість VIN-ів у ньому відсутні просто тому, що до них не дійшли "
+        "руки. Це «ми не дивилися» — не «авто не з аукціону», не «аварій не "
+        "було» і не «історія чиста». Саме тому стан названий `no_data`, а не "
+        "`not_found`: `not_found` у полі `status` вище означає протилежне — "
+        "джерело прочитане цілком, збігу немає.\n\n"
+        "🔴 **`auction.lots[].source_url` показуйте як посилання і беріть "
+        "дослівно.** Фото аукціонних лотів ми не зберігаємо (рішення власника "
+        "продукту), тому ця адреса — **єдиний** шлях користувача до деталей і "
+        "фото. Збирати її з частин не можна: в адресі попереду VIN стоять "
+        "номер лоту й слаг аукціону, які з VIN не виводяться, а сконструйоване "
+        "посилання вже приводило на загальний каталог замість авто "
+        "(§2.5.8 п. 3).\n\n"
+        "🔴 **`auction.lots[].odometer_value` не показуйте без "
+        "`odometer_unit`.** На аукціонах США пробіг у **милях**; число, мовчки "
+        "підписане як «км», — помилка в 1,6 раза на головному числі картки "
+        "(45 000 mi = 72 400 км). Обидва поля приходять разом або не приходять "
+        "зовсім.\n\n"
+        "⚠️ **Лоти повертаються всі**, від найсвіжішого продажу до "
+        "найдавнішого: одне авто могли продавати двічі, і ця послідовність і є "
+        "аукціонною історією. Усе в лоті — стан **на дату `sold_at`**, а не "
+        "сьогоднішній: авто після аукціону могли відновити." + _VISIBILITY_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
@@ -173,6 +201,7 @@ async def read_listing_vehicle_report(
         wanted=report.wanted,
         registry_updated_at=report.registry_updated_at,
         imported_at=report.imported_at,
+        auction=_auction(report.auction),
     )
 
 
@@ -266,4 +295,43 @@ def _attributes(source: ServiceAttributes | None) -> VehicleAttributes | None:
         body=source.body,
         fuel=source.fuel,
         capacity=source.capacity,
+    )
+
+
+def _auction(source: ServiceAuction) -> AuctionReportRead:
+    """Аукціонний блок із сервісу → схема.
+
+    🔴 Повертається **завжди**, навіть коли лотів немає: стан `no_data` — це
+    названа відповідь «ми не дивилися», а `null` на його місці UI показав би
+    спіннером або сховав би блок, тобто сказав би мовчанням «усе гаразд».
+
+    `source_url` їде **як є з бази**: ні добудови, ні нормалізації, ні
+    параметрів — адреса лоту не обчислюється з VIN (§2.5.8 п. 3).
+    """
+    return AuctionReportRead(
+        status=source.status,
+        lots=[
+            AuctionLotRead(
+                source_url=lot.source_url,
+                lot_number=lot.lot_number,
+                auction=lot.auction,
+                sold_at=lot.sold_at,
+                sale_price=lot.sale_price,
+                currency=lot.currency,
+                # 🔴 Одометр їде лише повним: число без одиниці в схемі
+                # означало б для клієнта «підпиши як завгодно», а милі,
+                # підписані як кілометри, — помилка в 1,6 раза.
+                odometer_value=lot.odometer_value if lot.has_odometer() else None,
+                odometer_unit=lot.odometer_unit if lot.has_odometer() else None,
+                primary_damage=lot.primary_damage,
+                secondary_damage=lot.secondary_damage,
+                title_status=lot.title_status,
+                make=lot.make,
+                model=lot.model,
+                year=lot.year,
+                color=lot.color,
+                fetched_at=lot.fetched_at,
+            )
+            for lot in source.lots
+        ],
     )

@@ -191,7 +191,12 @@ async def test_offset_translates_to_a_page_number(make_client: Any, feed_html: s
 
 
 async def test_403_is_a_loud_separate_error(make_client: Any) -> None:
-    """🔴 403 — не «щось пішло не так», а «нас ріже WAF». Обхід не робиться."""
+    """🔴 403 — не «щось пішло не так», а «нас ріже WAF».
+
+    Клієнт обхід не робить — і це сторож межі, а не тимчасова поведінка: після
+    запуску М12 (§2.6 `docs/roadmap.md`) обхід живе в окремому сервісі, а сюди
+    він не заповзає. Тест має лишитись зеленим і тоді.
+    """
     client, fake = make_client(html_response(403))
     with pytest.raises(AutoRiaBlockedError):
         await client.search(PARAMS)
@@ -288,7 +293,11 @@ async def test_polite_pause_between_requests(feed_html: str) -> None:
 
 
 async def test_user_agent_is_our_own(make_client: Any, feed_html: str) -> None:
-    """⚠️ UA власний, не підміна під браузер (§12.1) — і саме з ним були 200."""
+    """⚠️ UA власний, не підміна під браузер (§12.1) — і саме з ним були 200.
+
+    Лишається чинним і після запуску М12 (§2.6): браузерний відбиток — справа
+    того сервісу, а не цього клієнта.
+    """
     client, fake = make_client(html_response(200, feed_html))
     await client.search(PARAMS)
     user_agent = fake.last_request.headers["user-agent"]

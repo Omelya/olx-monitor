@@ -226,6 +226,57 @@ jobs:
       - name: pytest
         run: uv run pytest
 
+  # ───────────────────────────── fetcher ──────────────────────────────────
+  # Сервіс М12 (`apps/fetcher`) — окремий Python-пакет зі своїм `uv.lock`, тому
+  # й окрема джоба: `uv sync --frozen` у `apps/api` про нього нічого не знає.
+  #
+  # Одна джоба на лінт і тести разом, а не дві як у `api`. Причина — ціна: тут
+  # 68 тестів, які не потребують ані бази, ані Redis (fakeredis) і йдуть за
+  # ~7 с, тож другий `checkout` + `uv sync` коштував би більше, ніж сам прогін.
+  #
+  # ⚠️ `services:` немає навмисно: Postgres сервісу М12 не потрібен зовсім, а
+  # Redis у тестах підміняється `fakeredis[lua]`. Extra `[lua]` обов'язковий —
+  # черга домену резервує слот Lua-скриптом, і без `lupa` fakeredis відповідає
+  # на `EVAL` «unknown command», через що тести мовчки поїхали б перевіряти
+  # процес-локальний запобіжник замість справжньої черги.
+  fetcher:
+    name: fetcher
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/fetcher
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: apps/fetcher/uv.lock
+
+      - name: Встановити Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Встановити залежності
+        run: uv sync --frozen
+
+      - name: ruff check
+        run: uv run ruff check .
+
+      - name: ruff format --check
+        run: uv run ruff format --check .
+
+      - name: mypy
+        run: uv run mypy
+
+      # Серед них — сторож `tests/test_compose.py`, який стежить, щоб у сервісу
+      # `fetcher` не з'явився `ports:` у жодному з compose-файлів: відкритий
+      # назовні `POST /fetch` — це відкритий проксі. Він читає `docker-compose*.yml`
+      # з кореня репо, тому працює саме тут, а не тільки локально.
+      - name: pytest
+        run: uv run pytest
+
   web:
     name: web
     runs-on: ubuntu-latest
@@ -708,7 +759,7 @@ jobs:
           # 80/443 просто не піднімуться. Список ловить і це, і будь-який новий
           # сервіс, доданий у базовий файл повз цю джобу: йому теж потрібні
           # 'build: !reset null' і 'ports: !reset []'.
-          expected="api beat bot migrate postgres redis web worker"
+          expected="api beat bot fetcher migrate postgres redis web worker"
           actual=$(jq -r '.services | keys | join(" ")' "$config")
           if [ "$actual" != "$expected" ]; then
             echo "::error::Склад прод-стека змінився. Очікувалось: $expected. У рендері: $actual. Якщо сервіс доданий свідомо — онови список у цій джобі й переконайся, що в docker-compose.prod.yml він має 'build: !reset null' і 'ports: !reset []'."

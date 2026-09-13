@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1.7
+# Образ сервісу М12 (`apps/fetcher`) — окремий від `api` навмисно.
+#
+# Чому не спільний образ із api/worker/beat/bot. Причини ті самі чотири, що
+# в §2.6 docs/roadmap.md, і найпрактичніша з них видна саме тут: цей сервіс
+# має власну траєкторію росту по пам'яті. Сьогодні він легкий (httpx + власний
+# TLS-контекст, розбір вибору — у докстрінгу `fetcher/transport.py`), але якщо
+# задача 3 упреться в JS-челендж, другим рушієм сюди приїде headless Chromium
+# і ~800 МБ залежностей. У спільному образі ця вага лягла б на api, worker,
+# beat і bot — тобто на всіх, кому вона не потрібна.
+#
+# Контекст збірки — корінь репозиторію (як у решти образів).
+
+ARG PYTHON_VERSION=3.12
+ARG UV_VERSION=0.11.7
+
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+# ──────────────────────────────── base ────────────────────────────────
+FROM python:${PYTHON_VERSION}-slim-bookworm AS base
+
+COPY --from=uv /uv /uvx /usr/local/bin/
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /app
+
+# ──────────────────────────────── dev ─────────────────────────────────
+# Використовується docker-compose.override.yml: код монтується томом,
+# dev-залежності (ruff, mypy, pytest) є всередині.
+FROM base AS dev
+
+COPY apps/fetcher/pyproject.toml apps/fetcher/uv.lock apps/fetcher/.python-version ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project
+
+COPY apps/fetcher/ ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen
+
+EXPOSE 8100
+CMD ["uvicorn", "fetcher.main:app", "--host", "0.0.0.0", "--port", "8100", "--reload"]
+
+# ──────────────────────────────── prod ────────────────────────────────
+FROM base AS prod
+
+# Спершу лише маніфести — шар із залежностями кешується між збірками.
+COPY apps/fetcher/pyproject.toml apps/fetcher/uv.lock apps/fetcher/.python-version ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-dev
+
+COPY apps/fetcher/ ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
+
+RUN useradd --create-home --uid 1000 app \
+    && chown -R app:app /app /opt/venv
+USER app
+
+EXPOSE 8100
+CMD ["uvicorn", "fetcher.main:app", "--host", "0.0.0.0", "--port", "8100"]

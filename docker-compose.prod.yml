@@ -99,6 +99,23 @@ services:
     <<: *prod-api
     build: !reset null
 
+  # ─────────────────────────────── fetcher ───────────────────────────────
+  # Сервіс М12 — ОКРЕМИЙ образ, не `*prod-api`: у нього свій `pyproject.toml`
+  # і свій `Dockerfile.fetcher` (§2.6 docs/roadmap.md, «інший рантайм»).
+  #
+  # ⚠️ Рядок `build: !reset null` тут обов'язковий рівно з тієї ж причини, що
+  # й у сусідів: на VPS немає ні `apps/`, ні `docker/`, будувати там нема з
+  # чого. І тег мусить стояти БУКВАЛЬНО на ключі сервісу — через `<<:` він
+  # губиться, і `build:` з базового файла тихо повертається.
+  #
+  # 🔴 `ports:` немає й тут. На проді це особливо важливо: єдина точка входу
+  # на VPS — спільний Traefik, і сервіс, який ходить куди скажуть, не має
+  # права зʼявитись поруч із ним навіть на loopback.
+  fetcher:
+    image: ${IMAGE_REGISTRY:-ghcr.io/omelya/olx-monitor}-fetcher:${IMAGE_TAG:-latest}
+    pull_policy: always
+    build: !reset null
+
   # ───────────────────────────────── web ─────────────────────────────────
   web:
     image: ${IMAGE_REGISTRY:-ghcr.io/omelya/olx-monitor}-web:${IMAGE_TAG:-latest}

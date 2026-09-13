@@ -7,6 +7,12 @@
 """
 
 from app.models.admin_audit_log import AdminAuditLog
+from app.models.auction_lot import (
+    AUCTION_MAX_LENGTH,
+    LOT_NUMBER_MAX_LENGTH,
+    SOURCE_URL_MAX_LENGTH,
+    AuctionLot,
+)
 from app.models.auth_event import (
     IP_MAX_LENGTH,
     USER_AGENT_MAX_LENGTH,
@@ -24,6 +30,7 @@ from app.models.enums import (
     ListingStatus,
     NotificationSourceKind,
     NotificationType,
+    OdometerUnit,
     PollRunStatus,
     VehicleOperGroup,
     WatchStatus,
@@ -56,16 +63,20 @@ from app.models.vehicle_registration import VehicleRegistration
 from app.models.vehicle_registry_import import VehicleRegistryImport
 
 __all__ = [
+    "AUCTION_MAX_LENGTH",
     "EMAIL_MAX_LENGTH",
     "IP_MAX_LENGTH",
+    "LOT_NUMBER_MAX_LENGTH",
     "REGISTRY_STOLEN_VEHICLES",
     "REMOVED_GRACE_PERIOD",
     "REMOVED_GRACE_PERIOD_SECONDS",
     "SEED_OPER_CODES",
+    "SOURCE_URL_MAX_LENGTH",
     "USER_AGENT_MAX_LENGTH",
     "WATCH_DEFAULT_CHECK_INTERVAL_SECONDS",
     "AdminAction",
     "AdminAuditLog",
+    "AuctionLot",
     "AuthEvent",
     "AuthEventType",
     "Base",
@@ -86,6 +97,7 @@ __all__ = [
     "NotificationDelivery",
     "NotificationSourceKind",
     "NotificationType",
+    "OdometerUnit",
     "PollRun",
     "PollRunStatus",
     "PriceAggregate",
