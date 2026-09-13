@@ -19,7 +19,7 @@ from fetcher.cache import ResponseCache
 from fetcher.config import settings
 from fetcher.ratelimit import DomainRateLimiter
 from fetcher.service import FetchService
-from fetcher.transport import HttpxTransport, Transport
+from fetcher.transport import FlareSolverrTransport, HttpxTransport, Transport
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +56,46 @@ def get_transport() -> Transport:
     global _transport  # один процес — один пул з'єднань
     with _transport_lock:
         if _transport is None:
-            _transport = HttpxTransport(
-                user_agent=settings.user_agent,
-                timeout_seconds=settings.timeout_seconds,
-                max_response_bytes=settings.max_response_bytes,
-                proxy_url=settings.proxy_url,
-            )
+            _transport = build_transport()
         return _transport
+
+
+def build_transport() -> Transport:
+    """Зібрати рушій, названий конфігом. Єдине місце, де робиться цей вибір.
+
+    🔴 Вибір рушія — це вибір **ціни**, і обидві вітки її називають: легкий
+    відповідає за частки секунди й тримає 78 МБ, важкий коштує ~12 с на запит і
+    піднімає Chromium на 600+ МБ (виміри #934/#936/#940 — таблиця в докстрінгу
+    `fetcher/transport.py`). Тому дефолт `httpx`, а важкий вмикається явно.
+    """
+    if settings.engine == "flaresolverr":
+        if not settings.flaresolverr_url:
+            # Падаємо голосно й одразу. Мовчки відкотитись на `httpx` було б
+            # гірше за помилку: рушій обрали саме тому, що легкий цю ціль не
+            # пробиває, і тихий відкат дав би 403 замість зрозумілої причини.
+            raise RuntimeError(
+                "FETCHER_ENGINE=flaresolverr, але FETCHER_FLARESOLVERR_URL порожній — "
+                "рушію нікуди йти (див. сервіс `flaresolverr` у docker-compose.yml)"
+            )
+        logger.info(
+            "рушій flaresolverr: %s (сесія: %s, таймаут %.0f с)",
+            settings.flaresolverr_url,
+            "так" if settings.flaresolverr_session else "ні",
+            settings.flaresolverr_timeout_seconds,
+        )
+        return FlareSolverrTransport(
+            base_url=settings.flaresolverr_url,
+            timeout_seconds=settings.flaresolverr_timeout_seconds,
+            max_response_bytes=settings.max_response_bytes,
+            use_session=settings.flaresolverr_session,
+        )
+
+    return HttpxTransport(
+        user_agent=settings.user_agent,
+        timeout_seconds=settings.timeout_seconds,
+        max_response_bytes=settings.max_response_bytes,
+        proxy_url=settings.proxy_url,
+    )
 
 
 async def close_transport() -> None:

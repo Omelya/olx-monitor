@@ -80,3 +80,81 @@ def test_cache_ttl_zero_means_forever_by_default() -> None:
 def test_min_interval_default_is_the_slower_of_the_two_known() -> None:
     """3 с — від AUTO.RIA, а не 2 с від OLX: про цільові домени М12 не відомо нічого."""
     assert Settings().min_request_interval_seconds == 3.0
+
+
+# ───────────────────────── другий рушій ─────────────────────────
+
+
+def test_engine_default_stays_httpx() -> None:
+    """🔴 Дефолт — легкий рушій, і це не стильова вимога.
+
+    Важкий коштує ~12 с на запит проти часток секунди й піднімає Chromium на
+    600+ МБ (вимір #940). Зробити його дефолтним означало б віддати цю ціну
+    всім споживачам сервісу, включно з тими, кому вистачає `httpx`.
+    """
+    assert Settings().engine == "httpx"
+
+
+def test_flaresolverr_timeout_is_separate_and_covers_the_measured_challenge() -> None:
+    """Окремий таймаут, і він із запасом над виміряними ~12 с.
+
+    Спільні з `httpx` 20 с лишали б запас 8 с — перший же ускладнений челендж
+    віддавав би таймаут замість сторінки, і платили б ми за це повторним
+    походом у чужий сайт.
+    """
+    settings = Settings()
+    assert settings.flaresolverr_timeout_seconds == 90.0
+    assert settings.flaresolverr_timeout_seconds > settings.timeout_seconds
+    # Вимір #936/#940: ~12 с на проходження челенджу.
+    assert settings.flaresolverr_timeout_seconds >= 12.0 * 3
+
+
+def test_flaresolverr_session_is_off_by_default() -> None:
+    """Сесія пришвидшує вдесятеро, але тримає Chromium резидентно на ~571 МБ.
+
+    На 8-ГБ вузлі (ризик № 1 §2.6) це вмикають свідомо, а не за замовчуванням.
+    """
+    assert Settings().flaresolverr_session is False
+
+
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_blank_flaresolverr_url_becomes_none(raw: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Той самий капкан, що з `proxy_url`: у compose змінна приїжджає порожнім рядком.
+
+    `${FETCHER_FLARESOLVERR_URL:-}` дає `""`, і без цього перетворення рушій
+    пішов би будувати клієнт на порожній базовій адресі замість зрозумілої
+    помилки конфігурації.
+    """
+    monkeypatch.setenv("FETCHER_FLARESOLVERR_URL", raw)
+    assert Settings().flaresolverr_url is None
+
+
+def test_flaresolverr_engine_without_url_fails_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Обраний важкий рушій без адреси — це помилка конфігурації, а не тихий відкат.
+
+    🔴 Мовчки повернутись на `httpx` було б гірше: рушій обрали саме тому, що
+    легкий цю ціль не пробиває, тож відкат дав би 403 замість причини.
+    """
+    from fetcher.config import settings as live_settings
+    from fetcher.deps import build_transport
+
+    # Патчимо той самий екземпляр, який читає `deps` — він імпортує його з
+    # `fetcher.config`, тож джерело правди одне.
+    monkeypatch.setattr(live_settings, "engine", "flaresolverr")
+    monkeypatch.setattr(live_settings, "flaresolverr_url", None)
+    with pytest.raises(RuntimeError, match="FETCHER_FLARESOLVERR_URL"):
+        build_transport()
+
+
+def test_engine_choice_builds_the_named_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`FETCHER_ENGINE` справді перемикає рушій — інакше вся конфігурація декоративна."""
+    from fetcher.config import settings as live_settings
+    from fetcher.deps import build_transport
+    from fetcher.transport import FlareSolverrTransport, HttpxTransport
+
+    monkeypatch.setattr(live_settings, "engine", "flaresolverr")
+    monkeypatch.setattr(live_settings, "flaresolverr_url", "http://flaresolverr:8191")
+    assert isinstance(build_transport(), FlareSolverrTransport)
+
+    monkeypatch.setattr(live_settings, "engine", "httpx")
+    assert isinstance(build_transport(), HttpxTransport)

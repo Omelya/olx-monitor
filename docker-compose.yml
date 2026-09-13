@@ -307,6 +307,20 @@ services:
       FETCHER_MAX_QUEUE_WAIT_SECONDS: ${FETCHER_MAX_QUEUE_WAIT_SECONDS:-60}
       FETCHER_TIMEOUT_SECONDS: ${FETCHER_TIMEOUT_SECONDS:-20}
       FETCHER_MAX_RETRIES: ${FETCHER_MAX_RETRIES:-3}
+      # ── Рушій ────────────────────────────────────────────────────────
+      # 🔴 Дефолт `httpx` і мусить ним лишитися: важкий рушій коштує ~12 с на
+      # запит (вимір #936/#940) проти часток секунди. Вмикається явно —
+      # `FETCHER_ENGINE=flaresolverr` разом із профілем `flaresolverr` нижче.
+      FETCHER_ENGINE: ${FETCHER_ENGINE:-httpx}
+      # Адреса сервісу з патченим Chromium. Порожня — штатний стан для стека на
+      # легкому рушії; сервіс `flaresolverr` тоді взагалі не піднятий.
+      FETCHER_FLARESOLVERR_URL: ${FETCHER_FLARESOLVERR_URL:-}
+      # ⚠️ Окремий від FETCHER_TIMEOUT_SECONDS навмисно: 20 с на челендж, що
+      # коштує ~12 с, лишають запас 8 с — розбір у fetcher/config.py.
+      FETCHER_FLARESOLVERR_TIMEOUT_SECONDS: ${FETCHER_FLARESOLVERR_TIMEOUT_SECONDS:-90}
+      # Сесія: 12 с → 1.26 с на другому запиті (вимір #940), але Chromium
+      # лишається резидентно на ~571 МБ. На 8-ГБ вузлі — свідомо, не за звичкою.
+      FETCHER_FLARESOLVERR_SESSION: ${FETCHER_FLARESOLVERR_SESSION:-false}
       # `0` — «назавжди»: історія проданого лоту не міняється. Саме цим
       # тримається критерій 5 М100 («повторний показ того самого VIN не
       # породжує жодного нового запиту»), тому дефолт не чіпати без причини.
@@ -333,6 +347,53 @@ services:
       timeout: 10s
       retries: 6
       start_period: 20s
+    networks: [backend]
+
+  # ──────────────────────────── flaresolverr ─────────────────────────────
+  # Другий рушій M12: патчений Chromium за HTTP-API. Обраний **за виміром**
+  # #940, а не наперед — числа й розбір альтернативи (власний Chromium усередині
+  # `apps/fetcher`) у докстрінгу `apps/fetcher/fetcher/transport.py`.
+  #
+  # 🔴 **`profiles:` тут обов'язковий.** Образ важить 778 МБ, а під запитом
+  # Chromium піднімається до 619–643 МБ RSS (вимір #940). Вузол — 8 ГБ, і OOM на
+  # ньому вже траплявся (`next dev` під E2E). Тому сервіс НЕ стартує зі
+  # звичайним `docker compose up`: підняти його треба свідомо —
+  #
+  #   FETCHER_ENGINE=flaresolverr \
+  #   FETCHER_FLARESOLVERR_URL=http://flaresolverr:8191 \
+  #   docker compose --profile flaresolverr up -d flaresolverr fetcher
+  #
+  # 🔴 `ports:` немає з тієї ж причини, що й у `fetcher`: сервіс ходить куди
+  # скажуть, тож опублікований назовні — це відкритий проксі, ще й з браузером.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:${FLARESOLVERR_TAG:-latest}
+    restart: unless-stopped
+    profiles: ["flaresolverr"]
+    environment:
+      LOG_LEVEL: ${FLARESOLVERR_LOG_LEVEL:-info}
+      # Ідл-сесії живуть довго й тримають Chromium у пам'яті. Прибирати їх
+      # автоматично — єдиний спосіб не платити 571 МБ за сесію, про яку забули.
+      SESSION_TTL_MINUTES: ${FLARESOLVERR_SESSION_TTL_MINUTES:-10}
+      TZ: ${TZ:-Europe/Kyiv}
+    # ⚠️ Стеля пам'яті не косметика, а той самий ризик № 1 §2.6: без неї пік
+    # Chromium конкурує за RAM із postgres і api на 8-ГБ вузлі. 1 ГБ — це
+    # виміряний пік 643 МБ плюс запас; менше почне вбивати браузер посеред
+    # челенджу.
+    mem_limit: ${FLARESOLVERR_MEM_LIMIT:-1g}
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - |
+          import sys, urllib.request
+          sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8191/health", timeout=5).status == 200 else 1)
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      # ⚠️ Довший за решту стека навмисно: сервіс піднімає браузер, а не процес
+      # на кілька мегабайтів.
+      start_period: 45s
     networks: [backend]
 
   # ───────────────────────────────── web ─────────────────────────────────
