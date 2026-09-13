@@ -17,14 +17,18 @@ Cloudflare б'є по автомату, а не по адресі (§2.5.8 п. 5
 `HTML → структура`. Сенс писати його заздалегідь був такий: коли зʼявиться
 транспорт, розбір уже буде написаний і покритий тестами.
 
-⚠️ **Транспорт зʼявився, а розмітка — ні** (13.09.2026, задача 3 хвилі).
-`app/bidfax/client.py` ходить крізь сервіс M12 і працює; сам bidfax віддав йому
-JS-перевірку Cloudflare замість сторінки на всіх пробуваних адресах. Тобто
-припущення нижче — про підписи полів, їхній порядок, формат дати й одиниці —
-**досі жодного разу не звірялися з живим bidfax**, і перша зустріч із ним,
-найімовірніше, коштуватиме правки патернів. Це очікуваний результат, а не збій:
-патерни навмисно шукають підпис поля й значення поруч, не спираючись на класи
-обгорток.
+✅ **Розмітку побачили — і патерни справді довелося правити** (13.09.2026,
+задача #936). Патчений браузер (FlareSolverr) пройшов челендж Cloudflare з того
+самого датацентрового IP, тож справа була не в адресі, а у виконанні JavaScript.
+Жива сторінка лежить у `tests/bidfax/fixtures/lot-real-39160062.html`.
+
+🔴 Передбачення справдилось дослівно: на першій живій сторінці читалися **4 поля
+з 15** при повністю зелених 64 тестах на синтетиці. Причина виявилась одна й
+системна — **`&nbsp;` між кожним підписом і значенням** (для регулярки це шість
+звичайних знаків, а не пробіл), тому її прибирають один раз у `_strip_noise`, а
+не латають у кожному патерні окремо. Решта розбіжностей — українські підписи,
+ціна продажу лише в `<meta description>`, марка й модель у хлібних крихтах —
+перелічені в `tests/bidfax/fixtures/README.md`.
 
 🔴 Фото не витягуємо — взагалі
 ──────────────────────────────
@@ -215,13 +219,18 @@ def _labelled(*labels: str, value: str = r"([^<]+)") -> re.Pattern[str]:
     означень зазвичай є.
     """
     alternatives = "|".join(re.escape(label) for label in labels)
+    # 🔴 Підпис не може починатися всередині слова або після дефіса. Без цього
+    # `Color` збігається в `border-color:` інлайнового CSS рекламного блоку — і
+    # `color` на першій же живій сторінці дорівнював `currentcolor; ...` замість
+    # `Gray` (#936). `\b` від цього не рятує: `-color` теж закінчується на межі
+    # слова, а далі йде двокрапка, тобто рівно те, чого патерн і чекає.
     # 🔴 `\b` після підпису, і одразу за ним — або двокрапка, або межа елемента.
     # Без цього `Model` збігається всередині «MODEL S 2020 blue» у `<h1>`, і поле
     # `model` тихо заповнюється шматком заголовка: значення виглядає
     # правдоподібно, тому помилку ніхто й не шукає. Те саме стосується `Make` в
     # «Make an offer» і `Title` в довільній прозі.
     return re.compile(
-        rf"(?:{alternatives})\b\s*(?::\s*|(?=<))\s*(?:</[^>]+>)?{_GAP}{value}",
+        rf"(?<![-\w])(?:{alternatives})\b\s*(?::\s*|(?=<))\s*(?:</[^>]+>)?{_GAP}{value}",
         re.IGNORECASE,
     )
 
@@ -270,14 +279,16 @@ _ODOMETER_RE: Final = _labelled(
     "Mileage",
     "Пробіг",
     "Пробег",
-    value=r"([\d\s.,]*\d)\s*([A-Za-z.]+|км|миль|милі)?",
+    value=r"([\d\s.,]*\d)\s*([A-Za-z.]+|км|кілометрів|миль|милі|миля)?",
 )
 
 #: Основне пошкодження — дослівно, як пише аукціон (`FRONT END`, `ALL OVER`).
 #: Підпис «Основні ушкодження» узятий із картки AUTO.RIA (§2.5.8 п. 5).
 _PRIMARY_DAMAGE_RE: Final = _labelled(
+    "Основне ушкодження",
     "Primary damage",
     "Damage",
+    "Пошкодження",
     "Основні ушкодження",
     "Основные повреждения",
     "Основное повреждение",
@@ -285,19 +296,22 @@ _PRIMARY_DAMAGE_RE: Final = _labelled(
 
 #: Додаткове пошкодження — так само дослівно.
 _SECONDARY_DAMAGE_RE: Final = _labelled(
-    "Secondary damage", "Додаткові ушкодження", "Дополнительные повреждения"
+    "Другорядне пошкодження",
+    "Secondary damage",
+    "Додаткові ушкодження",
+    "Дополнительные повреждения",
 )
 
 #: Тип тайтлу (`salvage`, `clean`, `rebuilt`). Рядок, а не перелік: у США він
 #: різний по штатах, і зашивати його ми не бралися (колонка `title_status`).
-_TITLE_RE: Final = _labelled("Title", "Document type", "Тип документа", "Тайтл")
+_TITLE_RE: Final = _labelled("Документи", "Title", "Document type", "Тип документа", "Тайтл")
 
 #: Марка, модель, рік і колір — 🔴 після відмови від фото це **єдиний спосіб**
 #: для користувача звірити, що знайдений лот про його авто.
 _MAKE_RE: Final = _labelled("Make", "Марка")
 _MODEL_RE: Final = _labelled("Model", "Модель")
-_YEAR_RE: Final = _labelled("Year", "Рік", "Год", value=r"((?:19|20)\d{2})")
-_COLOR_RE: Final = _labelled("Color", "Colour", "Колір", "Цвет")
+_YEAR_RE: Final = _labelled("Рік випуску", "Year", "Рік", "Год", value=r"((?:19|20)\d{2})")
+_COLOR_RE: Final = _labelled("Колір кузова", "Color", "Colour", "Колір", "Цвет", value=r"([^<\n]+)")
 
 #: ⚠️ Те саме поле, але **без обмеження на 17 знаків** — і використовується воно
 #: рівно для одного: щоб сказати людині, що саме на сторінці стоїть замість VIN.
@@ -306,8 +320,56 @@ _COLOR_RE: Final = _labelled("Color", "Colour", "Колір", "Цвет")
 #: знаків» — різні новини, і друга економить людині похід у файл.
 _VIN_LOOSE_RE: Final = _labelled("VIN", "VIN code", "VIN-код", value=r"([A-Za-z0-9]{5,25})")
 
+#: 🔴 Написання «значення немає», якими живий bidfax заповнює порожні поля
+#: (#936: `Другорядне пошкодження: Не вказано`, `Примітка: Відсутня`). У базі
+#: це мусить бути `NULL`, а не текст: інакше «пошкоджень не вказано» не
+#: відрізнити від пошкодження з такою назвою, а `COUNT(secondary_damage)`
+#: рахуватиме порожні поля як заповнені.
+_EMPTY_VALUES: Final = frozenset(
+    {"не вказано", "не указано", "відсутня", "відсутнє", "відсутній", "n/a", "-", "—"}
+)
+
 #: Тег — для зачистки залишків розмітки всередині вийнятого значення.
 _TAG_RE: Final = re.compile(r"<[^>]+>")
+
+#: `<script>`/`<style>` цілком і **вміст атрибута `style="…"`**. 🔴 Теж не
+#: косметика: на живій сторінці стоять рекламні блоки з інлайновим CSS, а в
+#: ньому — `color:`, `font-size:` тощо. Підпис поля `Color` знаходиться саме
+#: там, і `color` на першій живій сторінці дорівнював `currentcolor; border-…`
+#: (#936). Числа в CSS так само залюбки читаються як `year` чи `odometer`.
+_SCRIPT_STYLE_RE: Final = re.compile(r"<(script|style)\b.*?</\1\s*>", re.DOTALL | re.IGNORECASE)
+_STYLE_ATTR_RE: Final = re.compile(r"""\bstyle\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
+
+#: 🔴 Ціна продажу з `<meta name="description">` — **запасне і єдине джерело**
+#: (задача #936, вимір на трьох живих лотах). У картці лоту ціни продажу немає
+#: взагалі: видимі суми там — `Оціночна вартість` (оцінка до аварії) і
+#: `Ціна ремонту`, і жодна з них не є тим, за скільки авто пішло з молотка. На
+#: тесті вони відрізнялися від справжніх $4250 учетверо. Сама ж ціна стоїть
+#: тільки в описі: «…був проданий на аукціоні IAAI 12.09.2026 … за ціною $4250».
+#:
+#: ⚠️ Шукається по **повному** HTML (як `_canonical_url`), бо `<meta>` живе в
+#: `<head>`, який `_strip_noise` вирізає.
+_DESCRIPTION_META_RE: Final = re.compile(
+    r'<meta\b(?=[^>]*\bname=["\']description["\'])[^>]*\bcontent=["\']([^"\']*)["\']',
+    re.IGNORECASE,
+)
+_DESCRIPTION_PRICE_RE: Final = re.compile(r"за ціною\s*([^\s,.;]+)", re.IGNORECASE)
+
+#: 🔴 Хлібні крихти — запасне джерело **марки й моделі**. Підписаних полів
+#: `Make`/`Model` на живому bidfax немає взагалі (#936): марка й модель стоять
+#: у крихтах (`Головна » Tesla » Model S`) і в заголовку. Крихти надійніші за
+#: `<h1>`, бо в заголовку до моделі домішані комплектація, рік і колір
+#: («Tesla Model S 60D/70D/75D/85D/90D 2016 Gray»), і відрізати їх нічим.
+#:
+#: Перша крихта — завжди корінь сайту («Історія страхових аукціонів США»), тому
+#: марка й модель беруться як **дві останні**, а не як друга й третя: на
+#: сторінках з глибшою вкладеністю зсув інакший.
+_BREADCRUMB_RE: Final = re.compile(r'itemprop=["\']title["\']\s*>([^<]{1,60})<', re.IGNORECASE)
+
+#: Пробільні HTML-сутності — `&nbsp;` і його числові написання. 🔴 Саме вони
+#: стоять на живому bidfax між кожним підписом і його значенням, і саме через
+#: них патерни «підпис → значення поруч» не спрацьовували (`_strip_noise`).
+_SPACE_ENTITY_RE: Final = re.compile(r"&(?:nbsp|ensp|emsp|thinsp|#160|#xa0);", re.IGNORECASE)
 
 #: HTML-коментар. 🔴 Вирізається **до** пошуку полів, і це не косметика: у
 #: коментарі може стояти будь-яка проза, зокрема зі словом «аукціон» чи «Title»,
@@ -347,6 +409,7 @@ _ODOMETER_UNITS: Final = {
     "mile": OdometerUnit.MI,
     "miles": OdometerUnit.MI,
     "миль": OdometerUnit.MI,
+    "миля": OdometerUnit.MI,
     "милі": OdometerUnit.MI,
     "мили": OdometerUnit.MI,
     "km": OdometerUnit.KM,
@@ -403,8 +466,14 @@ def parse_lot_page(html: str, *, source_url: str | None = None) -> AuctionLotDat
     url_parts = _URL_PARTS_RE.search(url) if url else None
     vin = _require_vin(body, url_parts)
 
+    breadcrumb_make, breadcrumb_model = _breadcrumb_make_model(body)
+
     odometer_value, odometer_unit = _odometer(body)
-    sale_price, currency = _price(_first(_PRICE_RE, body))
+    # 🔴 Ціна: спершу підпис у картці, і лише потім опис у `<head>`. На живому
+    # bidfax спрацьовує саме друге — підписаної ціни продажу на сторінці немає
+    # (`_DESCRIPTION_PRICE_RE`); підпис лишається заради збережених сторінок
+    # інших написань і локалізацій.
+    sale_price, currency = _price(_first(_PRICE_RE, body) or _description_price(html))
 
     return AuctionLotData(
         vin=vin,
@@ -423,8 +492,10 @@ def parse_lot_page(html: str, *, source_url: str | None = None) -> AuctionLotDat
         primary_damage=_text(_first(_PRIMARY_DAMAGE_RE, body)),
         secondary_damage=_text(_first(_SECONDARY_DAMAGE_RE, body)),
         title_status=_text(_first(_TITLE_RE, body)),
-        make=_text(_first(_MAKE_RE, body)),
-        model=_text(_first(_MODEL_RE, body)),
+        # Підпис → крихти: на живому bidfax підписаних `Make`/`Model` немає,
+        # на збережених сторінках інших написань — можуть бути (`_breadcrumbs`).
+        make=_text(_first(_MAKE_RE, body)) or breadcrumb_make,
+        model=_text(_first(_MODEL_RE, body)) or breadcrumb_model,
         year=_year(_first(_YEAR_RE, body)),
         color=_text(_first(_COLOR_RE, body)),
     )
@@ -515,6 +586,34 @@ def _canonical_url(html: str) -> str | None:
     return unescape(found).strip() if found else None
 
 
+def _breadcrumb_make_model(html: str) -> tuple[str | None, str | None]:
+    """Марка й модель із хлібних крихт — `(make, model)`, обидва можуть бути `None`.
+
+    Беруться **дві останні** крихти: перша — завжди корінь сайту. Якщо крихт
+    менше трьох, значить сторінка не в розділі моделі, і чесніше повернути
+    `None`, ніж видати корінь за марку.
+    """
+    crumbs = [unescape(crumb).strip() for crumb in _BREADCRUMB_RE.findall(html)]
+    crumbs = [crumb for crumb in crumbs if crumb]
+    if len(crumbs) < 3:
+        return None, None
+    return crumbs[-2], crumbs[-1]
+
+
+def _description_price(html: str) -> str | None:
+    """Ціна продажу з `<meta name="description">` або `None`.
+
+    Береться з **повного** HTML — до `_strip_noise`, бо `<meta>` у `<head>`.
+    Формат опису виміряний на трьох живих лотах (#936) і однаковий:
+    «… за ціною $4250». Нерозпізнане — `None`, як і скрізь у цьому модулі.
+    """
+    description = _first(_DESCRIPTION_META_RE, html)
+    if description is None:
+        return None
+    match = _DESCRIPTION_PRICE_RE.search(unescape(description))
+    return match.group(1) if match is not None else None
+
+
 def _odometer(html: str) -> tuple[int | None, OdometerUnit | None]:
     """Показ одометра й одиниця — разом, одним розбором.
 
@@ -601,7 +700,7 @@ def _year(raw: str | None) -> int | None:
 
 
 def _strip_noise(html: str) -> str:
-    """Прибрати з HTML те, що видає себе за дані: коментарі й `<head>`.
+    r"""Прибрати з HTML те, що видає себе за дані: коментарі й `<head>`.
 
     🔴 Обидва — не косметика, а захист від правдоподібного сміття. `<title>`
     вкладки збігається з підписом поля `Title`, хоч означає зовсім інше (тип
@@ -611,8 +710,24 @@ def _strip_noise(html: str) -> str:
 
     ⚠️ Викликається **після** `_canonical_url`: адреса сторінки живе саме в
     `<head>`, який ця функція й вирізає.
+
+    🔴 Третє — `<script>`/`<style>` і вміст атрибутів `style="…"`: інлайновий
+    CSS рекламних блоків містить `color:`, і підпис поля `Color` знаходився саме
+    там (`_SCRIPT_STYLE_RE`, `_STYLE_ATTR_RE`).
+
+    🔴 Четверте — **`&nbsp;` між підписом і значенням** (задача #936, перша жива
+    сторінка). Живий bidfax пише `Пробіг:&nbsp;<span>136267&nbsp;миль</span>`, і
+    для регулярки `&nbsp;` — це шість звичайних знаків, а не пробіл: `\s*` після
+    підпису через них не проходить, і поле мовчки лишається `None`. Саме через
+    це на першій живій сторінці порожніми вийшли 10 полів із 15 при повністю
+    правильних патернах. Замінюються **тільки пробільні** сутності: перетворити
+    заразом `&lt;`/`&gt;` означало б дати тексту сторінки вигадати теги, крізь
+    які потім «перестрибне» `_GAP`.
     """
-    return _HEAD_RE.sub(" ", _COMMENT_RE.sub(" ", html))
+    without_noise = _HEAD_RE.sub(" ", _COMMENT_RE.sub(" ", html))
+    without_noise = _SCRIPT_STYLE_RE.sub(" ", without_noise)
+    without_noise = _STYLE_ATTR_RE.sub(" ", without_noise)
+    return _SPACE_ENTITY_RE.sub(" ", without_noise)
 
 
 def _first(pattern: re.Pattern[str], text: str) -> str | None:
@@ -625,9 +740,15 @@ def _text(raw: str | None) -> str | None:
 
     Порожній рядок перетворюється на `None` навмисно: у сховищі це nullable-поле,
     і `""` означало б «аукціон написав порожнечу», а не «поля не було».
+
+    🔴 Так само на `None` перетворюються написання «значення немає»
+    (`_EMPTY_VALUES`): живий bidfax пише в порожнє поле «Не вказано», і
+    зберегти це як текст означало б видати відсутність даних за дані.
     """
     if raw is None:
         return None
     value = unescape(_TAG_RE.sub(" ", raw))
     value = re.sub(r"\s+", " ", value).strip()
+    if value.casefold() in _EMPTY_VALUES:
+        return None
     return value or None
