@@ -44,6 +44,12 @@ export type RegistryAction = components["schemas"]["RegistryAction"];
 /** Клас реєстраційної дії — закритий словник, на ньому будуються повні `Record<…>`. */
 export type VehicleOperGroup = components["schemas"]["VehicleOperGroup"];
 export type WantedVerdict = components["schemas"]["WantedVerdict"];
+export type AuctionReportRead = components["schemas"]["AuctionReportRead"];
+export type AuctionLotRead = components["schemas"]["AuctionLotRead"];
+/** 🔴 Стан аукціонного блоку. `no_data` — «ми не дивилися», а не «лотів немає». */
+export type AuctionStatus = components["schemas"]["AuctionStatus"];
+/** Одиниця пробігу з аукціону. Без неї число показувати не можна. */
+export type OdometerUnit = components["schemas"]["OdometerUnit"];
 export type ListingChange = components["schemas"]["ListingChange"];
 export type ChannelType = components["schemas"]["ChannelType"];
 export type DeliveryStatus = components["schemas"]["DeliveryStatus"];

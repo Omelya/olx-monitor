@@ -12,6 +12,12 @@
 `440` («втрата свідоцтва»): без поділу на групи одна господиня перетворилася б
 на трьох власників.
 
+Третє: **аукціонний блок грає за тими самими правилами, але його порожнеча
+слабша за всі інші.** `auction_lots` наповнюється поштучно й вручну, тож
+відсутність лоту не означає навіть того, що ми дивилися — звідси окремий стан
+`no_data` («не дивилися») замість `not_found` («прочитали джерело, збігу
+немає») і власний сторож проти слів класу «чисте».
+
 За зразком `tests/test_price_benchmark.py` — ті самі фікстури, ті самі помічники
 з `tests.conftest`, той самий поділ на сервісні тести й `# ── HTTP ──` унизу.
 """
@@ -19,6 +25,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
 from httpx import AsyncClient
@@ -26,10 +33,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    AuctionLot,
     Filter,
     FilterMatch,
     Listing,
     ListingWatch,
+    OdometerUnit,
     RegistryImport,
     StolenVehicle,
     User,
@@ -39,7 +48,12 @@ from app.models import (
     VehicleRegistryImport,
 )
 from app.models.registry_import import REGISTRY_STOLEN_VEHICLES
-from app.schemas.vehicle_report import VehicleReportStatus, WantedVerdict
+from app.schemas.vehicle_report import (
+    AUCTION_ATTRIBUTION,
+    AuctionStatus,
+    VehicleReportStatus,
+    WantedVerdict,
+)
 from app.services.vehicle_report import VehicleReportService
 from tests.conftest import auth_headers, create_user_with_tokens, error_code
 
@@ -726,3 +740,337 @@ async def test_garbage_engine_size_does_not_break_the_report(
 
     assert report.status is VehicleReportStatus.NOT_FOUND
     assert report.listing is None or report.listing.capacity is None
+
+
+# ────────────────────────────── аукціонний блок ──────────────────────────────
+#
+# 🔴 Головний тест секції — `test_no_data_is_not_a_clean_car`. Порожнеча тут
+# слабша, ніж будь-де у звіті: сховище `auction_lots` наповнюється поштучно й
+# вручну, тож відсутність лоту не означає навіть того, що ми дивилися. Решта
+# тестів пильнує два числа, які легко зіпсувати мовчки: одиницю пробігу
+# (милі/км — різниця в 1,6 раза) і адресу лоту (яка не обчислюється з VIN).
+
+
+async def add_lot(
+    session: AsyncSession,
+    *,
+    vin: str = VIN,
+    source_url: str,
+    sold_at: date | None = None,
+    **fields: Any,
+) -> AuctionLot:
+    lot = AuctionLot(
+        vin=vin,
+        source_url=source_url,
+        sold_at=sold_at,
+        fetched_at=datetime.now(UTC),
+        **fields,
+    )
+    session.add(lot)
+    await session.flush()
+    return lot
+
+
+async def test_auction_no_vin_when_there_is_nothing_to_search_by(
+    db_session: AsyncSession,
+) -> None:
+    """Без VIN аукціонний блок — `no_vin`, і він є (а не `None`).
+
+    Порожнеча має ім'я й тут: блок приходить завжди, щоб UI показав названий
+    текст, а не сховав розділ і не намалював спіннер.
+    """
+    user = await _user(db_session, "auction-no-vin@example.com")
+    listing = await seed_listing(db_session, 5101, raw_params=params(car_brand="Tesla"))
+    await _watched(db_session, user, listing)
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.auction.status is AuctionStatus.NO_VIN
+    assert report.auction.lots == ()
+
+
+async def test_auction_no_vin_for_invalid_vin_too(db_session: AsyncSession) -> None:
+    """Невалідний VIN — теж `no_vin`: шукати за ним у лотах так само не можна.
+
+    Та сама засада, що й у реєстрі: м'яке зіставлення дало 1,7 % хибних
+    звинувачень, і аукціонний лот на чужому авто був би рівно таким самим
+    хибним звинуваченням.
+    """
+    user = await _user(db_session, "auction-invalid-vin@example.com")
+    listing = await seed_listing(db_session, 5102, raw_params=params(vin_number="1111111"))
+    await _watched(db_session, user, listing)
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.auction.status is AuctionStatus.NO_VIN
+    assert report.auction.lots == ()
+
+
+async def test_no_data_is_not_a_clean_car(db_session: AsyncSession) -> None:
+    """🔴 VIN є, лота в сховищі немає — `no_data`, і це не означає **нічого**.
+
+    Найнебезпечніше місце аукціонного блоку й пряма аналогія до
+    `test_not_found_is_not_a_clean_car` для реєстру МВС — але тут твердження
+    ще слабше. Реєстр ми читаємо знімком цілком, тож `not_found` принаймні
+    означає «шукали й не знайшли». Сховище аукціонних лотів наповнюється
+    **поштучно**: відсутність рядка означає «до цього VIN не дійшли руки».
+
+    Тому стан і названий `no_data`, а не `not_found` і тим паче не `clean`:
+    сервіс не має права видати тут нічого, що клієнт прочитає як «авто не з
+    аукціону» чи «аварій не було».
+    """
+    user = await _user(db_session, "auction-no-data@example.com")
+    listing = await seed_listing(db_session, 5103, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.auction.status is AuctionStatus.NO_DATA
+    assert report.auction.lots == ()
+    # 🔴 Сторож імені: `not_found` у цьому блоці означав би «джерело прочитали
+    # цілком, збігу немає» — твердження, якого наше сховище не витримує.
+    assert report.auction.status.value == "no_data"
+    assert report.auction.status.value != "not_found"
+
+
+async def test_found_lot_carries_metadata_and_source_url(db_session: AsyncSession) -> None:
+    """Лот є — віддаємо метадані й адресу сторінки **як є з бази**."""
+    user = await _user(db_session, "auction-found@example.com")
+    listing = await seed_listing(db_session, 5104, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    url = (
+        "https://bidfax.info/volkswagen/passat/25493205-"
+        "volkswagen-passat-2008-grey-vin-wvwzzz1jz3w386752.html"
+    )
+    await add_lot(
+        db_session,
+        source_url=url,
+        sold_at=date(2021, 6, 14),
+        lot_number="25493205",
+        auction="Copart",
+        sale_price=Decimal("4325.00"),
+        currency="USD",
+        odometer_value=145_320,
+        odometer_unit=OdometerUnit.MI,
+        primary_damage="REAR END",
+        title_status="SALVAGE",
+        make="VOLKSWAGEN",
+        model="PASSAT",
+        year=2008,
+        color="GREY",
+    )
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.auction.status is AuctionStatus.FOUND
+    assert len(report.auction.lots) == 1
+    lot = report.auction.lots[0]
+    # 🔴 Адреса — дослівно з бази: жодної добудови, нормалізації чи параметрів.
+    # Сконструйоване посилання вже приводило на загальний каталог (§2.5.8 п. 3).
+    assert lot.source_url == url
+    assert lot.sold_at == date(2021, 6, 14)
+    assert lot.sale_price == Decimal("4325.00")
+    assert lot.currency == "USD"
+    assert lot.primary_damage == "REAR END"
+    assert lot.title_status == "SALVAGE"
+    assert (lot.make, lot.model, lot.year, lot.color) == ("VOLKSWAGEN", "PASSAT", 2008, "GREY")
+
+
+async def test_odometer_needs_its_unit(db_session: AsyncSession) -> None:
+    """🔴 Пробіг без одиниці показувати не можна — `has_odometer()` каже «ні».
+
+    На аукціонах США одометр у милях, а в інтерфейсі всюди кілометри: 45 000,
+    мовчки підписані як «км», — це помилка в 1,6 раза (справжні 72 400 км) на
+    головному числі картки, і в самих даних її не видно. Тому число й одиниця
+    або є разом, або числа для показу не існує.
+    """
+    user = await _user(db_session, "auction-odometer@example.com")
+    listing = await seed_listing(db_session, 5105, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    await add_lot(
+        db_session,
+        source_url="https://bidfax.info/a/b/1-a-vin-x.html",
+        sold_at=date(2022, 1, 1),
+        odometer_value=45_000,
+        odometer_unit=None,
+    )
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    lot = report.auction.lots[0]
+    assert lot.odometer_value == 45_000
+    assert lot.odometer_unit is None
+    assert lot.has_odometer() is False
+
+
+async def test_odometer_with_unit_is_showable(db_session: AsyncSession) -> None:
+    """Число з одиницею — повне, показувати можна."""
+    user = await _user(db_session, "auction-odometer-ok@example.com")
+    listing = await seed_listing(db_session, 5106, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    await add_lot(
+        db_session,
+        source_url="https://bidfax.info/a/b/2-a-vin-x.html",
+        sold_at=date(2022, 1, 1),
+        odometer_value=45_000,
+        odometer_unit=OdometerUnit.MI,
+    )
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    lot = report.auction.lots[0]
+    assert lot.has_odometer() is True
+    assert lot.odometer_unit is OdometerUnit.MI
+
+
+async def test_several_lots_are_all_returned_newest_first(db_session: AsyncSession) -> None:
+    """🔴 Авто продавали двічі — показуємо **обидва** лоти, свіжіший першим.
+
+    Обґрунтування вибору (його ж просить контракт): послідовність продажів і є
+    аукціонною історією, заради якої сховище заведене. «Два роки тому це авто
+    вже було в тоталі» — рівно те, що покупець мусить побачити, тож згорнути
+    історію до останнього лоту означало б приховати найцікавіше. Саме тому й
+    унікальність у таблиці стоїть на `source_url`, а не на `vin`.
+    """
+    user = await _user(db_session, "auction-two-lots@example.com")
+    listing = await seed_listing(db_session, 5107, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    await add_lot(
+        db_session,
+        source_url="https://bidfax.info/a/b/old-vin-x.html",
+        sold_at=date(2019, 3, 4),
+        primary_damage="FRONT END",
+    )
+    await add_lot(
+        db_session,
+        source_url="https://bidfax.info/a/b/new-vin-x.html",
+        sold_at=date(2023, 8, 21),
+        primary_damage="ALL OVER",
+    )
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.auction.status is AuctionStatus.FOUND
+    assert [lot.sold_at for lot in report.auction.lots] == [date(2023, 8, 21), date(2019, 3, 4)]
+    assert [lot.primary_damage for lot in report.auction.lots] == ["ALL OVER", "FRONT END"]
+
+
+async def test_lot_without_sale_date_goes_last(db_session: AsyncSession) -> None:
+    """Лот без розпізнаної дати не вдає найсвіжішу подію — він іде в кінець."""
+    user = await _user(db_session, "auction-nulls-last@example.com")
+    listing = await seed_listing(db_session, 5108, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    await add_lot(db_session, source_url="https://bidfax.info/a/b/undated-vin-x.html", sold_at=None)
+    await add_lot(
+        db_session,
+        source_url="https://bidfax.info/a/b/dated-vin-x.html",
+        sold_at=date(2020, 5, 5),
+    )
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert [lot.sold_at for lot in report.auction.lots] == [date(2020, 5, 5), None]
+
+
+async def test_lot_of_another_vin_is_not_shown(db_session: AsyncSession) -> None:
+    """Зчеплення — лише за точною рівністю VIN, як і всюди в цьому звіті."""
+    user = await _user(db_session, "auction-other-vin@example.com")
+    listing = await seed_listing(db_session, 5109, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    await add_lot(
+        db_session,
+        vin="5YJSA1E47LF415653",
+        source_url="https://bidfax.info/tesla/model-s/1-vin-y.html",
+        sold_at=date(2021, 1, 1),
+    )
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.auction.status is AuctionStatus.NO_DATA
+    assert report.auction.lots == ()
+
+
+async def test_auction_lot_is_independent_of_the_registry(db_session: AsyncSession) -> None:
+    """Лот знайшовся, а в реєстрі МВС порожньо — обидва стани співіснують.
+
+    Це не крайній випадок, а типова історія ввезеного авто: після аукціону
+    його пригнали, і якщо відтоді воно не перереєстровувалося, реєстр мовчить.
+    Блоки відповідають на різні питання й не мають підміняти один одного.
+    """
+    user = await _user(db_session, "auction-independent@example.com")
+    listing = await seed_listing(db_session, 5110, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    await add_lot(
+        db_session,
+        source_url="https://bidfax.info/a/b/independent-vin-x.html",
+        sold_at=date(2022, 2, 2),
+    )
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.status is VehicleReportStatus.NOT_FOUND
+    assert report.auction.status is AuctionStatus.FOUND
+
+
+async def test_endpoint_returns_the_auction_block(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Маршрут віддає аукціонний блок — із посиланням і без жодного зображення."""
+    tokens = await create_user_with_tokens(client, "http-auction@example.com")
+    user = await db_session.scalar(select(User).where(User.email == "http-auction@example.com"))
+    assert user is not None
+    listing = await seed_listing(db_session, 6101, raw_params=params(vin_number=VIN))
+    await _watched(db_session, user, listing)
+    url = "https://bidfax.info/tesla/model-s/25493205-tesla-model-s-2020-blue-vin-x.html"
+    await add_lot(
+        db_session,
+        source_url=url,
+        sold_at=date(2021, 6, 14),
+        odometer_value=145_320,
+        odometer_unit=OdometerUnit.MI,
+        title_status="SALVAGE",
+    )
+    await db_session.commit()
+
+    response = await client.get(
+        f"/listings/{listing.id}/vehicle-report",
+        headers=auth_headers(tokens["access_token"]),
+    )
+
+    assert response.status_code == 200
+    auction = response.json()["auction"]
+    assert auction["status"] == "found"
+    assert auction["lots"][0]["source_url"] == url
+    assert auction["lots"][0]["odometer_unit"] == "mi"
+    # 🔴 Фото в контракті немає взагалі — ні полів, ні місця «на майбутнє».
+    assert not [key for key in auction["lots"][0] if "photo" in key or "image" in key]
+
+
+async def test_endpoint_auction_block_is_present_without_vin(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Без VIN блок усе одно приходить — названим станом, а не `null`.
+
+    `null` замість блоку UI показав би спіннером або сховав би розділ, тобто
+    сказав би мовчанням «усе гаразд».
+    """
+    tokens = await create_user_with_tokens(client, "http-auction-no-vin@example.com")
+    user = await db_session.scalar(
+        select(User).where(User.email == "http-auction-no-vin@example.com")
+    )
+    assert user is not None
+    listing = await seed_listing(db_session, 6102, raw_params=params(car_brand="Tesla"))
+    await _watched(db_session, user, listing)
+    await db_session.commit()
+
+    response = await client.get(
+        f"/listings/{listing.id}/vehicle-report",
+        headers=auth_headers(tokens["access_token"]),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["auction"] == {
+        "status": "no_vin",
+        "lots": [],
+        "attribution": AUCTION_ATTRIBUTION,
+    }
