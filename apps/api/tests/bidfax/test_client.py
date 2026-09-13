@@ -303,3 +303,42 @@ async def test_the_default_timeout_outlasts_the_domain_queue() -> None:
 
     assert timeout.read is not None
     assert timeout.read >= 80.0
+
+
+async def test_a_challenge_marker_far_into_the_body_is_still_seen() -> None:
+    """🔴 Сторож на вікно пошуку ознак — і він стоїть на живому вимірі.
+
+    13.09.2026 у тілі, яке віддав `bidfax.info`, ознаки лежали на позиціях
+    47, 2268, 2712 і **4938**. Звичне «дивимось перші 4 КБ» пропустило б
+    `cdn-cgi/challenge-platform`; на тій сторінці врятували б інші три, але
+    заглушка, у якій лишиться одна далека ознака, пройшла б повз — і парсер
+    дістав би її як сторінку лоту.
+    """
+    html = (
+        "<html><head><title>x</title></head><body>"
+        + "&nbsp;" * 1200
+        + '<script src="/cdn-cgi/challenge-platform/h/b/o/v1"></script>'
+        + "</body></html>"
+    )
+    assert html.index("cdn-cgi/challenge-platform") > 4096
+
+    async with client_for(lambda _: fetch_response(status=200, html=html)) as client:
+        with pytest.raises(BidfaxBlockedError):
+            await client.fetch_lot(LOT_URL)
+
+
+async def test_an_ordinary_lot_page_is_not_mistaken_for_a_challenge() -> None:
+    """Зворотний бік того самого вікна: сторінка лоту має пройти.
+
+    Ознаки навмисно вузькі й технічні (`cdn-cgi`, `__cf_chl`), а не слова
+    штибу «javascript»: інакше будь-яка сторінка зі скриптом стала б
+    «заглушкою», і клієнт почав би ховати справжні лоти.
+    """
+    html = (
+        "<html><head><title>2020 TESLA MODEL S</title></head><body>"
+        "<script>var x=1;</script><p>Enable cookies in your browser</p>"
+        "<div>VIN: 5YJSA1E47LF415653</div>" + "x" * 9000 + "</body></html>"
+    )
+    async with client_for(lambda _: fetch_response(status=200, html=html)) as client:
+        page = await client.fetch_lot(LOT_URL)
+    assert page.status == 200
