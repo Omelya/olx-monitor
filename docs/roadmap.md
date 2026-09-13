@@ -6573,7 +6573,7 @@ push визнано каналом-анонсом, і друга умова М3 
 - **канал поруч із трьома** — `WebhookChannelSender`
   (`app/channels/webhook.py`), у реєстр додається там же, де решта
   (`app/tasks/delivery.py:109-111`), за прапорцем `webhook_configured`
-  (`app/core/config.py:1188`) — це «чи дозволено», а не «чи є ключі»;
+  (`app/core/config.py:1182`) — це «чи дозволено», а не «чи є ключі»;
 - **тип каналу в базі** — `ChannelType.WEBHOOK` (`app/models/enums.py:44`);
   єдина міграція хвилі, `ALTER TYPE … ADD VALUE`
   (`alembic/versions/2026_08_31_1830-c3b8f4e10a95_webhook_channel_type.py`);
