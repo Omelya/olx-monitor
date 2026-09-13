@@ -10,14 +10,18 @@ COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
 COMPOSE_E2E  := docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.e2e.yml
 API          := $(COMPOSE) exec api
 API_RUN      := $(COMPOSE) run --rm --no-deps api
+# Сервіс М12 — окремий пакет зі своїм pyproject/uv.lock, тому й окрема змінна:
+# `$(API_RUN) pytest` про apps/fetcher нічого не знає.
+FETCHER_RUN  := $(COMPOSE) run --rm --no-deps fetcher
 WEB_RUN      := $(COMPOSE) run --rm --no-deps web
 E2E_RUN      := $(COMPOSE_E2E) run --rm --build e2e
 
 .PHONY: help env vapid-keys up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
-        mail health migrate migration downgrade shell psql redis-cli admin-grant \
-        test test-verbose test-web test-live test-e2e test-e2e-report seed-e2e-dictionaries \
+        mail health health-fetcher migrate migration downgrade shell psql redis-cli admin-grant \
+        logs-fetcher \
+        test test-verbose test-web test-live test-fetcher test-e2e test-e2e-report seed-e2e-dictionaries \
         generate-api refresh-dictionaries \
-        lint lint-api lint-web lint-e2e format typecheck check clean \
+        lint lint-api lint-fetcher lint-web lint-e2e format typecheck check clean \
         prod-pull prod-migrate prod-up prod-down prod-logs prod-ps prod-health
 
 help: ## Показати цей список команд
@@ -74,12 +78,21 @@ logs-beat: ## Логи Celery beat
 logs-bot: ## Логи Telegram-бота
 	$(COMPOSE) logs -f bot
 
+logs-fetcher: ## Логи сервісу M12 (обхід антибот-перевірки)
+	$(COMPOSE) logs -f fetcher
+
 mail: ## Відкрити Mailpit — усі листи, які надіслав dev-стек
 	@echo "Mailpit: http://localhost:$${MAILPIT_HTTP_PORT:-8025}"
 	@open "http://localhost:$${MAILPIT_HTTP_PORT:-8025}" 2>/dev/null || true
 
 health: ## Перевірити GET /health
 	@curl -sS -w "\nHTTP %{http_code}\n" http://localhost:$${API_PORT:-8000}/health
+
+# 🔴 Через `exec api`, а не `curl` з хоста, — і це не незручність, а суть:
+# сервіс М12 порт назовні НЕ публікує (відкритий `POST /fetch` = відкритий
+# проксі), тож із хоста до нього дороги немає й бути не повинно.
+health-fetcher: ## Перевірити GET /health сервісу M12 (зсередини мережі)
+	@$(COMPOSE) exec -T api python -c "import urllib.request as u; print(u.urlopen('http://fetcher:8100/health', timeout=5).read().decode())"
 
 # ────────────────────────────── Міграції ──────────────────────────────
 migrate: ## Застосувати всі міграції (alembic upgrade head)
@@ -133,6 +146,13 @@ test-web: ## Юніт-тести фронтенду (node --test)
 test-live: ## Тести, які реально ходять в OLX (pytest -m live)
 	$(COMPOSE) run --rm --build api pytest -m live -v
 
+# Тести сервісу М12. Ні бази, ні Redis не потрібно: Redis підміняється
+# fakeredis, а «зовнішній сайт» — це підставний HTTP-сервер на локальному порту
+# всередині того самого контейнера (apps/fetcher/tests/stand.py). У чужий
+# продакшн цей прогін не ходить взагалі.
+test-fetcher: ## Тести сервісу M12 (pytest у контейнері fetcher)
+	$(COMPOSE) run --rm --build --no-deps fetcher pytest
+
 # ────────────────────────── E2e (Playwright) ──────────────────────────
 # Усе — в контейнері: браузера на хості не потрібно. Три кроки перед самим
 # прогоном, і кожен потрібен:
@@ -173,12 +193,17 @@ refresh-dictionaries: ## Оновити снімки довідників OLX (�
 	$(API) python scripts/refresh_olx_dictionaries.py
 
 # ──────────────────────────── Якість коду ─────────────────────────────
-lint: lint-api lint-web lint-e2e ## Лінтери на всіх застосунках
+lint: lint-api lint-fetcher lint-web lint-e2e ## Лінтери на всіх застосунках
 
 lint-api: ## ruff + mypy для apps/api
 	$(API_RUN) ruff check .
 	$(API_RUN) ruff format --check .
 	$(API_RUN) mypy
+
+lint-fetcher: ## ruff + mypy для apps/fetcher (сервіс M12)
+	$(FETCHER_RUN) ruff check .
+	$(FETCHER_RUN) ruff format --check .
+	$(FETCHER_RUN) mypy
 
 lint-web: ## eslint + prettier + tsc для apps/web
 	$(WEB_RUN) pnpm lint
@@ -194,11 +219,14 @@ lint-e2e: ## prettier + tsc для apps/e2e
 format: ## Автоформат усіх застосунків
 	$(API_RUN) ruff format .
 	$(API_RUN) ruff check --fix .
+	$(FETCHER_RUN) ruff format .
+	$(FETCHER_RUN) ruff check --fix .
 	$(WEB_RUN) pnpm format
 	$(COMPOSE_E2E) run --rm --no-deps e2e pnpm format
 
 typecheck: ## mypy + tsc
 	$(API_RUN) mypy
+	$(FETCHER_RUN) mypy
 	$(WEB_RUN) pnpm typecheck
 	$(COMPOSE_E2E) run --rm --no-deps e2e pnpm typecheck
 

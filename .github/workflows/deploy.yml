@@ -69,7 +69,7 @@ jobs:
           # зараз крутиться на сервері.
           echo "tag=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-          echo "образи: ghcr.io/$owner_repo-{api,web}:$GITHUB_SHA"
+          echo "образи: ghcr.io/$owner_repo-{api,web,fetcher}:$GITHUB_SHA"
 
   # ────────────────────────── 2. збірка й публікація ──────────────────────
   build:
@@ -81,7 +81,7 @@ jobs:
       # Єдина джоба, якій потрібен запис — саме сюди push у GHCR.
       packages: write
     strategy:
-      # Хай обидва образи спробують зібратися: одна помилка в Dockerfile.web
+      # Хай усі образи спробують зібратися: одна помилка в Dockerfile.web
       # не має ховати другу в Dockerfile.api.
       fail-fast: false
       matrix:
@@ -92,6 +92,12 @@ jobs:
           - image: web
             dockerfile: docker/Dockerfile.web
             target: runner
+          # Сервіс М12 (§2.6 docs/roadmap.md) — окремий образ, а не стадія
+          # Dockerfile.api: у нього свій `pyproject.toml` і своя траєкторія
+          # росту по пам'яті (розбір — у `apps/fetcher/fetcher/transport.py`).
+          - image: fetcher
+            dockerfile: docker/Dockerfile.fetcher
+            target: prod
     steps:
       - uses: actions/checkout@v4
 
@@ -301,7 +307,7 @@ jobs:
           # Друкуємо лише імена файлів — вміст .env нікуди не виводимо.
           echo "У бандлі:"
           tar -tzf "$RUNNER_TEMP/bundle.tgz" | sed 's/^/    /'
-          echo "Деплоїться: $IMAGE_REGISTRY-{api,web}:$IMAGE_TAG"
+          echo "Деплоїться: $IMAGE_REGISTRY-{api,web,fetcher}:$IMAGE_TAG"
 
       - name: Розгорнути бандл на сервері
         run: |
@@ -389,7 +395,7 @@ jobs:
           # Лише сервіси з наших образів: postgres/redis живуть на своїх
           # публічних тегах і до IMAGE_TAG стосунку не мають. migrate — разова
           # задача під профілем, її серед running немає за визначенням.
-          TAGGED="api web worker beat"
+          TAGGED="api web worker beat fetcher"
           stale=
           for svc in $TAGGED; do
             cid=$($COMPOSE ps -q "$svc" 2>/dev/null | head -n1) || cid=
@@ -406,7 +412,7 @@ jobs:
             echo "::error::Запущені контейнери НЕ на задеплоєному тегу $tag:$stale. Міграції вже застосовані, а код лишився старий — це найнебезпечніший зі станів (нова схема під старим кодом). Зайди на сервер і виконай 'make prod-up' руками, потім розберись, чому його не зробив деплой."
             exit 1
           fi
-          echo "  усі чотири сервіси (api web worker beat) на тегу $tag"
+          echo "  усі п'ять сервісів (api web worker beat fetcher) на тегу $tag"
 
           echo "▸ health (по loopback, із самого VPS)"
           # Перевірку не дублюємо: `make prod-health` уже б'є рівно в ті адреси,

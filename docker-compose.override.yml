@@ -121,6 +121,32 @@ services:
       <<: *mailpit-environment
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
 
+  # Сервіс М12. Той самий hot reload, що в api: код монтується томом, образ —
+  # dev-стадія (ruff, mypy, pytest усередині).
+  #
+  # 🔴 `ports:` немає й тут — свідомо. Спокуса дописати його в dev-оверлей
+  # цілком реальна (сусіди postgres і redis саме так і пробрасуються), але
+  # дивитись на `/docs` цього сервісу треба зсередини мережі:
+  #   docker compose exec api python -c "import urllib.request as u; \
+  #     print(u.urlopen('http://fetcher:8100/health').read().decode())"
+  # За відсутністю рядка стежить apps/fetcher/tests/test_compose.py.
+  fetcher:
+    build:
+      target: dev
+    image: ${COMPOSE_PROJECT_NAME:-olx-monitor}-fetcher:dev
+    command:
+      - uvicorn
+      - fetcher.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8100"
+      - --reload
+    volumes:
+      - ./apps/fetcher:/app
+    environment:
+      FETCHER_LOG_LEVEL: ${FETCHER_LOG_LEVEL:-DEBUG}
+
   # Разова задача під профілем (див. базовий файл): у звичайному `up` не бере
   # участі, але якщо її колись запустять локально — хай бере dev-образ, а не
   # збирає прод-стадію заради одного `alembic upgrade head`.
