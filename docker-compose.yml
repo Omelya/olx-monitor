@@ -121,6 +121,17 @@ x-api-environment: &api-environment
   # Довідники OLX: строк свіжості кешу і строк його зберігання як резерву.
   DICTIONARY_CACHE_TTL_SECONDS: ${DICTIONARY_CACHE_TTL_SECONDS:-604800}
   DICTIONARY_CACHE_RETENTION_SECONDS: ${DICTIONARY_CACHE_RETENTION_SECONDS:-7776000}
+  # Доступ api до сервісу M12 (`app/bidfax/client.py`). Адреса — внутрішня за
+  # побудовою: порт fetcher-а назовні не публікується (див. сам сервіс нижче).
+  FETCHER_BASE_URL: ${FETCHER_BASE_URL:-http://fetcher:8100}
+  # 🔴 Та сама змінна, що читає й сам fetcher, — навмисно: це один секрет із
+  # двома читачами, і розводити його на два імені означало б завести спосіб
+  # мовчки їх розсинхронізувати (api слав би не той токен і діставав 401).
+  FETCHER_AUTH_TOKEN: ${FETCHER_AUTH_TOKEN:-}
+  # ⚠️ Більший за таймаут самого зовнішнього запиту навмисно: сюди входить
+  # очікування в черзі домену (до FETCHER_MAX_QUEUE_WAIT_SECONDS). Менше
+  # значення рвало б ту чергу — див. докстрінг `app/bidfax/client.py`.
+  API_FETCHER_TIMEOUT_SECONDS: ${API_FETCHER_TIMEOUT_SECONDS:-90}
 
 x-api-service: &api-service
   build:
