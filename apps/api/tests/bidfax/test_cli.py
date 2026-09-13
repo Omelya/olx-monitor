@@ -17,16 +17,24 @@
 
 Прохід «файл → база → повторний запуск» перевірявся руками на живій команді;
 як саме — у `NIGHTWORKER_REPORT.md` і в докстрінгу самого скрипта.
+
+Режим `--from-url` (задача 3 хвилі) додає до цього ще один шар, у якого межа
+така сама: тут підміняється `BidfaxClient`, тож перевіряються **коди виходу й
+розбір аргументів**, а не поведінка сервісу M12 (вона — у `test_client.py`) і
+тим більше не поведінка bidfax.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+
+from app.bidfax import BidfaxBlockedError
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -115,3 +123,156 @@ def test_the_parser_is_given_the_explicit_url(cli: ModuleType) -> None:
         ]
     )
     assert args.url is not None and args.path.name == "lot-no-canonical.html"
+
+
+# ────────────────────────── режим --from-url ──────────────────────────
+#
+# 🔴 Мережі тут немає, і сервісу M12 теж: підміняється `BidfaxClient` у самому
+# модулі команди. Межа та сама, що й вище — перевіряється розбір аргументів і
+# **словник кодів виходу**, а не те, що bidfax колись відповість. Наживо
+# 13.09.2026 цей режим упирався в `BidfaxBlockedError`, тобто в гілку
+# `test_a_blocked_page_gets_its_own_exit_code`.
+
+
+class _FakeClient:
+    """Підставний `BidfaxClient`: віддає задану сторінку або кидає задане."""
+
+    def __init__(self, page: object = None, error: BaseException | None = None) -> None:
+        self._page = page
+        self._error = error
+        self.calls: list[tuple[str, bool]] = []
+
+    def __call__(self) -> _FakeClient:
+        # Команда створює клієнт без аргументів (`BidfaxClient()`), тож сам
+        # екземпляр і є «класом» для підміни.
+        return self
+
+    async def __aenter__(self) -> _FakeClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def fetch_lot(self, url: str, *, force: bool = False) -> object:
+        self.calls.append((url, force))
+        if self._error is not None:
+            raise self._error
+        return self._page
+
+
+def test_a_source_is_required(cli: ModuleType) -> None:
+    """Ні файла, ні адреси — argparse зупиняє це сам, до будь-якої роботи."""
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args([])
+
+
+def test_a_file_and_a_url_are_mutually_exclusive(cli: ModuleType) -> None:
+    """«І файл, і адреса» — теж зупинка: джерело HTML мусить бути одне.
+
+    Інакше довелося б вигадувати пріоритет, а мовчазний вибір одного з двох
+    заданих джерел — це рівно та тиха брехня, проти якої написаний увесь модуль.
+    """
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args(
+            [str(FIXTURES / "lot-full.html"), "--from-url", "https://bidfax.info/x.html"]
+        )
+
+
+def test_the_file_mode_still_takes_a_bare_path(cli: ModuleType) -> None:
+    """Старий найкоротший виклик лишився дослівно таким, як був."""
+    args = cli._build_parser().parse_args([str(FIXTURES / "lot-full.html")])
+    assert args.path.name == "lot-full.html"
+    assert args.from_url is None
+    assert args.force is False
+
+
+def test_the_url_mode_passes_the_address_through_untouched(
+    cli: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """🔴 Адреса, яку попросили, і є `source_url` — з частин вона не збирається.
+
+    Тут же видно й головний шов задачі: HTML приносить клієнт, а розбирає його
+    той самий `parse_lot_page`, що й у файловому режимі.
+    """
+    from app.bidfax.client import FetchedPage
+
+    url = "https://bidfax.info/tesla/model-s/25493205-x-vin-5yjsa1e47lf415653.html"
+    fake = _FakeClient(
+        page=FetchedPage(
+            url=url,
+            html=(FIXTURES / "lot-full.html").read_text(encoding="utf-8"),
+            status=200,
+            fetched_at=datetime(2026, 9, 13, 10, 0, tzinfo=UTC),
+            cached=False,
+        )
+    )
+    monkeypatch.setattr(cli, "BidfaxClient", fake)
+    captured: list[object] = []
+
+    async def fake_store(data: object) -> str:
+        captured.append(data)
+        return "додано: тест"
+
+    monkeypatch.setattr(cli, "_store", fake_store)
+
+    assert cli.main(["--from-url", url]) == 0
+    assert fake.calls == [(url, False)]
+    assert captured[0].source_url == url  # type: ignore[attr-defined]
+    assert "додано" in capsys.readouterr().out
+
+
+def test_a_cache_hit_is_said_out_loud(
+    cli: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Видимо, бо це головний важіль ввічливості до чужого продакшену.
+
+    Людина, яка бачить «з кеша», знає, що повторний прогін нічого назовні не
+    коштував — саме на цьому стоїть критерій 5 М100.
+    """
+    from app.bidfax.client import FetchedPage
+
+    url = "https://bidfax.info/tesla/model-s/25493205-x-vin-5yjsa1e47lf415653.html"
+    monkeypatch.setattr(
+        cli,
+        "BidfaxClient",
+        _FakeClient(
+            page=FetchedPage(
+                url=url,
+                html=(FIXTURES / "lot-full.html").read_text(encoding="utf-8"),
+                status=200,
+                fetched_at=datetime(2026, 9, 13, 10, 0, tzinfo=UTC),
+                cached=True,
+            )
+        ),
+    )
+
+    async def fake_store(_: object) -> str:
+        return "оновлено: тест"
+
+    monkeypatch.setattr(cli, "_store", fake_store)
+
+    assert cli.main(["--from-url", url]) == 0
+    assert "кеша" in capsys.readouterr().out
+
+
+def test_a_blocked_page_gets_its_own_exit_code(
+    cli: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """🔴 Код 3, а не 2: «сторінки в нас немає» ≠ «сторінка не та».
+
+    Саме ця гілка спрацьовує сьогодні на живому bidfax. Зливати її з кодом 2
+    означало б змусити людину читати текст помилки, щоб зрозуміти, чи має сенс
+    перезберігати файл (не має — сторінку взагалі не віддали).
+    """
+    monkeypatch.setattr(
+        cli,
+        "BidfaxClient",
+        _FakeClient(
+            error=BidfaxBlockedError(
+                "bidfax віддав сторінку перевірки Cloudflare замість лоту", status=403
+            )
+        ),
+    )
+
+    assert cli.main(["--from-url", "https://bidfax.info/x/y/1-z-vin-5yjsa1e47lf415653.html"]) == 3
+    assert "не прочитано" in capsys.readouterr().err
