@@ -18,7 +18,7 @@ E2E_RUN      := $(COMPOSE_E2E) run --rm --build e2e
 
 .PHONY: help env vapid-keys up up-build down restart logs logs-api logs-worker logs-beat logs-bot ps \
         mail health health-fetcher migrate migration downgrade shell psql redis-cli admin-grant \
-        logs-fetcher \
+        logs-fetcher up-flaresolverr logs-flaresolverr \
         test test-verbose test-web test-live test-fetcher test-e2e test-e2e-report seed-e2e-dictionaries \
         generate-api refresh-dictionaries \
         lint lint-api lint-fetcher lint-web lint-e2e format typecheck check clean \
@@ -80,6 +80,17 @@ logs-bot: ## Логи Telegram-бота
 
 logs-fetcher: ## Логи сервісу M12 (обхід антибот-перевірки)
 	$(COMPOSE) logs -f fetcher
+
+# 🔴 Важкий рушій піднімається ОКРЕМО і свідомо: образ 778 МБ, а під запитом
+# Chromium бере 619–643 МБ (вимір #940). Саме тому він за профілем і не
+# стартує зі звичайним `make up` — розбір у docstring apps/fetcher/fetcher/transport.py.
+up-flaresolverr: ## Підняти M12 на рушії, що виконує JS (профіль flaresolverr)
+	FETCHER_ENGINE=flaresolverr \
+	FETCHER_FLARESOLVERR_URL=http://flaresolverr:8191 \
+	$(COMPOSE) --profile flaresolverr up -d flaresolverr fetcher
+
+logs-flaresolverr: ## Логи рушія, що виконує JS
+	$(COMPOSE) --profile flaresolverr logs -f flaresolverr
 
 mail: ## Відкрити Mailpit — усі листи, які надіслав dev-стек
 	@echo "Mailpit: http://localhost:$${MAILPIT_HTTP_PORT:-8025}"
