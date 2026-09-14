@@ -67,14 +67,16 @@ export default async function ListingHistoryPage({
   }
 
   const { items, total, has_more: hasMore } = page.data;
-  // Подій рівно нуль там, де бекенд віддав би 404, — тобто в житті цього не
-  // буває. Але вигадувати рядки на такий випадок гірше, ніж сказати як є.
-  const latest = items[0];
-  if (latest === undefined) {
+  // 🔴 Нуль подій — штатний стан, а не помилка. Оголошення, яке знайшов
+  // фільтр, події не має доти, доки з ним щось не сталося: перший прохід
+  // воркера пише збіги мовчки. Саме такі оголошення й приходять сюди по звіт
+  // про авто, тож 404 на них закривав фічу рівно для її головного випадку.
+  // Заголовок тоді малюється з `page.data.listing` — його бекенд кладе саме
+  // на цей випадок; `null` тут лишається тільки як 404.
+  const listing = items[0]?.listing ?? page.data.listing;
+  if (!listing) {
     notFound();
   }
-
-  const { listing } = latest;
   const status = listingStatusLabel(listing.status);
   const price = formatMoney(listing.price, listing.currency);
 
@@ -127,8 +129,16 @@ export default async function ListingHistoryPage({
         */}
         {vehicle.ok ? <VehicleReport report={vehicle.data} /> : null}
 
+        {/*
+          «0 подій — найновіші згори» читалося б як збій. Порожня історія — це
+          named-відповідь: оголошення знайшов фільтр, а сповіщень про нього ще
+          не було. Панелі вище при цьому повні, і саме заради них сюди й
+          прийшли.
+        */}
         <p className="text-muted-foreground text-sm">
-          {total} {plural(total, "подія", "події", "подій")} — найновіші згори.
+          {total === 0
+            ? "Сповіщень про це оголошення ще не було — його знайшов фільтр."
+            : `${total} ${plural(total, "подія", "події", "подій")} — найновіші згори.`}
         </p>
       </div>
 

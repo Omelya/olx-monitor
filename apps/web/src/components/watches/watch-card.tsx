@@ -1,6 +1,7 @@
 "use client";
 
-import { ClockIcon, HistoryIcon, ImageOffIcon, PencilIcon } from "lucide-react";
+import { ClockIcon, FileSearchIcon, HistoryIcon, ImageOffIcon, PencilIcon } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useOptimistic, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -12,7 +13,7 @@ import { DeleteWatchDialog } from "@/components/watches/delete-watch-dialog";
 import { WatchEditForm } from "@/components/watches/watch-edit-form";
 import type { WatchRead } from "@/lib/api/types";
 import { formatCheckInterval, formatMoney } from "@/lib/format";
-import { LOGIN_ROUTE, watchElementId } from "@/lib/routes";
+import { historyListingRoute, LOGIN_ROUTE, watchElementId } from "@/lib/routes";
 import { setWatchActiveAction } from "@/lib/watches/actions";
 import { watchErrorCopy } from "@/lib/watches/errors";
 import { removalNotice } from "@/lib/watches/grace";
@@ -158,6 +159,20 @@ export function WatchCard({ watch }: { watch: WatchRead }) {
             "ще не перевірялося"
           )}
         </span>
+
+        {/*
+          Той самий вхід, що й у картці стрічки, і з тієї ж причини: стеження
+          саме по собі сповіщень не створює, тож до правки сторінка оголошення
+          (а з нею й звіт МВС із вердиктом розшуку) віддавала на такі авто 404.
+          Підпис нейтральний — категорії стеження теж не знає.
+        */}
+        <Link
+          href={historyListingRoute(listing.id)}
+          className="hover:text-foreground focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm focus-visible:ring-3 focus-visible:outline-none"
+        >
+          <FileSearchIcon aria-hidden className="size-3.5" />
+          Що ми знаємо
+        </Link>
 
         <span className="ml-auto flex items-center gap-1">
           {/*
