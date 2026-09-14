@@ -67,6 +67,9 @@ function report(overrides: Partial<VehicleReportRead> = {}): VehicleReportRead {
     wanted: "not_wanted",
     registry_updated_at: "2026-08-30T00:00:00Z",
     imported_at: "2026-09-10T02:15:00Z",
+    // Аукціонний блок приходить **завжди** — навіть порожнім. Його власні
+    // тексти перевіряє `auction-report.test.ts`; тут він лише має бути.
+    auction: { status: "no_data", lots: [], attribution: "bidfax.info" },
     attribution: "Дані реєстру МВС України (CC BY 4.0)",
     ...overrides,
   };

@@ -24,6 +24,13 @@
 через `normalize_vin`: пошук підрядком чи м'яке зіставлення за маркою дало
 1,7 % хибних звинувачень (§2.5.5 п. 4), а обвинуватити невинного продавця
 дорожче, ніж проґавити винного.
+
+🔴 **Аукціонний блок читається звідси ж, але його порожнеча — найслабша з
+усіх.** `auction_lots` наповнюється поштучно й вручну (див. модель), а не
+знімком джерела: відсутність лоту за VIN не означає ні «авто не з аукціону»,
+ні «аварій не було» — вона не означає навіть того, що ми дивилися. Тому стан
+там `no_data` («не дивилися»), а не `not_found` («прочитали джерело, збігу
+немає»), і цим він відрізняється від однойменного на вигляд стану реєстру.
 """
 
 from __future__ import annotations
@@ -36,19 +43,27 @@ from typing import Any, Final
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.enums import VehicleOperGroup
+from app.models.auction_lot import AuctionLot
+from app.models.enums import OdometerUnit, VehicleOperGroup
 from app.models.listing import Listing
 from app.models.stolen_vehicle import StolenVehicle
 from app.models.vehicle_oper_code import VehicleOperCode
 from app.models.vehicle_registration import VehicleRegistration
 from app.models.vehicle_registry_import import VehicleRegistryImport
 from app.olx.models import parse_vin, raw_vin
-from app.schemas.vehicle_report import VehicleReportStatus, WantedVerdict
+from app.schemas.vehicle_report import AuctionStatus, VehicleReportStatus, WantedVerdict
 from app.services.listings import listing_is_visible
 from app.services.price_benchmark import ListingNotFoundError
 from app.services.stolen_vehicles import last_import_at
 
-__all__ = ["RegistryAction", "VehicleAttributes", "VehicleReport", "VehicleReportService"]
+__all__ = [
+    "AuctionLotView",
+    "AuctionReport",
+    "RegistryAction",
+    "VehicleAttributes",
+    "VehicleReport",
+    "VehicleReportService",
+]
 
 #: Код операції «ЗНЯТТЯ З ОБЛІКУ У ЗВ`ЯЗКУ З ВИБРАКОВКОЮ» (§2.5.6). Окремою
 #: константою, бо це єдиний код, який ми називаємо поіменно: для покупця він
@@ -127,6 +142,60 @@ class RegistryAction:
 
 
 @dataclass(frozen=True, slots=True)
+class AuctionLotView:
+    """Один аукціонний лот так, як його побачить клієнт.
+
+    Копія рядка `auction_lots`, а не сам рядок: сервіс не віддає назовні
+    об'єкти сесії (той самий підхід, що й для `RegistryAction`). Полів під
+    фото тут немає — і не через те, що їх «ще не додали»: їх немає в моделі за
+    рішенням власника продукту, тож `source_url` — єдина точка виходу на
+    деталі.
+    """
+
+    source_url: str
+    fetched_at: datetime
+    lot_number: str | None = None
+    auction: str | None = None
+    sold_at: date | None = None
+    sale_price: Decimal | None = None
+    currency: str | None = None
+    #: 🔴 Показ одометра — неповний без `odometer_unit`. Разом вони або є, або
+    #: числа не існує: див. `has_odometer`.
+    odometer_value: int | None = None
+    odometer_unit: OdometerUnit | None = None
+    primary_damage: str | None = None
+    secondary_damage: str | None = None
+    title_status: str | None = None
+    make: str | None = None
+    model: str | None = None
+    year: int | None = None
+    color: str | None = None
+
+    def has_odometer(self) -> bool:
+        """🔴 Чи можна взагалі показувати пробіг цього лота.
+
+        Обидва поля або нічого. Число без одиниці в інтерфейсі, де всюди
+        кілометри, читається як кілометри — а на аукціонах США це милі, тобто
+        помилка в 1,6 раза на головному числі картки (45 000 mi = 72 400 км).
+        У самих даних цю помилку не видно: обидва числа однаково правдоподібні.
+        """
+        return self.odometer_value is not None and self.odometer_unit is not None
+
+
+@dataclass(frozen=True, slots=True)
+class AuctionReport:
+    """Аукціонний блок звіту: стан і лоти.
+
+    🔴 Стан окремим полем, а не «порожній список = нічого немає»: порожній
+    список клієнт прочитає як добру новину, а тут вона не заслужена.
+    """
+
+    status: AuctionStatus
+    #: Усі лоти за VIN, від найсвіжішого продажу до найдавнішого.
+    lots: tuple[AuctionLotView, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class VehicleReport:
     """Відповідь звіту: стан, звірка, ланцюжок дій і вердикт розшуку."""
 
@@ -142,6 +211,10 @@ class VehicleReport:
     wanted: WantedVerdict = WantedVerdict.UNKNOWN
     registry_updated_at: datetime | None = None
     imported_at: datetime | None = None
+    #: Аукціонний блок. Присутній **завжди**: у станів без VIN він
+    #: `AuctionStatus.NO_VIN` із порожнім списком, а не `None`, бо порожнеча
+    #: тут теж має ім'я.
+    auction: AuctionReport = field(default=AuctionReport(status=AuctionStatus.NO_VIN))
 
 
 class VehicleReportService:
@@ -191,6 +264,7 @@ class VehicleReportService:
 
         actions = await self._actions(vin)
         wanted = await self._wanted(vin)
+        auction = await self._auction(vin)
         updated_at, imported_at = await self._freshness()
 
         if not actions:
@@ -202,6 +276,11 @@ class VehicleReportService:
                 wanted=wanted,
                 registry_updated_at=updated_at,
                 imported_at=imported_at,
+                # 🔴 Аукціонний блок живе незалежно від реєстру МВС: це різні
+                # джерела й різні питання. `not_found` у реєстрі цілком
+                # сумісний із знайденим лотом — авто, ввезене після аукціону й
+                # відтоді не перереєстроване, виглядає саме так.
+                auction=auction,
             )
 
         return VehicleReport(
@@ -217,6 +296,7 @@ class VehicleReportService:
             wanted=wanted,
             registry_updated_at=updated_at,
             imported_at=imported_at,
+            auction=auction,
         )
 
     async def _visible_listing(self, user_id: int, listing_id: int) -> Listing:
@@ -281,6 +361,59 @@ class VehicleReportService:
             select(StolenVehicle.id).where(StolenVehicle.vin == vin).limit(1)
         )
         return WantedVerdict.WANTED if found is not None else WantedVerdict.NOT_WANTED
+
+    async def _auction(self, vin: str) -> AuctionReport:
+        """Аукціонні лоти за VIN — 🔴 **усі**, від найсвіжішого продажу.
+
+        **Чому всі, а не найсвіжіший.** Одне авто цілком могли продати на
+        аукціоні двічі: розбили, відновили, розбили знову. Саме ця
+        послідовність і є аукціонною історією, заради якої сховище заведене, —
+        показати лише останній лот означало б приховати від покупця рівно
+        найцікавіше («два роки тому це авто вже було в тоталі»). Тому в таблиці
+        й унікальність стоїть на `source_url`, а не на `vin`: склеювати лоти
+        нема за чим і нема навіщо.
+
+        **Порядок — від найновішого продажу до найдавнішого.** Читач дивиться
+        на «що з ним було востаннє» першим; це протилежно до реєстрових дій,
+        де ланцюжок читається від початку, бо там важлива послідовність, а не
+        останній стан. `sold_at` nullable, тож лоти без дати йдуть у кінець
+        (`NULLS LAST`): «дату не розпізнали» не має вдавати найсвіжішу подію.
+        Друга колонка сортування — `id`, щоб порядок був стабільним між
+        запитами, коли дати збігаються.
+
+        ⚠️ **Порожня вибірка — це «ми не дивилися цей VIN», а не «лотів
+        немає».** Сховище наповнюється поштучно; про це — `AuctionStatus.NO_DATA`
+        і докстрінг моделі.
+        """
+        rows = await self._session.scalars(
+            select(AuctionLot)
+            .where(AuctionLot.vin == vin)
+            .order_by(AuctionLot.sold_at.desc().nullslast(), AuctionLot.id.desc())
+        )
+        lots = tuple(
+            AuctionLotView(
+                source_url=lot.source_url,
+                fetched_at=lot.fetched_at,
+                lot_number=lot.lot_number,
+                auction=lot.auction,
+                sold_at=lot.sold_at,
+                sale_price=lot.sale_price,
+                currency=lot.currency,
+                odometer_value=lot.odometer_value,
+                odometer_unit=lot.odometer_unit,
+                primary_damage=lot.primary_damage,
+                secondary_damage=lot.secondary_damage,
+                title_status=lot.title_status,
+                make=lot.make,
+                model=lot.model,
+                year=lot.year,
+                color=lot.color,
+            )
+            for lot in rows
+        )
+        if not lots:
+            return AuctionReport(status=AuctionStatus.NO_DATA)
+        return AuctionReport(status=AuctionStatus.FOUND, lots=lots)
 
     async def _freshness(self) -> tuple[datetime | None, datetime | None]:
         """Свіжість набору МВС: коли МВС оновило ресурс і коли залили ми.

@@ -1,0 +1,102 @@
+[project]
+name = "olx-monitor-fetcher"
+version = "0.1.0"
+description = "OLX Monitor — сервіс М12: читання сторінок, які віддають 403 звичайному HTTP-клієнту."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.141.1",
+    "uvicorn[standard]>=0.52.2",
+    "pydantic>=2.12.0",
+    "pydantic-settings>=2.15.0",
+    # Транспорт. Свідомо БЕЗ extra `http2` — з тієї ж причини, що й в `apps/api`:
+    # HTTP/2-фінгерпринт ріжеться 403-ю, і відсутність пакета `h2` в середовищі
+    # є другим рубежем захисту (див. fetcher/tls.py).
+    "httpx>=0.28.0",
+    # Кеш і rate limit на домен. Той самий інстанс, що брокер Celery в `api` —
+    # окремого сховища сервіс не заводить (§2.6 docs/roadmap.md).
+    "redis>=6.4.0",
+    # Кореневі сертифікати для власного TLS-контексту: той самий набір, яким
+    # httpx користується за замовчуванням.
+    "certifi>=2024.8.30",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.16.2",
+    "mypy>=2.3.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=1.0.0",
+    # `[lua]` (тягне `lupa`) обов'язковий: черга домену резервує слот
+    # Lua-скриптом (`fetcher/ratelimit.py`), а голий fakeredis на `EVAL`
+    # відповідає "unknown command". Без цього extra тести черги мовчки
+    # їхали б через fail-closed-запобіжник і перевіряли б не той код.
+    "fakeredis[lua]>=2.26.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fetcher"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+# ──────────────────────────────── ruff ────────────────────────────────
+# Налаштування дослівно те саме, що в apps/api: два Python-застосунки в одному
+# репозиторії мають форматуватись однаково, інакше `make format` починає воювати
+# сам із собою.
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # isort
+    "N",      # pep8-naming
+    "UP",     # pyupgrade
+    "B",      # flake8-bugbear
+    "C4",     # flake8-comprehensions
+    "SIM",    # flake8-simplify
+    "TID",    # flake8-tidy-imports
+    "ASYNC",  # flake8-async
+    "ANN",    # flake8-annotations
+    "RUF",    # ruff-specific
+]
+ignore = [
+    "ANN401",  # дозволяємо typing.Any там, де інакше не виходить
+    "B008",    # Depends(...) у дефолтах аргументів — ідіома FastAPI
+    # Коментарі й докстрінги в проєкті українською — кирилиця не "ambiguous".
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["fetcher"]
+
+[tool.ruff.format]
+quote-style = "double"
+docstring-code-format = true
+
+# ─────────────────────────────── pytest ───────────────────────────────
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+addopts = "-q --strict-markers"
+
+# ──────────────────────────────── mypy ────────────────────────────────
+[tool.mypy]
+python_version = "3.12"
+files = ["fetcher", "tests"]
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+show_error_codes = true
+pretty = true

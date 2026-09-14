@@ -7,6 +7,7 @@ import {
   ChevronRightIcon,
   CircleSlashIcon,
   ClockIcon,
+  FileSearchIcon,
   ImageOffIcon,
   LayersIcon,
   MailIcon,
@@ -95,22 +96,26 @@ export function NotificationEventCard({ item }: { item: NotificationRead }) {
 }
 
 /**
- * Скільки ще подій за цим оголошенням — і як їх побачити.
+ * Підвал картки: вхід на сторінку оголошення, а коли є що згортати — ще й
+ * лічильник решти подій.
  *
- * ⚠️ **Без цього рядка згортання виглядало б утратою.** Оголошення, у якому
+ * ⚠️ **Без лічильника згортання виглядало б утратою.** Оголошення, у якому
  * тричі впала ціна, показується одним рядком з останнім падінням; людина, яка
  * не знає, що решта дві події нікуди не поділися, вирішить, що історія
  * неповна, і клікати не піде. Тому лічильник тут не прикраса, а те, що взагалі
  * робить згортання чесним.
  *
- * `events_total: 1` — клікати нема за чим, і рядка немає: посилання «показати
- * всю 1 подію» лише збивало б з пантелику. Сам заголовок оголошення при цьому
- * лишається посиланням на OLX, як і був.
+ * 🔴 **Але посилання є завжди, і лічильник ним більше не керує.** Доти, доки
+ * рядок зникав на `events_total <= 1`, він був пагінацією, що прикидалася
+ * входом: сторінка оголошення несе звіт про авто (реєстр МВС, реєстр розшуку
+ * Нацполіції, аукціонні лоти), і з події, яка сталася рівно раз, до нього не
+ * було як дійти. А подія, яка сталася раз, — найчастіший рядок стрічки.
+ * Тому лічильник став **частиною підпису**, а не умовою показу.
  */
 function MoreEvents({ item }: { item: NotificationListingRead }) {
-  if (item.events_total <= 1) {
-    return null;
-  }
+  // Рахуємо **решту**, а не всі події: остання вже показана вище, і «ще 3
+  // зміни» під нею читається як обіцянка ще трьох рядків — саме стільки їх на
+  // сторінці й буде понад цей.
   const rest = item.events_total - 1;
 
   return (
@@ -118,14 +123,15 @@ function MoreEvents({ item }: { item: NotificationListingRead }) {
       href={historyListingRoute(item.listing.id)}
       className="text-muted-foreground hover:text-foreground focus-visible:ring-ring mt-3 flex items-center gap-1.5 rounded-lg border border-dashed px-3 py-2 text-xs focus-visible:ring-3 focus-visible:outline-none"
     >
-      <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+      {rest > 0 ? (
+        <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+      ) : (
+        <FileSearchIcon aria-hidden className="size-3.5 shrink-0" />
+      )}
       <span>
-        {/*
-          Рахуємо **решту**, а не всі події: остання вже показана вище, і
-          «ще 3 зміни» під нею читається як обіцянка ще трьох рядків — саме
-          стільки їх на сторінці й буде понад цей.
-        */}
-        ще {rest} {plural(rest, "зміна", "зміни", "змін")} — показати всю історію
+        {rest > 0
+          ? `ще ${rest} ${plural(rest, "зміна", "зміни", "змін")} — показати всю історію`
+          : "Що ми знаємо про це оголошення"}
       </span>
       <ChevronRightIcon aria-hidden className="ml-auto size-3.5 shrink-0" />
     </Link>

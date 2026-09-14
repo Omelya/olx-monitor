@@ -49,8 +49,10 @@ Scan` замість `Seq Scan` + сортування 4000 рядків), ал�
 кожного запиту, а не перевіряється окремим `if` після вибірки. Фільтрація за
 чужим `filter_id` дає **404**, а не порожню сторінку: 404 однаковий і для
 чужого фільтра, і для неіснуючого, тож перебором id нічого не дізнатися. Так
-само й `listing_history()`: оголошення, про яке цьому користувачеві не
-надсилали жодної події, — **404**, а не порожня сторінка.
+само й `listing_history()` — але право на сторінку там дає **видимість
+оголошення** (спільна `listing_is_visible`), а не наявність події: інакше
+маршрут про те саме оголошення відповідав би 404 там, де сусідній
+(`/listings/{id}/vehicle-report`) віддає 200.
 
 **Історія показує версії оголошення, а не двадцять копій сьогоднішнього.** До
 цього рядок брав заголовок і опис із `listings`, тобто з поточного стану, — і
@@ -164,7 +166,7 @@ from app.schemas.notification import (
 )
 from app.services.cheap_price import CheapPrice
 from app.services.filters import FilterService
-from app.services.listings import watch_id_of
+from app.services.listings import listing_is_visible, watch_id_of
 from app.services.price_drop import PriceDrop
 
 
@@ -282,16 +284,32 @@ class NotificationService:
         списку, і людина прийшла сюди подивитися **все**, що з оголошенням
         відбувалося.
 
-        Оголошення, про яке цьому користувачеві не надсилали жодної події, —
-        404, а не порожня сторінка (`NotificationListingNotFoundError`).
-        Порожня сторінка означала б «подій поки немає, зайдіть пізніше», хоч
-        насправді цього оголошення в історії немає й не буде.
+        🔴 **Право на сторінку дає видимість оголошення, а не наявність
+        події.** Умова тут — спільна `listing_is_visible` (фільтр знайшов або
+        людина стежить), та сама, що в бенчмарку ціни й у звіті про авто.
+        Доки гейт стояв на `COUNT(*)` по `notifications`, два маршрути про те
+        саме оголошення відповідали по-різному: `/listings/{id}/vehicle-report`
+        віддавав 200 з повним звітом, а сторінка, яка цей звіт показує, — 404.
+        Саме від цього й застерігає докстрінг `listing_is_visible()`, і ціна
+        розбіжності виявилася не теоретичною: авто, знайдене фільтром, події не
+        має (перший прохід воркера пише збіги мовчки, `app/services/polling.py`),
+        тож звіт МВС і вердикт розшуку були недосяжні рівно для тих оголошень,
+        заради яких їх і заводили.
+
+        Чуже або неіснуюче оголошення — 404, як і було
+        (`NotificationListingNotFoundError`), і однаково для обох випадків:
+        інакше перебором `listing_id` можна було б дізнатися, що чуже
+        оголошення існує.
+
+        ⚠️ **Порожній список подій тепер можливий — і це не помилка.** Він
+        означає «оголошення ваше, подій про нього ще не було», а не «сторінки
+        немає»; сторінка малює під це власний текст.
         """
         snapshot = _snapshot_at_notification()
         conditions = [Notification.user_id == user_id, Notification.listing_id == listing_id]
 
         total = await self._count_events(conditions)
-        if total == 0:
+        if total == 0 and not await self._listing_is_visible(user_id, listing_id):
             raise NotificationListingNotFoundError
 
         rows = (
@@ -299,13 +317,23 @@ class NotificationService:
                 _page(user_id, snapshot, conditions, limit=limit, offset=offset)
             )
         ).all()
+        items = [_to_read(row) for row in rows]
 
         return NotificationPage(
-            items=[_to_read(row) for row in rows],
+            items=items,
             total=total,
             limit=limit,
             offset=offset,
             has_more=offset + len(rows) < total,
+            # Саме оголошення. На першій сторінці його вже несе найновіша подія,
+            # тож другого запиту не робимо; окремо воно потрібне рівно тоді,
+            # коли подій немає зовсім — інакше клієнту нема з чого намалювати
+            # заголовок сторінки.
+            listing=(
+                items[0].listing
+                if items
+                else (await self._listing_card(user_id, listing_id) if total == 0 else None)
+            ),
         )
 
     async def _count_listings(
@@ -336,6 +364,80 @@ class NotificationService:
         """Скільки **подій** підходить — лічильник історії одного оголошення."""
         statement = select(func.count()).select_from(Notification).where(*conditions)
         return int(await self._session.scalar(statement) or 0)
+
+    async def _listing_card(self, user_id: int, listing_id: int) -> NotificationListing | None:
+        """Саме оголошення — для сторінки історії, у якій ще немає жодної події.
+
+        Той самий зріз полів і та сама назва кожного, що в рядку події
+        (`NotificationListing`): списки показують одну сутність, і фронтенд
+        малює їх одним компонентом, а не вчить другий діалект заради порожньої
+        сторінки.
+
+        Видимість у `WHERE` тут повторно, хоч викликач її вже перевірив: це не
+        подвійна перевірка «про всяк випадок», а те саме правило в тому самому
+        запиті — інакше метод був би придатний лише в одному місці й лише в
+        одному порядку викликів.
+        """
+        photo = (
+            select(ListingPhoto.url.label("url"))
+            .where(ListingPhoto.listing_id == Listing.id)
+            .order_by(ListingPhoto.position)
+            .limit(1)
+            .lateral("first_photo")
+        )
+        row = (
+            await self._session.execute(
+                select(
+                    Listing.id,
+                    Listing.olx_id,
+                    Listing.title,
+                    Listing.url,
+                    Listing.price,
+                    Listing.currency,
+                    Listing.status,
+                    Listing.removed_at,
+                    photo.c.url.label("photo_template"),
+                    watch_id_of(user_id, Listing.id).label("watch_id"),
+                )
+                .outerjoin(photo, true())
+                .where(Listing.id == listing_id, listing_is_visible(user_id, listing_id))
+            )
+        ).first()
+        if row is None:
+            return None
+        return NotificationListing(
+            id=row.id,
+            olx_id=row.olx_id,
+            title=row.title,
+            url=row.url,
+            photo_url=(
+                render_photo_url(row.photo_template, CARD_PHOTO_SIZE, CARD_PHOTO_SIZE)
+                if row.photo_template
+                else None
+            ),
+            status=row.status,
+            removed_at=row.removed_at,
+            price=row.price,
+            currency=row.currency,
+            watch_id=row.watch_id,
+        )
+
+    async def _listing_is_visible(self, user_id: int, listing_id: int) -> bool:
+        """Чи дійшло це оголошення до цієї людини — фільтром або стеженням.
+
+        Другий крок гейта `listing_history()`, і платимо за нього лише тоді,
+        коли подій нуль: у переважної більшості оголошень історії вони є, і
+        зайвий `EXISTS` там був би запитом заради вже відомої відповіді.
+
+        Умова не пишеться тут заново — береться `listing_is_visible()` із
+        `app/services/listings.py`. Друга копія розійшлася б із першою на
+        першій же правці, а саме це й породило ту розбіжність, яку цей метод
+        закриває.
+        """
+        visible = await self._session.scalar(
+            select(literal(True)).where(listing_is_visible(user_id, listing_id))
+        )
+        return visible is not None
 
 
 # ─────────────────────────────── запит ───────────────────────────────

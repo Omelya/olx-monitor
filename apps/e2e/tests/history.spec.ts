@@ -432,9 +432,14 @@ test.describe("Історія: рядок на оголошення", () => {
     // Три події плюс одна — але карток дві, бо рядок на оголошення.
     await expect(items).toHaveCount(2);
     await expect(page.getByRole("link", { name: /ще 2 зміни/ })).toBeVisible();
-    // В оголошення з єдиною подією клікати нема за чим — лічильника немає.
+    // В оголошення з єдиною подією згортати нема чого — лічильника немає…
     const single = items.filter({ has: page.getByRole("link", { name: /Одна подія/ }) });
     await expect(single.getByText(/показати всю історію/)).toBeHidden();
+    // …але вхід на сторінку оголошення лишається: там звіт про авто, і подія,
+    // що сталася рівно раз, не має бути від нього відрізана.
+    await expect(
+      single.getByRole("link", { name: /Що ми знаємо про це оголошення/ }),
+    ).toBeVisible();
 
     await page.screenshot({ path: "screenshots/nw723-history-grouped.png", fullPage: true });
   });

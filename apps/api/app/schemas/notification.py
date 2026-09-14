@@ -714,6 +714,20 @@ class NotificationPage(BaseModel):
     limit: int = Field(description="Скільки просили", examples=[DEFAULT_PAGE_SIZE])
     offset: int = Field(description="Скільки пропустили", examples=[0])
     has_more: bool = Field(description="Чи є ще рядки далі", examples=[True])
+    listing: NotificationListing | None = Field(
+        default=None,
+        description=(
+            "Саме оголошення — заголовок, ціна, стан. Заповнене лише в історії "
+            "**одного** оголошення (`GET /notifications/listings/{listing_id}`); "
+            "у стрічці сповіщень воно `null`, бо там кожен рядок несе своє.\n\n"
+            "🔴 **Потрібне саме тоді, коли `items` порожній.** Оголошення, яке "
+            "знайшов фільтр, події не має доти, доки з ним щось не сталося: "
+            "перший прохід воркера пише збіги мовчки. Доки історія бралася лише "
+            "з подій, клієнту не було з чого намалювати навіть заголовок такої "
+            "сторінки — і вона віддавала 404 попри те, що звіт про авто за цим "
+            "оголошенням сусідній маршрут віддає повністю."
+        ),
+    )
 
 
 class NotificationListingPage(BaseModel):

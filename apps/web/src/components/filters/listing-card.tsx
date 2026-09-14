@@ -1,4 +1,5 @@
-import { ClockIcon, ImageOffIcon } from "lucide-react";
+import { ClockIcon, FileSearchIcon, ImageOffIcon } from "lucide-react";
+import Link from "next/link";
 
 import { FavoriteToggle } from "@/components/listings/favorite-toggle";
 import { RelativeTime } from "@/components/relative-time";
@@ -6,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import type { FilterListingRead } from "@/lib/api/types";
 import { formatMoney } from "@/lib/format";
 import { listingStatusLabel } from "@/lib/listings/status";
+import { historyListingRoute } from "@/lib/routes";
 import { DEFAULT_LIST_VIEW, type ListView } from "@/lib/listings/view";
 import { cn } from "@/lib/utils";
 
@@ -114,6 +116,29 @@ export function ListingCard({
               </span>
             ) : null}
           </p>
+
+          {/*
+            🔴 Єдиний вхід із картки в те, що ми про це оголошення знаємо, —
+            і доти, доки його не було, звіт про авто (реєстр МВС, реєстр
+            розшуку Нацполіції, аукціонні лоти) не мав із застосунку жодного
+            клікабельного шляху: заголовок веде на OLX, а на сторінку
+            оголошення пускало лише посилання «ще N змін» у картці історії,
+            тобто рівно тоді, коли подій було щонайменше дві. Авто, знайдене
+            фільтром, подій не має взагалі.
+
+            Посилання стоїть у кожній картці, а не лише в авто: стрічка не
+            знає категорії (її немає у `FilterListingRead`), а сторінка під
+            кожен випадок має названу відповідь — для не-авто це
+            `not_a_vehicle`. Обіцяти тут «дані про авто» було б брехнею в
+            стрічці холодильників, тому підпис нейтральний.
+          */}
+          <Link
+            href={historyListingRoute(item.id)}
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex w-fit items-center gap-1 rounded-sm text-xs focus-visible:ring-3 focus-visible:outline-none"
+          >
+            <FileSearchIcon aria-hidden className="size-3.5 shrink-0" />
+            Що ми знаємо про це оголошення
+          </Link>
         </div>
       </div>
     </li>

@@ -47,6 +47,7 @@ from app.models import (
     DeliveryFailure,
     DeliveryStatus,
     Filter,
+    FilterMatch,
     Listing,
     ListingPhoto,
     ListingSnapshot,
@@ -1687,12 +1688,77 @@ async def test_listing_history_of_unknown_listing_is_not_found(
 async def test_listing_history_without_events_is_not_found(
     client: AsyncClient, db_session: AsyncSession, owner: Actor
 ) -> None:
-    """Оголошення є в базі, але цьому користувачеві про нього не писали — 404."""
+    """Оголошення є в базі, але людина його не бачила — 404.
+
+    ⚠️ «Не бачила» тут означає саме невидимість: ні збігу фільтра, ні
+    стеження. Оголошення, яке людина бачить, але подій про нього ще не було, —
+    це вже 200 (тест нижче).
+    """
     listing = await make_listing(db_session, 715)
 
     response = await client.get(f"/notifications/listings/{listing.id}", headers=owner.headers)
 
     assert response.status_code == 404
+
+
+async def test_listing_history_of_matched_listing_without_events_is_ok(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """🔴 Оголошення, яке знайшов фільтр, відкривається **до** першої події.
+
+    Це той самий стан, у якому живе кожне щойно знайдене авто: перший прохід
+    воркера пише збіги мовчки (`app/services/polling.py`), тож подій нуль. Доки
+    гейт стояв на `COUNT(*)` по `notifications`, сторінка на такі оголошення
+    віддавала 404 — а сусідній `/listings/{id}/vehicle-report` на те саме
+    оголошення віддавав повний звіт МВС із вердиктом розшуку. Тобто звіт про
+    авто був недосяжний рівно для тих оголошень, заради яких його заводили.
+    """
+    own = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 716)
+    db_session.add(FilterMatch(filter_id=own.id, listing_id=listing.id, matched_at=NOW))
+    await db_session.commit()
+
+    page = await listing_history(client, owner, listing)
+
+    assert page["total"] == 0
+    assert page["items"] == []
+    # Заголовок сторінки береться саме звідси, коли подій ще немає.
+    assert page["listing"]["id"] == listing.id
+    assert page["listing"]["title"] == listing.title
+
+
+async def test_listing_history_of_watched_listing_without_events_is_ok(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Другий шлях видимості — стеження — пускає на сторінку так само.
+
+    Обидва шляхи дає спільна `listing_is_visible()`, і саме тому їх тут два
+    тести, а не один: розійтися вони можуть лише разом із нею.
+    """
+    listing = await make_listing(db_session, 717)
+    await make_watch(db_session, owner.user, listing)
+
+    page = await listing_history(client, owner, listing)
+
+    assert page["total"] == 0
+    assert page["listing"]["id"] == listing.id
+
+
+async def test_listing_history_carries_the_listing_alongside_events(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor
+) -> None:
+    """Коли події є, `listing` — те саме оголошення, що й у найновішій події.
+
+    Другого запиту заради цього не робимо, і поле не має розходитися з рядком.
+    """
+    own = await make_filter(db_session, owner.user)
+    listing = await make_listing(db_session, 718)
+    await make_notification(db_session, owner.user, own, listing)
+
+    page = await listing_history(client, owner, listing)
+
+    assert page["total"] == 1
+    assert page["listing"] == page["items"][0]["listing"]
 
 
 async def test_listing_history_requires_authentication(
