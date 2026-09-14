@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import rate_limit as rate_limit_rules
 from app.core.config import settings
 from app.core.db import get_session
 from app.core.rate_limit import (
@@ -31,6 +32,7 @@ from app.core.token_store import TokenDenylist, get_token_denylist
 from app.main import app
 from tests.conftest import (
     DEFAULT_PASSWORD,
+    RULE_SETTING,
     auth_headers,
     create_user_with_tokens,
     error_code,
@@ -374,3 +376,29 @@ def test_email_is_not_stored_in_plaintext_keys() -> None:
 def test_account_key_ignores_case_and_spaces() -> None:
     """Email нормалізує схема запиту, але ключ не має залежати від цього."""
     assert LOGIN_PER_ACCOUNT.key("  Me@Example.COM ") == LOGIN_PER_ACCOUNT.key("me@example.com")
+
+
+# ───────────────────── стеля лімітів на час тестів ─────────────────────
+
+
+def test_every_rule_maps_to_a_setting() -> None:
+    """Таблиця `RULE_SETTING` у conftest має покривати всі правила.
+
+    Вона потрібна, щоб зняти задерті e2e-стелі (див. `RATE_LIMIT_TEST_CEILING`):
+    без неї `test_restore_is_rate_limited` з `ACCOUNT_RESTORE_RATE_LIMIT_*=100000`
+    робить сто тисяч запитів і виглядає як зависання. Нове правило, якого в
+    таблиці немає, мовчки повернуло б ту саму пастку — тож сторож тут.
+    """
+    rules = {
+        name for name, value in vars(rate_limit_rules).items() if isinstance(value, RateLimitRule)
+    }
+
+    assert rules - set(RULE_SETTING) == set(), "правила без поля в conftest.RULE_SETTING"
+    assert set(RULE_SETTING) - rules == set(), "у таблиці є неіснуючі правила"
+
+
+def test_rule_limits_agree_with_settings() -> None:
+    """Кожне правило бере `limit` саме з того поля, яке вказано в таблиці."""
+    for name, field in RULE_SETTING.items():
+        rule = getattr(rate_limit_rules, name)
+        assert rule.limit == getattr(settings, field), name

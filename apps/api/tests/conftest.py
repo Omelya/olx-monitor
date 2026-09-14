@@ -47,9 +47,11 @@ anyio-бекенд, спершу перевизнач `anyio_backend` сесій
 
 from __future__ import annotations
 
+import importlib
 import os
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -64,9 +66,10 @@ from sqlalchemy import Connection, event, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from app.api.deps import get_mail_transport, get_webhook_transport, get_webpush_transport
+from app.core import rate_limit as rate_limit_rules
 from app.core.config import settings
 from app.core.db import CONNECT_ARGS, get_session
-from app.core.rate_limit import RateLimiter, get_rate_limiter
+from app.core.rate_limit import RateLimiter, RateLimitRule, get_rate_limiter
 from app.core.redis import get_redis
 from app.core.token_store import TokenDenylist, get_token_denylist
 from app.main import app
@@ -153,6 +156,119 @@ async def db_session(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
             await session.close()
             if transaction.is_active:
                 await transaction.rollback()
+
+
+#: Стеля лічильників обмеження частоти на час тестів.
+#:
+#: Тести вичерпують ліміт циклом і беруть його довжину з конфіга, щоб не
+#: правити ті самі числа у двох місцях (`ACCOUNT_LIMIT` у
+#: `tests/test_rate_limit.py`, `limit` у `test_restore_is_rate_limited`).
+#: Ціна — `for _ in range(settings.…)`, довжиною якого керує оточення. А
+#: `docker-compose.e2e.yml` піднімає рівно ці змінні до 100000, і достатньо,
+#: щоб вони долетіли до `make test` (спільний `.env`, експорт у шелі,
+#: успадкований env у CI): `test_restore_is_rate_limited` починає слати сто
+#: тисяч запитів поспіль. Формально це не зависання, але виглядає точно як
+#: воно — ~9 мс на запит, тобто чверть години на одному тесті.
+#:
+#: 60 — це рівно найбільший бойовий дефолт (`WATCH_CREATE_PER_IP`). Поріг, а
+#: не нове значення: **жодне штатне число під нього не потрапляє**, тож прогін
+#: зі звичайним `.env` іде рівно так само, як і до появи цієї перевірки.
+#: Спрацьовує вона лише на свідомо задертих e2e-стелях.
+#:
+#: 🔴 Задерті ліміти саме **повертаються до дефолтів `Settings`**, а не
+#: зрізаються до однакового числа — і це не смак, а вимога тестів. Вони
+#: перевіряють не величини, а співвідношення: що ліміт 2FA суворіший за
+#: логіновий (`test_code_guessing_hits_the_rate_limit`) і що акаунтний вимір
+#: вичерпується раніше за IP (`_exhaust_account` і все навколо нього). Від
+#: плаского зрізу обидва стають рівними, і замість очікуваного 401 прилітає
+#: 429 з іншого виміру. Масштабувати теж нічого: `docker-compose.e2e.yml`
+#: ставить усім вимірам одне й те саме число, тож порядку в них уже немає.
+RATE_LIMIT_TEST_CEILING = 60
+
+#: Модулі, які втягнули правила через `from app.core.rate_limit import …`.
+#: Патчити самі об'єкти на місці не вийде (`RateLimitRule` заморожений), а
+#: патчити лише `app.core.rate_limit` марно — імена в маршрутах уже прив'язані,
+#: і маршрут читав би стару константу (та сама пастка, що й з `check_database`
+#: у `app/api/routes/health.py`).
+_RATE_LIMIT_RULE_HOLDERS = (
+    "app.core.rate_limit",
+    "app.api.deps",
+    "app.api.routes.auth",
+    "app.api.routes.mfa",
+    "app.api.routes.users",
+    "app.services.auth",
+)
+
+
+_RATE_LIMIT_COUNTERS = ("_rate_limit_per_ip", "_rate_limit_per_account", "_rate_limit_per_user")
+
+#: `ІМ'Я ПРАВИЛА → поле Settings, з якого взято його `limit``.
+#:
+#: Виписано явно, бо вивести не виходить: `restore:account` живе в
+#: `account_restore_rate_limit_per_account`, `link:user` —
+#: у `telegram_link_rate_limit_per_user`, і будь-яка регулярка тут
+#: спотикається. Щоб таблиця не відставала від нових лімітів мовчки, її
+#: повноту стереже `tests/test_rate_limit.py::test_every_rule_maps_to_a_setting`.
+RULE_SETTING = {
+    "LOGIN_PER_IP": "login_rate_limit_per_ip",
+    "LOGIN_PER_ACCOUNT": "login_rate_limit_per_account",
+    "MFA_VERIFY_PER_ACCOUNT": "mfa_rate_limit_per_account",
+    "MFA_VERIFY_PER_IP": "mfa_rate_limit_per_ip",
+    "MFA_MANAGE_PER_USER": "mfa_rate_limit_per_account",
+    "MFA_MANAGE_PER_IP": "mfa_rate_limit_per_ip",
+    "REGISTER_PER_IP": "register_rate_limit_per_ip",
+    "REGISTER_PER_ACCOUNT": "register_rate_limit_per_account",
+    "PASSWORD_CHANGE_PER_USER": "password_change_rate_limit_per_user",
+    "PASSWORD_CHANGE_PER_IP": "password_change_rate_limit_per_ip",
+    "ACCOUNT_RESTORE_PER_ACCOUNT": "account_restore_rate_limit_per_account",
+    "ACCOUNT_RESTORE_PER_IP": "account_restore_rate_limit_per_ip",
+    "TELEGRAM_LINK_PER_USER": "telegram_link_rate_limit_per_user",
+    "TELEGRAM_LINK_PER_IP": "telegram_link_rate_limit_per_ip",
+    "WATCH_CREATE_PER_USER": "watch_create_rate_limit_per_user",
+    "WATCH_CREATE_PER_IP": "watch_create_rate_limit_per_ip",
+}
+
+
+def _restore_default_rate_limits() -> None:
+    """Повернути бойові дефолти лімітів, якщо оточення задерло їх до e2e-стель.
+
+    ⚠️ Викликається **на імпорті conftest**, а не фікстурою, і саме тому, що
+    `tests/test_rate_limit.py` читає `settings.login_rate_limit_per_*` у
+    константи модуля. Ті обчислюються на збиранні тестів — тобто раніше за
+    будь-яку фікстуру, — і повернутий фікстурою ліміт розійшовся б із уже
+    захопленим числом: цикл на 100000 проти лічильника на 8. Правка ж до
+    імпорту тестових модулів однаково видима і правилам, і константам.
+    """
+    model_fields = type(settings).model_fields
+    raised = [
+        field
+        for field in vars(settings).copy()
+        if field.endswith(_RATE_LIMIT_COUNTERS)
+        and getattr(settings, field) > RATE_LIMIT_TEST_CEILING
+    ]
+    if not raised:
+        # Штатний `.env`: числа вже бойові, чіпати нема чого.
+        return
+
+    for field in raised:
+        setattr(settings, field, model_fields[field].default)
+
+    # Правила зібрані з `settings` ще на імпорті `app.core.rate_limit`, тож
+    # самого `setattr` вище замало — треба перескласти й їх, причому в кожному
+    # модулі, який втягнув їх поіменно.
+    rebuilt = {
+        name: replace(rule, limit=getattr(settings, RULE_SETTING[name]))
+        for name, rule in vars(rate_limit_rules).items()
+        if isinstance(rule, RateLimitRule) and name in RULE_SETTING
+    }
+    for module_name in _RATE_LIMIT_RULE_HOLDERS:
+        module = importlib.import_module(module_name)
+        for attribute, rule in rebuilt.items():
+            if isinstance(vars(module).get(attribute), RateLimitRule):
+                setattr(module, attribute, rule)
+
+
+_restore_default_rate_limits()
 
 
 @pytest.fixture(autouse=True)
