@@ -389,9 +389,7 @@ class FlareSolverrTransport:
         """
         if self._use_session and self._session_ready:
             try:
-                await self._command(
-                    {"cmd": "sessions.destroy", "session": self._session_name}
-                )
+                await self._command({"cmd": "sessions.destroy", "session": self._session_name})
             except FetchFailedError as exc:
                 logger.warning("flaresolverr: сесію %s не знято: %s", self._session_name, exc)
             finally:

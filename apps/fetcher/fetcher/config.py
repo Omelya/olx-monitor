@@ -70,9 +70,7 @@ class Settings(BaseSettings):
     # ── Рушій `flaresolverr` ─────────────────────────────────────────
     #: Адреса сервісу з патченим Chromium. Порожня — штатний стан для стека,
     #: який ходить легким рушієм: сервіс просто не піднятий.
-    flaresolverr_url: str | None = Field(
-        default=None, validation_alias="FETCHER_FLARESOLVERR_URL"
-    )
+    flaresolverr_url: str | None = Field(default=None, validation_alias="FETCHER_FLARESOLVERR_URL")
     #: 🔴 **Окремий таймаут, і 20 с сюди не годяться.** Вимір #936, підтверджений
     #: #940: проходження челенджу коштує **~12 с на запит** (12.0 / 12.0 / 11.3 с
     #: на трьох живих сторінках `bidfax.info`). Спільні з `httpx` 20 с дають
