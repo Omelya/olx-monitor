@@ -309,6 +309,35 @@ function attributeValue(
 }
 
 /**
+ * Пальне: два словники про одне й те саме, різними словами.
+ *
+ * Це єдине поле звірки, де обидва боки — **закриті переліки**, а не вільний
+ * текст. Реєстр МВС пише «ДИЗЕЛЬНЕ ПАЛИВО», OLX у тій самій графі має рівно
+ * шість значень (`filter_enum_fuel_type`), і одне з них — «Дизель». Це те саме
+ * пальне, тож підсвічувати його як розбіжність — хибна тривога: вона стоїть
+ * поряд зі справжніми («реєстр каже 2008, продавець каже 2010») і знецінює їх.
+ *
+ * Ключ — нормалізований бік реєстру, значення — нормалізований бік OLX.
+ * Зводимо **тільки точні синоніми**: «БЕНЗИН АБО ГАЗ» ↔ «Газ / бензин» — те
+ * саме, а «БЕНЗИН» ↔ «Газ / бензин» — ні, і мовчки звести їх означало б
+ * приховати від покупця встановлене ГБО. Незнайоме значення реєстру просто не
+ * потрапляє в таблицю й порівнюється дослівно, як і раніше.
+ */
+const FUEL_SYNONYMS: Record<string, string> = {
+  "дизельне паливо": "дизель",
+  дизельне: "дизель",
+  дизель: "дизель",
+  бензин: "бензин",
+  "бензин або газ": "газ / бензин",
+  "газ або бензин": "газ / бензин",
+  газ: "газ",
+  електро: "електро",
+  електричне: "електро",
+  гібрид: "гібрид",
+  гібридне: "гібрид",
+};
+
+/**
  * Чи два значення — про одне й те саме.
  *
  * Порівняння нормалізоване до регістру й пробілів навмисно: реєстр пише
@@ -316,10 +345,24 @@ function attributeValue(
  * означало б потопити справжні розбіжності в шумі. Глибше нормалізувати
  * (транслітерація, синоніми кольорів) ми не беремося: краще зайвий раз
  * показати різницю, ніж мовчки звести «СІРИЙ» і «сірий металік».
+ *
+ * Виняток один — `fuel`, і саме тому, що він не вимагає здогадок: обидва боки
+ * там закриті переліки, а не вільний текст, тож синоніми можна перелічити
+ * поіменно (`FUEL_SYNONYMS`), не вгадуючи їх за формою слова.
  */
-function sameValue(registry: string, listing: string): boolean {
+function sameValue(key: keyof VehicleAttributes, registry: string, listing: string): boolean {
   const normalize = (value: string) => value.toLocaleLowerCase("uk-UA").replace(/\s+/g, " ").trim();
-  return normalize(registry) === normalize(listing);
+  const left = normalize(registry);
+  const right = normalize(listing);
+  if (left === right) {
+    return true;
+  }
+  if (key !== "fuel") {
+    return false;
+  }
+  // `?? left` — незнайоме пальне лишається собою: невідоме значення має
+  // показати розбіжність, а не тихо збігтися з чимось через `undefined`.
+  return (FUEL_SYNONYMS[left] ?? left) === (FUEL_SYNONYMS[right] ?? right);
 }
 
 /**
@@ -342,7 +385,7 @@ export function attributeRows(report: VehicleReportRead): AttributeRow[] {
       label: ATTRIBUTE_LABELS[key],
       registry,
       listing,
-      mismatch: registry !== null && listing !== null && !sameValue(registry, listing),
+      mismatch: registry !== null && listing !== null && !sameValue(key, registry, listing),
     });
   }
   return rows;
