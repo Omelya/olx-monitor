@@ -37,9 +37,7 @@ export default async function PlansPage() {
     <div className="space-y-6">
       <div className="space-y-1">
         <h1 className="font-heading text-2xl font-semibold tracking-tight">Полиці</h1>
-        <p className="text-muted-foreground text-sm">
-          Чим відрізняються тарифи сервісу — усі межі поруч.
-        </p>
+        <p className="text-muted-foreground text-sm">Чим відрізняються тарифи — усі межі поруч.</p>
       </div>
 
       {plans.ok ? (

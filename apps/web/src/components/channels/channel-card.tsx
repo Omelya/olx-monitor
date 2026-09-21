@@ -253,7 +253,8 @@ function describe(channel: NotificationChannelRead): string {
   if (channel.type === "webhook") {
     return channel.webhook_url ?? "Адреса невідома";
   }
-  return channel.telegram_username
-    ? `@${channel.telegram_username}`
-    : `Чат ${channel.telegram_chat_id ?? "—"}`;
+  // Голий `telegram_chat_id` людині нічого не каже: це число з API, а не
+  // адреса, яку вона десь бачила. Коли імені немає (у чата його може не бути
+  // взагалі), чесніше назвати сам факт прив'язки.
+  return channel.telegram_username ? `@${channel.telegram_username}` : "Чат у Telegram";
 }

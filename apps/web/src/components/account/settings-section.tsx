@@ -1,3 +1,4 @@
+import { InfoHint } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 /**
@@ -15,15 +16,23 @@ import { cn } from "@/lib/utils";
  *
  * `h2` тут не випадковий: заголовок сторінки — `h1`, тож секції утворюють
  * рівень нижче, і читач із скрінрідером отримує зміст сторінки списком.
+ *
+ * `description` і `hint` — це різні ролі, а не дві довжини того самого.
+ * `description` каже, **що** в секції («код із застосунку на телефоні»), і
+ * тримається на екрані. `hint` пояснює наслідки й «а що, якщо» — те, що
+ * питають раз і більше не перечитують, — тож живе під значком біля заголовка.
  */
 export function SettingsSection({
   title,
   description,
+  hint,
   tone = "default",
   children,
 }: {
   title: string;
   description?: string;
+  /** Пояснення під значком «ⓘ» біля заголовка. Довге й необов'язкове. */
+  hint?: React.ReactNode;
   tone?: "default" | "danger";
   children: React.ReactNode;
 }) {
@@ -37,7 +46,16 @@ export function SettingsSection({
       aria-label={title}
       className={cn("bg-card rounded-xl border p-4", danger && "border-destructive/30")}
     >
-      <h2 className={cn("font-medium", danger && "text-destructive")}>{title}</h2>
+      {/*
+        🔴 Підказка — сусід `h2`, а не його вміст: кнопка всередині заголовка
+        входить у його доступне ім'я, і секція «Пароль» почала б називатися
+        «Пароль Пароль: докладніше» — і для скрінрідера, і для
+        `getByRole("heading", { name: "Пароль", exact: true })`.
+      */}
+      <div className="flex items-center gap-2">
+        <h2 className={cn("font-medium", danger && "text-destructive")}>{title}</h2>
+        {hint ? <InfoHint label={`${title}: докладніше`}>{hint}</InfoHint> : null}
+      </div>
       {description ? <p className="text-muted-foreground mt-1 text-sm">{description}</p> : null}
       <div className="mt-4">{children}</div>
     </section>

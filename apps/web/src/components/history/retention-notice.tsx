@@ -1,5 +1,7 @@
 import { ArchiveIcon } from "lucide-react";
 
+import { InfoHint } from "@/components/ui/tooltip";
+
 import { RETENTION_STEPS, RETENTION_SUMMARY } from "@/lib/notifications/retention";
 
 /**
@@ -17,8 +19,20 @@ import { RETENTION_STEPS, RETENTION_SUMMARY } from "@/lib/notifications/retentio
  *
  * Це пояснення, а не помилка: скінченний строк — свідоме рішення, бо
  * безстрокове зберігання чужих персональних даних було б гіршою обіцянкою.
- * Тому врізка нейтральна — жодного червоного, жодної «уваги»: `muted`,
- * пунктирна рамка й спокійний тон.
+ * Тому тон нейтральний — жодного червоного, жодної «уваги».
+ *
+ * ## 🔴 Чому рядок, а не врізка на всю ширину
+ *
+ * Обіцянку «історія скінченна» треба сказати **один раз**, і вона одна й та
+ * сама для кожного оголошення. Заголовок, абзац і два кроки внизу сторінки
+ * займали чверть екрана щоразу, коли людина відкривала історію по ділу —
+ * подивитися ціни, — і конкурували з нею увагою.
+ *
+ * Тому на видноті лишається `RETENTION_SUMMARY` — саме те твердження, без
+ * якого «вся історія» читалася б як «назавжди». Два кроки (`RETENTION_STEPS`)
+ * — це вже подробиці про те, **як** вона зникає, і їх питають один раз; вони
+ * під підказкою. Мовчазним зникненням це не стає: строк названий на екрані,
+ * підказка лише розкриває його по кроках.
  *
  * ## Звідки текст
  *
@@ -30,27 +44,18 @@ import { RETENTION_STEPS, RETENTION_SUMMARY } from "@/lib/notifications/retentio
 export function RetentionNotice() {
   return (
     <section
-      aria-labelledby="retention-notice-heading"
-      className="text-muted-foreground rounded-xl border border-dashed px-4 py-3 text-sm"
+      aria-label="Скільки зберігається ця історія"
+      className="text-muted-foreground flex items-start gap-2 text-sm leading-relaxed"
     >
-      <h2
-        id="retention-notice-heading"
-        className="text-foreground flex items-center gap-2 font-medium"
-      >
-        <ArchiveIcon aria-hidden className="size-4 shrink-0" />
-        Скільки зберігається ця історія
-      </h2>
-      <p className="mt-2 leading-relaxed">{RETENTION_SUMMARY}</p>
-      <ul className="mt-2 space-y-1 leading-relaxed">
-        {RETENTION_STEPS.map((step) => (
-          <li key={step} className="flex gap-2">
-            <span aria-hidden className="text-muted-foreground/60 select-none">
-              —
-            </span>
-            <span>{step}</span>
-          </li>
-        ))}
-      </ul>
+      <ArchiveIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+      <p>{RETENTION_SUMMARY}</p>
+      <InfoHint label="Як саме зникає історія оголошення" className="mt-1">
+        <ul className="space-y-1.5">
+          {RETENTION_STEPS.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ul>
+      </InfoHint>
     </section>
   );
 }

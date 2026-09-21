@@ -3,7 +3,7 @@
 import { useId, type ReactNode } from "react";
 import { Controller, useFormContext } from "react-hook-form";
 
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError } from "@/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
+import { FieldLabelWithHint } from "./field-label-hint";
 import { fieldErrorMessage } from "./field-error-message";
 
 export interface SelectFieldOption {
@@ -30,6 +31,7 @@ export function SelectField({
   label,
   options,
   description,
+  hint,
   placeholder,
   asList = false,
 }: {
@@ -37,6 +39,8 @@ export function SelectField({
   label: string;
   options: readonly SelectFieldOption[];
   description?: ReactNode;
+  /** Довге пояснення під значком «ⓘ» біля підпису (`FieldLabelWithHint`). */
+  hint?: ReactNode;
   placeholder?: string;
   /**
    * Тримати значення списком із 0–1 елемента замість рядка.
@@ -57,7 +61,7 @@ export function SelectField({
 
   return (
     <Field data-invalid={error ? true : undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldLabelWithHint htmlFor={id} label={label} hint={hint} />
       <Controller
         control={control}
         name={name}

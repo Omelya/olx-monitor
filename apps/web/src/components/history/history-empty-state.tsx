@@ -44,9 +44,8 @@ export function HistoryEmptyState({
       <Shell icon={<RadarIcon aria-hidden className="text-muted-foreground size-10" />}>
         <Heading>Історія почнеться з фільтра</Heading>
         <Text>
-          Тут з&apos;являтиметься все, що ми вам надсилали, — і що з тими оголошеннями стало потім:
-          які ще продаються, які зняли, де змінилася ціна. Але спершу потрібен фільтр, за яким
-          шукати.
+          Тут з&apos;являтиметься все, що ми вам надсилали, — і що з тими оголошеннями стало потім.
+          Але спершу потрібен фільтр, за яким шукати.
         </Text>
         <ButtonLink size="lg" href={NEW_FILTER_ROUTE}>
           <PlusIcon aria-hidden data-icon="inline-start" />
@@ -62,7 +61,7 @@ export function HistoryEmptyState({
         <Heading>Надсилати поки нікуди</Heading>
         <Text>
           Фільтри працюють, але Telegram ще не підключений — і кожна знахідка одразу позначається як
-          недоставлена. Підключіть канал, і історія почне заповнюватися надісланими оголошеннями.
+          недоставлена.
         </Text>
         <ConnectTelegram />
       </Shell>
