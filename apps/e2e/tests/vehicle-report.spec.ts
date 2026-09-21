@@ -6,7 +6,7 @@ import {
   seedVehicleRegistrations,
   uniqueVin,
 } from "../src/db";
-import { expect, test } from "../src/fixtures";
+import { expect, signIn, test } from "../src/fixtures";
 
 /**
  * Панель «Дані про авто» на сторінці історії оголошення — у справжньому
@@ -25,6 +25,19 @@ import { expect, test } from "../src/fixtures";
  * ми нічого не перевіряли. Тому в кожному порожньому стані стоїть сторож на
  * слова класу «чисте / без проблем / перевірку пройдено».
  *
+ * ## ⚠️ Порожній стан — це один рядок (задача #974)
+ *
+ * Раніше панель у порожньому стані малювала три врізки поспіль: стан звіту,
+ * розшук і аукціони, кожна з власним абзацом про ту саму відсутність. Тепер
+ * лишається **одне речення**, а блоки, яким нема чого сказати, зникають.
+ * Засада не змінилася — порожнеча й далі мусить бути названою відповіддю, а
+ * не дірою в розкладці, — змінився її обсяг.
+ *
+ * Прямий наслідок для цих тестів: **усе, що стосується розшуку, вимагає
+ * записів у реєстрі**. Без них статус — `not_found`, панель згорнута, і
+ * вердикту розшуку на екрані немає взагалі. Тести нижче сіють реєстрацію саме
+ * тому, а не для повноти картини.
+ *
  * ## Дані сіються в базу, а не качаються з data.gov.ua
  *
  * Набір МВС — 580 МБ і години імпорту; e2e не має до нього ходити. Рядки
@@ -34,6 +47,9 @@ import { expect, test } from "../src/fixtures";
 
 /** Блок панелі. `data-testid` тут навмисно: стани читаються з атрибутів. */
 const PANEL = "[data-testid='vehicle-report']";
+
+/** Той самий один рядок, у який панель згортається в чотирьох станах із п'яти. */
+const COLLAPSED = "[data-testid='vehicle-report-collapsed']";
 
 /**
  * Слова, яких у порожніх станах бути не може.
@@ -59,7 +75,7 @@ async function openReport(page: import("@playwright/test").Page, listingId: numb
 }
 
 test.describe("Панель «Дані про авто»", () => {
-  test("🔴 без VIN блок лишається на місці й каже, що VIN не вказано", async ({
+  test("🔴 без VIN лишається один рядок, який каже, що перевірити нічим", async ({
     signedIn: page,
     account,
   }) => {
@@ -74,13 +90,19 @@ test.describe("Панель «Дані про авто»", () => {
 
     const panel = await openReport(page, listingId);
 
-    // 🔴 Головне твердження: блок **не зникає**. Мовчазне зникнення читалося б
-    // як «з авто все гаразд» — найгірша з можливих неправд у цій панелі.
+    // 🔴 Головне твердження: панель **не зникає й не мовчить**. Мовчазне
+    // зникнення читалося б як «з авто все гаразд» — найгірша з можливих
+    // неправд у цій панелі. Але тепер від неї лишається один рядок.
     await expect(panel).toHaveAttribute("data-status", "no_vin");
-    await expect(panel.getByText("Продавець не вказав VIN")).toBeVisible();
-    await expect(
-      panel.getByText(/Без VIN звірити оголошення з реєстром МВС нема за чим/),
-    ).toBeVisible();
+    await expect(panel).toHaveAttribute("data-collapsed", "true");
+    const line = panel.locator(COLLAPSED);
+    await expect(line).toBeVisible();
+    await expect(line).toContainText(/Продавець не вказав VIN/);
+    // ⚠️ Рядок мусить назвати **обидва** джерела, які лишилися неперевіреними:
+    // аукціонний блок зник разом із рештою, і якщо його тут не згадати,
+    // зникнення стане мовчазним.
+    await expect(line).toContainText(/реєстром МВС/);
+    await expect(line).toContainText(/аукціон/i);
 
     // І це не помилка: жодного слова про збій, і кнопки «спробувати ще» теж.
     await expect(panel.getByText(/не вдалося завантажити|помилка|спробувати ще/i)).toHaveCount(0);
@@ -92,6 +114,18 @@ test.describe("Панель «Дані про авто»", () => {
       0,
     );
     await expect(panel.getByRole("heading", { name: "Оголошення проти реєстру" })).toHaveCount(0);
+
+    // 🔴 Задача #974: три врізки, кожна про свою порожнечу, зникли. Лишився
+    // рядок — і нічого, що пояснювало б ту саму відсутність удруге й утретє.
+    await expect(panel.getByTestId("auction-report")).toHaveCount(0);
+    await expect(panel.getByRole("heading", { name: "Аукціони США" })).toHaveCount(0);
+    await expect(panel.getByText(/Підтвердженого пробігу/)).toHaveCount(0);
+    await expect(panel.getByText(/Розшук перевірити не вдалося/)).toHaveCount(0);
+
+    // ⚠️ CC BY 4.0 вимагає атрибуцію до **показаних** даних. Тут не показано
+    // жодного значення з реєстру, тож підпис створював би враження, ніби
+    // реєстр щось відповів.
+    await expect(panel.getByText(/CC BY 4\.0/)).toHaveCount(0);
   });
 
   test("valid VIN, порожній реєстр — це не «авто чисте»", async ({ signedIn: page, account }) => {
@@ -105,14 +139,21 @@ test.describe("Панель «Дані про авто»", () => {
     const panel = await openReport(page, listingId);
 
     await expect(panel).toHaveAttribute("data-status", "not_found");
-    await expect(panel.getByText("У реєстрі МВС цього VIN немає")).toBeVisible();
-    // 🔴 Текст мусить починатися з того, чим цей стан **не** є.
-    await expect(panel.getByText(/Це не означає, що з авто все гаразд/)).toBeVisible();
-    // …і пояснювати причину: набір веде дії лише з 2021 року.
-    await expect(panel.getByText(/веде реєстраційні дії\s+з 2021 року/)).toBeVisible();
+    await expect(panel).toHaveAttribute("data-collapsed", "true");
 
-    // VIN показано — людина має бачити, за чим саме шукали.
-    await expect(panel.getByText(`VIN ${vin}`)).toBeVisible();
+    const line = panel.locator(COLLAPSED);
+    await expect(line).toBeVisible();
+    // 🔴 Найнебезпечніший рядок фічі: саме його найлегше прочитати як добру
+    // новину, тому він, як і довгий текст до нього, спершу спростовує її.
+    await expect(line).toContainText(/Цього VIN немає в реєстрі МВС/);
+    await expect(line).toContainText(/це не означає, що з авто все гаразд/);
+    // …і пояснює причину: набір веде дії лише з 2021 року.
+    await expect(line).toContainText(/з 2021 року/);
+    await expect(panel.getByText(FALSE_ASSURANCE)).toHaveCount(0);
+
+    // ⚠️ Атрибуції тут немає — на екрані немає жодного показаного значення з
+    // реєстру, а CC BY 4.0 вимагає підпис саме до показаних даних.
+    await expect(panel.getByText(/CC BY 4\.0/)).toHaveCount(0);
   });
 
   test("знайдено: дії за датою, технічні не рахуються за зміну власника", async ({
@@ -208,12 +249,105 @@ test.describe("Панель «Дані про авто»", () => {
     await expect(mismatched).toContainText("2017");
     await expect(mismatched).toContainText("2019");
 
-    // ⚠️ Критерій 6: панель каже, чого в ній немає, замість прочерків.
-    await expect(
-      panel.getByText(/Підтвердженого пробігу й повної історії ДТП тут немає/),
-    ).toBeVisible();
-    // Атрибуція CC BY — дослівно з відповіді, вимога ліцензії.
+    // Атрибуція CC BY — дослівно з відповіді, вимога ліцензії. Тут вона на
+    // місці: реєстр справді щось показав.
     await expect(panel.getByText(/data\.gov\.ua \(CC BY 4\.0\)/)).toBeVisible();
+
+    /*
+      ⚠️ Критерій 6: панель каже, чого в ній немає, — але абзац пішов за
+      підказку (задача #974). На екрані лишився заголовок, а сам текст
+      з'являється на вимогу. Перевіряємо обидві половини: що видимий рядок сам
+      щось каже, і що пояснення справді досяжне.
+    */
+    await expect(panel.getByText("Чого в цій панелі немає")).toBeVisible();
+    await expect(panel.getByText(/Підтвердженого пробігу/)).toHaveCount(0);
+
+    const hint = panel.getByRole("button", { name: /Чому тут немає пробігу/ });
+    await expect(hint).toBeVisible();
+    await hint.click();
+    await expect(
+      page.getByText(/Підтвердженого пробігу й повної історії ДТП тут немає/),
+    ).toBeVisible();
+
+    // 🔴 Підказка мусить закриватися з клавіатури: відкрита на тач-екрані, вона
+    // інакше перекриває те, заради чого людина сюди прийшла.
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByText(/Підтвердженого пробігу й повної історії ДТП тут немає/),
+    ).toHaveCount(0);
+  });
+
+  /**
+   * 🔴 Підказка, яку не відкрити пальцем, — це пояснення, якого для половини
+   * користувачів не існує. Тому примітив побудований на `Popover`, а не на
+   * hover-тултіпі (`@base-ui/react/tooltip` відкривається лише на hover і
+   * focus), і цей тест — сторож саме цього рішення: він не наводить курсор, а
+   * **тапає**.
+   *
+   * ⚠️ Власний контекст із `hasTouch`, а не `signedIn`: у спільному проєкті
+   * `Desktop Chrome` тач вимкнено, і `tap()` там падає ще до того, як дійде до
+   * розмітки. Ставити `hasTouch` на весь проєкт було б гірше — решта тестів
+   * почала б ганятися в режимі, у якому вони нічого не перевіряють.
+   */
+  test("🔴 підказку видно з клавіатури й на тач-екрані, а не лише під курсором", async ({
+    browser,
+    baseURL,
+    account,
+  }) => {
+    const vin = uniqueVin("TT");
+    await seedVehicleRegistrations([
+      {
+        vin,
+        registeredOn: "2022-05-05",
+        operCode: 315,
+        brand: "MAZDA",
+        model: "6",
+        makeYear: 2016,
+      },
+    ]);
+    const listingId = await seedVehicleListing({
+      userId: account.id,
+      title: "Mazda 6",
+      params: { vin, brand: "Mazda", model: "6", year: 2016 },
+    });
+
+    // Телефон, а не вузьке вікно десктопа: на екрані 390 px підказка ще й
+    // мусить нікуди не виїхати, і `collisionPadding` примітиву — частина того,
+    // що тут перевіряється.
+    const context = await browser.newContext({
+      baseURL,
+      hasTouch: true,
+      isMobile: true,
+      viewport: { width: 390, height: 844 },
+    });
+    const page = await context.newPage();
+
+    try {
+      await signIn(page, account.email, account.password);
+      const panel = await openReport(page, listingId);
+      await expect(panel).toHaveAttribute("data-status", "found");
+
+      const hint = panel.getByRole("button", { name: /Чому тут немає пробігу/ });
+
+      // Тап — не наведення курсора. `force` не передаємо навмисно: область
+      // натискання розширена до 24 px, і якщо вона зіщулиться до самого
+      // значка, Playwright це побачить.
+      await hint.tap();
+      await expect(page.getByText(/безкоштовного джерела для них не існує/i)).toBeVisible();
+
+      // 🔴 Відкрита підказка мусить закриватися: на телефоні вона перекриває
+      // те, заради чого людина сюди прийшла.
+      await page.keyboard.press("Escape");
+      await expect(page.getByText(/безкоштовного джерела для них не існує/i)).toHaveCount(0);
+
+      // Клавіатура: фокус на тригері + Enter. Значок мусить бути справжньою
+      // кнопкою, а не `<span>` із обробником.
+      await hint.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByText(/безкоштовного джерела для них не існує/i)).toBeVisible();
+    } finally {
+      await context.close();
+    }
   });
 
   test("🔴 авто в розшуку видно без гортання", async ({ signedIn: page, account }) => {
@@ -285,6 +419,51 @@ test.describe("Панель «Дані про авто»", () => {
     await expect(panel.getByText("Знято з обліку через вибракування")).toBeVisible();
     await expect(panel.getByText(/формально його вже не існує/)).toBeVisible();
   });
+
+  /**
+   * 🔴 Аукціонний блок при `no_data` зникає повністю — прямий наказ власника
+   * продукту (задача #974). Лота немає → про аукціони не згадуємо взагалі.
+   *
+   * ⚠️ Це стан, у якому панель **розгорнута**: реєстр щось знайшов, а сховище
+   * лотів мовчить. Саме тут зникнення найпомітніше, і саме тут його найлегше
+   * було б прочитати як «аукціонів не було» — якби поруч не стояв
+   * `MISSING_DATA_NOTE` про те, чого ми не знаємо взагалі.
+   */
+  test("🔴 без аукціонного лоту блок аукціонів зникає без пояснень", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const vin = uniqueVin("NA");
+    await seedVehicleRegistrations([
+      {
+        vin,
+        registeredOn: "2023-03-15",
+        operCode: 315,
+        brand: "HONDA",
+        model: "CR-V",
+        makeYear: 2019,
+      },
+    ]);
+    const listingId = await seedVehicleListing({
+      userId: account.id,
+      title: "Honda CR-V",
+      params: { vin, brand: "Honda", model: "CR-V", year: 2019 },
+    });
+
+    const panel = await openReport(page, listingId);
+    await expect(panel).toHaveAttribute("data-status", "found");
+
+    // Панель розгорнута — реєстр таки відповів.
+    await expect(
+      panel.getByRole("heading", { name: "Реєстраційні дії з 2021 року" }),
+    ).toBeVisible();
+
+    // …а аукціонів на ній немає взагалі: ні заголовка, ні абзацу, ні рамки.
+    await expect(panel.getByTestId("auction-report")).toHaveCount(0);
+    await expect(panel.getByRole("heading", { name: "Аукціони США" })).toHaveCount(0);
+    await expect(panel.getByText(/Про аукціони цього авто ми нічого не знаємо/)).toHaveCount(0);
+    await expect(panel.getByText(/bidfax/i)).toHaveCount(0);
+  });
 });
 
 /**
@@ -298,6 +477,12 @@ test.describe("Панель «Дані про авто»", () => {
  *
  * ⚠️ Мітка лишається поставленою після цього блока навмисно: решта прогону
  * (і сусідні спеки) не має бачити базу в стані «знімка немає».
+ *
+ * 🔴 **Обидва тести сіють реєстрацію, і це не декорація.** Із задачі #974
+ * панель без записів у реєстрі згортається в один рядок, а вердикту розшуку на
+ * екрані немає взагалі — ні `unknown`, ні `not_wanted`. Без `seedVehicle
+ * Registrations` ці два тести перевіряли б порожню панель і зеленіли б
+ * незалежно від того, що діється з розшуком.
  */
 test.describe("Вердикт розшуку залежить від наявності знімка", () => {
   test.describe.configure({ mode: "serial" });
@@ -308,6 +493,16 @@ test.describe("Вердикт розшуку залежить від наявн�
   }) => {
     await clearStolenSnapshotMark();
     const vin = uniqueVin("UK");
+    await seedVehicleRegistrations([
+      {
+        vin,
+        registeredOn: "2022-07-19",
+        operCode: 315,
+        brand: "RENAULT",
+        model: "MEGANE",
+        makeYear: 2016,
+      },
+    ]);
     const listingId = await seedVehicleListing({
       userId: account.id,
       title: "Renault Megane",
@@ -317,9 +512,15 @@ test.describe("Вердикт розшуку залежить від наявн�
     const panel = await openReport(page, listingId);
 
     await expect(panel).toHaveAttribute("data-wanted", "unknown");
-    await expect(panel.getByText("Розшук перевірити не вдалося")).toBeVisible();
-    // 🔴 Стан мусить сам себе відмежувати від «не в розшуку».
-    await expect(panel.getByText(/Це не «не в розшуку»/)).toBeVisible();
+    /*
+      ⚠️ Один рядок замість врізки на пів екрана (задача #974): коли решта
+      даних реєстру поряд є, велика врізка під «ми не перевіряли» забирає місце
+      в того, що ми таки перевірили. Скоротилася подача — не твердження.
+    */
+    await expect(panel.getByText(/Перевірку за базою розшуку виконати не вдалося/)).toBeVisible();
+    // 🔴 І скорочений рядок так само не має права видати себе за «не в розшуку».
+    await expect(panel.getByText(/не стверджуємо/)).toBeVisible();
+    await expect(panel.getByText("У реєстрі розшуку цього VIN немає")).toHaveCount(0);
     await expect(panel.getByText(FALSE_ASSURANCE)).toHaveCount(0);
   });
 
@@ -329,6 +530,16 @@ test.describe("Вердикт розшуку залежить від наявн�
   }) => {
     await markStolenSnapshotImported();
     const vin = uniqueVin("NW");
+    await seedVehicleRegistrations([
+      {
+        vin,
+        registeredOn: "2022-07-19",
+        operCode: 315,
+        brand: "RENAULT",
+        model: "MEGANE",
+        makeYear: 2016,
+      },
+    ]);
     const listingId = await seedVehicleListing({
       userId: account.id,
       title: "Renault Megane",

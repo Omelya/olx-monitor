@@ -1,13 +1,17 @@
-import { ExternalLinkIcon, GavelIcon, HelpCircleIcon, ShieldAlertIcon } from "lucide-react";
+import { ExternalLinkIcon, GavelIcon, ShieldAlertIcon } from "lucide-react";
 
-import type { AuctionReportRead, AuctionStatus } from "@/lib/api/types";
+import { InfoHint } from "@/components/ui/tooltip";
+import type { AuctionReportRead } from "@/lib/api/types";
 import {
+  AUCTION_SNAPSHOT_HEADING,
+  AUCTION_SNAPSHOT_HINT_LABEL,
   AUCTION_SNAPSHOT_NOTE,
   auctionStatusText,
   lotFreshnessText,
   lotRows,
   lotTitle,
   LOT_LINK_LABEL,
+  shouldShowAuctionBlock,
   type AuctionTone,
 } from "@/lib/listings/auction-report";
 
@@ -28,12 +32,25 @@ import {
  * кутку, а окремий видимий елемент із підписом, який називає і сайт, і те, що
  * там побачать.
  *
- * ## 🔴 Чому блок не зникає при `no_data`
+ * ## 🔴 Чому блок таки зникає при `no_data`
  *
- * Та сама засада, що й у `vehicle-report.tsx`: мовчазне зникнення читалося б
- * як «з авто все гаразд». Тут вона гостріша — сховище наповнюється поштучно й
- * майже порожнє, тож `no_data` буде **найчастішим** станом, і саме він мусить
- * бути названою відповіддю, а не діркою в розкладці.
+ * Раніше тут стояло протилежне — «блок не зникає», з тієї ж причини, що й у
+ * `vehicle-report.tsx`: мовчазне зникнення читалося б як «з авто все гаразд».
+ * Причина нікуди не поділася, а от висновок переглянуто (рішення власника
+ * продукту, задача #974): **лота немає → про аукціони не згадуємо взагалі**.
+ *
+ * Чому це не стало тим самим мовчазним «усе гаразд»: панель «Дані про авто»,
+ * усередині якої цей блок і живе, каже це за нього. У порожньому стані вона
+ * згортається в один рядок (`collapsedText`), який прямо називає аукціони
+ * серед того, чого перевірити не вдалося; у стані `found` поруч стоїть
+ * `MISSING_DATA_NOTE` про те, що підтвердженого пробігу й історії ДТП у нас
+ * немає. Одне речення замість трьох абзаців про ту саму відсутність.
+ *
+ * ⚠️ Прямий наслідок: **цей блок не можна вставляти поза панеллю «Дані про
+ * авто»**. Сам по собі, без сусіднього рядка, зниклий `no_data` — це рівно та
+ * обіцянка, якої тут заборонено давати. Умова живе в
+ * `shouldShowAuctionBlock`, а тексти `no_data` і `no_vin` лишилися в
+ * `lib/listings/auction-report.ts` під своїми тестами саме на цей випадок.
  *
  * ## Чому `found` намальовано бурштиновим, а не зеленим
  *
@@ -69,16 +86,14 @@ const TONE_STYLES: Record<AuctionTone, ToneStyle> = {
   neutral: { headline: "text-foreground", box: "border-border bg-muted/30" },
 };
 
-/** Значок стану — теж повним `Record`, із тієї ж причини. */
-const STATUS_ICONS: Record<AuctionStatus, typeof GavelIcon> = {
-  no_vin: HelpCircleIcon,
-  no_data: HelpCircleIcon,
-  found: ShieldAlertIcon,
-};
-
 export function AuctionReport({ report }: { report: AuctionReportRead }) {
+  // 🔴 Лота немає — блоку немає. Без пояснень і без порожнього заголовка:
+  // причина — у докстрінгу вище й у `shouldShowAuctionBlock`.
+  if (!shouldShowAuctionBlock(report)) {
+    return null;
+  }
+
   const status = auctionStatusText(report.status);
-  const StatusIcon = STATUS_ICONS[report.status];
   const tone = TONE_STYLES[status.tone];
   const lots = report.lots ?? [];
 
@@ -94,13 +109,12 @@ export function AuctionReport({ report }: { report: AuctionReportRead }) {
       </h3>
 
       {/*
-        Стан — названа відповідь для всіх трьох випадків, а не лише для
-        знайденого лоту. 🔴 `no_data` тут найчастіший, і його текст починається
-        з того, чим стан **не** є.
+        Стан. Сюди доходить лише `found`, тож значок один — `no_vin` і
+        `no_data` до розкладки більше не потрапляють.
       */}
       <div>
         <p className={`flex items-center gap-2 font-medium ${tone.headline}`}>
-          <StatusIcon aria-hidden className="size-4 shrink-0" />
+          <ShieldAlertIcon aria-hidden className="size-4 shrink-0" />
           {status.headline}
         </p>
         <p className="text-muted-foreground mt-1.5 leading-relaxed">{status.body}</p>
@@ -166,12 +180,22 @@ export function AuctionReport({ report }: { report: AuctionReportRead }) {
         </ol>
       ) : null}
 
-      {/* ⚠️ Аукціонні дані — стан на дату продажу, а не сьогоднішній. */}
-      {lots.length > 0 ? (
-        <p className="text-muted-foreground text-xs leading-relaxed">{AUCTION_SNAPSHOT_NOTE}</p>
-      ) : null}
-
-      <p className="text-muted-foreground text-xs leading-relaxed">{report.attribution}</p>
+      {/*
+        ⚠️ Аукціонні дані — стан на дату продажу, а не сьогоднішній. Абзац пішов
+        за підказку, але заголовок на екрані лишився таким, що попереджає сам:
+        «Дані — на дату продажу лоту» вже каже головне, навіть якщо підказку не
+        відкрити. Атрибуція тут доречна завжди — блок доходить сюди лише тоді,
+        коли справді показав дані джерела.
+      */}
+      <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+        {lots.length > 0 ? (
+          <span className="inline-flex items-center gap-1.5">
+            {AUCTION_SNAPSHOT_HEADING}
+            <InfoHint label={AUCTION_SNAPSHOT_HINT_LABEL}>{AUCTION_SNAPSHOT_NOTE}</InfoHint>
+          </span>
+        ) : null}
+        <span>{report.attribution}</span>
+      </div>
     </div>
   );
 }

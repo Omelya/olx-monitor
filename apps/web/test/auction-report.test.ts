@@ -12,13 +12,21 @@
  * Друге, заради чого файл існує: **числа, які легко зіпсувати мовчки**.
  * Одометр без одиниці (милі, підписані як «км», — помилка в 1,6 раза) і ціна
  * без валюти — обидва читаються як правдоподібні й обидва хибні.
+ *
+ * ⚠️ Із задачі #974 текст `no_data` **не малюється**: блок зникає цілком, коли
+ * лота немає. Тести на нього залишені навмисно й не ослаблені — текст
+ * лишається контрактом на випадок, коли блок доведеться показати, а
+ * `shouldShowAuctionBlock` під своїм тестом стежить, щоб у розкладку не
+ * потрапив жоден стан, крім `found`.
  */
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { AuctionLotRead, AuctionStatus } from "@/lib/api/types";
+import type { AuctionLotRead, AuctionReportRead, AuctionStatus } from "@/lib/api/types";
 import {
+  AUCTION_SNAPSHOT_HEADING,
+  AUCTION_SNAPSHOT_HINT_LABEL,
   AUCTION_SNAPSHOT_NOTE,
   auctionStatusText,
   formatSoldAt,
@@ -28,6 +36,7 @@ import {
   LOT_LINK_LABEL,
   odometerText,
   salePriceText,
+  shouldShowAuctionBlock,
   titleStatusText,
 } from "@/lib/listings/auction-report";
 
@@ -79,7 +88,7 @@ describe("стани аукціонного блоку", () => {
     assert.doesNotMatch(whole, /без ДТП/i);
     assert.doesNotMatch(whole, /без аварій/i);
     assert.doesNotMatch(whole, /аварій не було(?! )/i);
-    assert.doesNotMatch(whole, /перевірк\w* пройден/i);
+    assert.doesNotMatch(whole, /перевірк[а-яіїєґ]* пройден/i);
     assert.doesNotMatch(whole, /без проблем/i);
     assert.doesNotMatch(whole, /усе гаразд(?! ?\.)/i);
     // 🔴 Подвійне заперечення («не означає, що воно не потрапляло в аварію»)
@@ -384,5 +393,75 @@ describe("тип тайтлу", () => {
     assert.ok(row);
     assert.notEqual(row.value, "CLEAN");
     assert.match(row.value, /CLEAN/);
+  });
+});
+
+/**
+ * 🔴 Коли блок узагалі малюється. Задача #974: лота немає → про аукціони не
+ * згадуємо. Рішення винесене з JSX саме тому, що помилка в ньому тиха: блок,
+ * який зник там, де мав лишитися, ніяк себе не виявляє.
+ */
+describe("чи малювати блок узагалі", () => {
+  function auctionReport(overrides: Partial<AuctionReportRead> = {}): AuctionReportRead {
+    return { status: "found", lots: [lot()], attribution: "bidfax.info", ...overrides };
+  }
+
+  test("знайдений лот — блок є", () => {
+    assert.equal(shouldShowAuctionBlock(auctionReport()), true);
+  });
+
+  /** Прямий наказ власника продукту: без лоту — без блоку й без пояснень. */
+  test("no_data — блоку немає взагалі", () => {
+    assert.equal(shouldShowAuctionBlock(auctionReport({ status: "no_data", lots: [] })), false);
+  });
+
+  test("no_vin — блоку теж немає: про це вже сказала панель вище", () => {
+    assert.equal(shouldShowAuctionBlock(auctionReport({ status: "no_vin", lots: [] })), false);
+  });
+
+  /**
+   * ⚠️ Умова — `status`, а не «чи є лоти». Порожній `lots` під `found` означав
+   * би розбіжність у відповіді сервера, і ховати її мовчки не можна: заголовок
+   * «Це авто продавали на американському аукціоні» сам по собі вже є
+   * твердженням, і воно має бути видно, навіть коли таблиці під ним немає.
+   */
+  test("found без лотів блок усе одно показує — це розбіжність, а не порожнеча", () => {
+    assert.equal(shouldShowAuctionBlock(auctionReport({ lots: [] })), true);
+  });
+});
+
+/**
+ * Заголовок, що лишився на екрані замість схованого за підказку абзацу.
+ * Підказку, яку не відкрили, видно тільки за підписом — отже, підпис мусить
+ * сам щось стверджувати.
+ */
+describe("заголовок і підказка нотатки про знімок", () => {
+  /**
+   * 🔴 Головне тут: заголовок працює **без** підказки. «Дані — на дату
+   * продажу» вже попереджає, і людина, яка ніколи не натисне на «ⓘ», головне
+   * все одно прочитає. Нейтральний підпис («Примітка», «Про дані») сховав би
+   * попередження цілком.
+   */
+  test("заголовок сам попереджає, а не лише запрошує відкрити підказку", () => {
+    // ⚠️ `\w` у JS не покриває кирилиці, тож закінчення перелічені явно.
+    assert.match(AUCTION_SNAPSHOT_HEADING, /дат[уие] продажу/i);
+    assert.ok(AUCTION_SNAPSHOT_HEADING.length <= 40);
+  });
+
+  test("підпис підказки не безликий", () => {
+    assert.ok(AUCTION_SNAPSHOT_HINT_LABEL.length > 0);
+    assert.doesNotMatch(AUCTION_SNAPSHOT_HINT_LABEL, /^(Докладніше|Детальніше|Інфо)\.?$/i);
+  });
+
+  /** Абзац пішов за підказку — але не скоротився й не пом'якшав. */
+  test("сам абзац не втратив жодного зі своїх попереджень", () => {
+    assert.match(AUCTION_SNAPSHOT_NOTE, /дату продажу/i);
+    assert.match(AUCTION_SNAPSHOT_NOTE, /відремонтувати/i);
+    assert.match(AUCTION_SNAPSHOT_NOTE, /тайтл/i);
+    assert.doesNotMatch(AUCTION_SNAPSHOT_NOTE, /\*\*|`/);
+  });
+
+  test("заголовок не заміняє собою абзац", () => {
+    assert.ok(AUCTION_SNAPSHOT_HEADING.length < AUCTION_SNAPSHOT_NOTE.length);
   });
 });
