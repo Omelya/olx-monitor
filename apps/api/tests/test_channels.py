@@ -206,7 +206,7 @@ async def test_test_message_reaches_the_chat(
     assert response.status_code == 200, response.text
     assert response.json() == {"delivered": True, "message": "Тестове повідомлення надіслано"}
     assert telegram.chats == [555003]
-    assert "OLX Monitor" in telegram.sent[0].text
+    assert settings.brand_name in telegram.sent[0].text
 
 
 async def test_test_message_on_a_foreign_channel_is_404(

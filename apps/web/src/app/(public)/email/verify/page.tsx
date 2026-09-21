@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 
 import { EmailTokenPanel } from "@/components/email-token-panel";
+import { pageTitle } from "@/lib/brand";
 
-export const metadata: Metadata = { title: "Підтвердження пошти — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Підтвердження пошти") };
 
 // Код одноразовий, і кешувати сторінку з ним не можна ні на мить.
 export const dynamic = "force-dynamic";

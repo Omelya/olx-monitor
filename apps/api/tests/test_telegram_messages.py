@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from app.core.config import settings
 from app.models import Listing, NotificationSourceKind, NotificationType
 from app.notifications import NBSP, PriceShift, format_grace_period
 from app.services.price_drop import PriceDrop
@@ -284,7 +285,7 @@ def test_test_message_is_plain_text() -> None:
     message = build_test_message()
 
     assert message.photo_url is None
-    assert "OLX Monitor" in message.text
+    assert settings.brand_name in message.text
 
 
 # ─────────────────────── падіння ціни у фільтра ───────────────────────

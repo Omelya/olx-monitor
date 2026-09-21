@@ -4,6 +4,7 @@ import { CheckIcon, CopyIcon, DownloadIcon, TriangleAlertIcon } from "lucide-rea
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { BRAND } from "@/lib/brand";
 
 /**
  * Список кодів відновлення — екран, який людина бачить рівно один раз.
@@ -43,7 +44,7 @@ export function RecoveryCodes({ codes, email }: { codes: string[]; email?: strin
 
   const download = () => {
     const header = [
-      "Коди відновлення OLX Monitor",
+      `Коди відновлення «${BRAND}»`,
       email ? `Акаунт: ${email}` : null,
       "Кожен код працює один раз. Зберігайте цей файл у надійному місці.",
       "",
@@ -54,7 +55,7 @@ export function RecoveryCodes({ codes, email }: { codes: string[]; email?: strin
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "olx-monitor-recovery-codes.txt";
+    link.download = "znaido-recovery-codes.txt";
     link.click();
     URL.revokeObjectURL(url);
   };

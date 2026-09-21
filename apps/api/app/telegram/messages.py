@@ -128,7 +128,7 @@ def build_test_message() -> TelegramMessage:
     return TelegramMessage(
         text=(
             "✅ <b>Перевірка зв'язку</b>\n\n"
-            "Це тестове повідомлення від OLX Monitor. "
+            f"Це тестове повідомлення від сервісу «{settings.brand_name}». "
             "Бачите його — отже, сповіщення про нові оголошення приходитимуть сюди."
         )
     )

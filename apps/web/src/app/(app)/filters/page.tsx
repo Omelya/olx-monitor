@@ -7,11 +7,12 @@ import { FilterCard } from "@/components/filters/filter-card";
 import { FiltersEmptyState } from "@/components/filters/filters-empty-state";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
 import { isEmailVerified } from "@/lib/auth/me";
+import { pageTitle } from "@/lib/brand";
 import { hasCategoryParams } from "@/lib/filters/category-params";
 import { categoryFilterLabels, filterLocationNames, listFilters } from "@/lib/filters/data";
 import { NEW_FILTER_ROUTE } from "@/lib/routes";
 
-export const metadata: Metadata = { title: "Мої фільтри — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Мої фільтри") };
 
 // Список залежить від користувача й змінюється щохвилини — кешувати нема чого.
 export const dynamic = "force-dynamic";

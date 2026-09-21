@@ -10,8 +10,9 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
 import { ButtonLink } from "@/components/button-link";
-import { BRAND, LandingShell } from "@/components/landing/landing-shell";
+import { LandingShell } from "@/components/landing/landing-shell";
 import { readSession } from "@/lib/auth/session";
+import { BRAND } from "@/lib/brand";
 import { isTokenUsable } from "@/lib/auth/tokens";
 import { FILTERS_ROUTE, LOGIN_ROUTE, PLANS_ROUTE, REGISTER_ROUTE } from "@/lib/routes";
 
@@ -22,7 +23,7 @@ const DESCRIPTION =
   "реєстром МВС за VIN.";
 
 export const metadata: Metadata = {
-  // Без суфікса «— OLX Monitor», на відміну від решти сторінок: це головна
+  // Без суфікса «— Знайдо», на відміну від решти сторінок: це головна
   // сторінка сервісу, і назва в заголовку вже є.
   title: TITLE,
   description: DESCRIPTION,

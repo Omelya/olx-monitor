@@ -9,13 +9,14 @@ import { PriceBenchmark } from "@/components/history/price-benchmark";
 import { RetentionNotice } from "@/components/history/retention-notice";
 import { VehicleReport } from "@/components/history/vehicle-report";
 import { Badge } from "@/components/ui/badge";
+import { pageTitle } from "@/lib/brand";
 import { formatMoney, plural } from "@/lib/format";
 import { readListingPriceBenchmark, readListingVehicleReport } from "@/lib/listings/data";
 import { listingStatusLabel } from "@/lib/listings/status";
 import { listListingNotifications } from "@/lib/notifications/data";
 import { HISTORY_ROUTE } from "@/lib/routes";
 
-export const metadata: Metadata = { title: "Історія оголошення — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Історія оголошення") };
 
 // Історія залежить від користувача й від стану оголошення на OLX — кешувати нема чого.
 export const dynamic = "force-dynamic";

@@ -9,6 +9,7 @@ import { ListingsEmptyState } from "@/components/filters/listings-empty-state";
 import { ViewSwitch } from "@/components/listings/view-switch";
 import { Badge } from "@/components/ui/badge";
 import { readListView } from "@/lib/auth/me";
+import { pageTitle } from "@/lib/brand";
 import { hasCategoryParams } from "@/lib/filters/category-params";
 import {
   categoryFilterLabels,
@@ -20,7 +21,7 @@ import { summarizeParams } from "@/lib/filters/params";
 import { ListViewProvider } from "@/lib/listings/view-context";
 import { FILTERS_ROUTE, filterRoute } from "@/lib/routes";
 
-export const metadata: Metadata = { title: "Оголошення фільтра — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Оголошення фільтра") };
 
 // Стрічка залежить від користувача й поповнюється воркером — кешувати нема чого.
 export const dynamic = "force-dynamic";

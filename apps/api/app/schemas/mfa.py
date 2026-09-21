@@ -46,8 +46,8 @@ class MfaSetupRead(BaseModel):
                 {
                     "secret": "JBSWY3DPEHPK3PXP",
                     "provisioning_uri": (
-                        "otpauth://totp/OLX%20Monitor%20API:me@example.com"
-                        "?secret=JBSWY3DPEHPK3PXP&issuer=OLX+Monitor+API"
+                        "otpauth://totp/%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE:me%40example.com"
+                        "?secret=JBSWY3DPEHPK3PXP&issuer=%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE"
                     ),
                 }
             ]
@@ -63,7 +63,9 @@ class MfaSetupRead(BaseModel):
     )
     provisioning_uri: str = Field(
         description=("`otpauth://`-URI для QR-коду. Малює його клієнт: це рядок, а не картинка."),
-        examples=["otpauth://totp/OLX%20Monitor%20API:me@example.com?secret=JBSWY3DPEHPK3PXP"],
+        examples=[
+            "otpauth://totp/%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE:me%40example.com?secret=JBSWY3DPEHPK3PXP"
+        ],
     )
 
 

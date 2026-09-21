@@ -5,9 +5,10 @@ import Link from "next/link";
 import { FilterForm } from "@/components/filters/filter-form";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
 import { isEmailVerified, readMinCheckInterval } from "@/lib/auth/me";
+import { pageTitle } from "@/lib/brand";
 import { FILTERS_ROUTE } from "@/lib/routes";
 
-export const metadata: Metadata = { title: "Новий фільтр — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Новий фільтр") };
 
 // Форма показується або ні залежно від стану акаунта, а той міняється поза цією
 // сторінкою (підтвердження відкривають із листа, часто з іншого пристрою).

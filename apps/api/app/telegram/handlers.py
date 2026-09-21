@@ -16,6 +16,7 @@ from aiogram import Router
 from aiogram.filters import CommandObject, CommandStart
 from aiogram.types import Message
 
+from app.core.config import settings
 from app.core.db import session_factory
 from app.services.telegram_link import LinkResult, LinkStatus, link_telegram_chat
 
@@ -24,7 +25,8 @@ logger = logging.getLogger(__name__)
 router = Router(name="link")
 
 _GREETING = (
-    "👋 Це бот <b>OLX Monitor</b>: він надсилає нові оголошення за вашими фільтрами.\n\n"
+    f"👋 Це бот <b>{settings.brand_name}</b>: він надсилає нові оголошення за вашими "
+    "фільтрами.\n\n"
     "Щоб отримувати сповіщення, відкрийте сторінку «Сповіщення» у веб-інтерфейсі "
     "й натисніть «Підключити Telegram» — я отримаю посилання й прив'яжу цей чат "
     "до вашого акаунта."
@@ -40,7 +42,7 @@ _REPLIES = {
         "Отримайте нове на сторінці «Сповіщення» — воно діє кілька хвилин."
     ),
     LinkStatus.TAKEN: (
-        "🚫 Цей Telegram уже прив'язаний до іншого акаунта OLX Monitor.\n\n"
+        f"🚫 Цей Telegram уже прив'язаний до іншого акаунта «{settings.brand_name}».\n\n"
         "Спершу від'єднайте його там — або скористайтеся іншим акаунтом."
     ),
 }

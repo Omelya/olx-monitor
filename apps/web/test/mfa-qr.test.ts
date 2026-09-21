@@ -27,7 +27,8 @@ import { QR_QUIET_ZONE, encodeQr, qrPathData } from "@/lib/mfa/qr";
 
 /** Справжній `otpauth://`-URI у тому вигляді, як його віддає бекенд. */
 const OTPAUTH_URI =
-  "otpauth://totp/OLX%20Monitor%20API:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OLX+Monitor+API";
+  "otpauth://totp/%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE:me%40example.com" +
+  "?secret=JBSWY3DPEHPK3PXP&issuer=%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE";
 
 const MASKS: readonly ((row: number, column: number) => boolean)[] = [
   (r, c) => (r + c) % 2 === 0,
@@ -265,8 +266,10 @@ describe("encodeQr", () => {
   test("розмір відповідає версії, і версія береться найменша можлива", () => {
     // 21 = версія 1: найкоротший рядок не має роздувати картинку.
     assert.equal(encodeQr("olx").length, 21);
-    // `otpauth://`-URI цього сервісу — 41×41 (версія 6).
-    assert.equal(encodeQr(OTPAUTH_URI).length, 41);
+    // `otpauth://`-URI цього сервісу — 49×49 (версія 8). Версія більша, ніж
+    // здається з довжини назви: кирилиця в issuer їде в URI у відсотковому
+    // кодуванні, тобто по дев'ять символів на літеру.
+    assert.equal(encodeQr(OTPAUTH_URI).length, 49);
     // Матриця квадратна — інакше все подальше читання зсунулося б.
     const modules = encodeQr(OTPAUTH_URI);
     for (const row of modules) {
@@ -287,8 +290,19 @@ describe("encodeQr", () => {
       assert.equal(at(modules, row + 1, column + 1), false);
       assert.equal(at(modules, row + 3, column + 3), true);
     }
-    // Четвертий кут шаблону не має — інакше орієнтацію не визначити.
-    assert.equal(at(modules, size - 1, size - 1), false);
+    // Четвертий кут шаблону не має — інакше орієнтацію не визначити. Перевіряємо
+    // саме відсутність *шаблону*, а не колір одного модуля: у правому нижньому
+    // куті лежать звичайні дані, і там цілком законно буває чорне.
+    const corner = [0, 1, 2, 3, 4, 5, 6].map((r) =>
+      [0, 1, 2, 3, 4, 5, 6].map((c) => at(modules, size - 7 + r, size - 7 + c)),
+    );
+    const isFinder = corner.every((row, r) =>
+      row.every((dark, c) => {
+        const ring = Math.max(Math.abs(r - 3), Math.abs(c - 3));
+        return dark === (ring !== 2);
+      }),
+    );
+    assert.equal(isFinder, false);
   });
 
   test("шаблон синхронізації чергується — по ньому камера міряє крок сітки", () => {

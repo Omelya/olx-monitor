@@ -2,6 +2,7 @@ import { RadarIcon } from "lucide-react";
 import Link from "next/link";
 
 import { ThemeToggle } from "@/components/theme-toggle";
+import { BRAND } from "@/lib/brand";
 import { FILTERS_ROUTE } from "@/lib/routes";
 
 /**
@@ -33,7 +34,7 @@ export default function PlansLayout({ children }: { children: React.ReactNode })
             className="focus-visible:ring-ring mr-auto flex items-center gap-2 rounded-md font-semibold tracking-tight whitespace-nowrap focus-visible:ring-3 focus-visible:outline-none"
           >
             <RadarIcon aria-hidden className="text-primary size-5" />
-            OLX Monitor
+            {BRAND}
           </Link>
           <ThemeToggle />
         </div>

@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
 
+from app.core.config import settings
 from app.models import NotificationSourceKind, NotificationType
 from app.notifications import NBSP, ListingView, PriceShift, format_grace_period
 from app.services.price_drop import PriceDrop
@@ -252,7 +253,7 @@ def test_test_push_points_at_the_channels_page() -> None:
     message = build_test_push().as_dict()
 
     assert message["url"] == "/channels"
-    assert "OLX Monitor" in message["title"]
+    assert settings.brand_name in message["title"]
 
 
 def test_payload_is_compact_utf8_json() -> None:

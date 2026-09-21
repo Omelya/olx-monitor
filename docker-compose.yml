@@ -56,7 +56,7 @@ x-api-environment: &api-environment
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   # ⚠️ Поки домен у Resend не підтверджений, дозволений лише onboarding@resend.dev
   # і лише на адресу власника акаунта — див. README, розділ «Пошта».
-  EMAIL_FROM: ${EMAIL_FROM:-OLX Monitor <onboarding@resend.dev>}
+  EMAIL_FROM: ${EMAIL_FROM:-Знайдо <onboarding@resend.dev>}
   # Куди ведуть посилання з листів (підтвердження адреси, відписка). Це домен
   # фронтенду: лист відкривають на телефоні, де сесії немає.
   PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}

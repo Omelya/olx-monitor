@@ -1,6 +1,7 @@
 import { RadarIcon } from "lucide-react";
 
 import { ThemeToggle } from "@/components/theme-toggle";
+import { BRAND } from "@/lib/brand";
 
 /**
  * Обгортка сторінок за посиланнями з листів (`/email/confirm`,
@@ -20,7 +21,7 @@ export default function PublicLayout({ children }: { children: React.ReactNode }
         <div className="w-full max-w-sm space-y-8">
           <div className="flex flex-col items-center gap-2 text-center">
             <RadarIcon aria-hidden className="text-primary size-8" />
-            <h1 className="font-heading text-2xl font-semibold tracking-tight">OLX Monitor</h1>
+            <h1 className="font-heading text-2xl font-semibold tracking-tight">{BRAND}</h1>
           </div>
           {children}
         </div>

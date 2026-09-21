@@ -642,7 +642,7 @@ SMTP_PORT=587
 SMTP_SECURITY=starttls
 SMTP_USERNAME=resend
 SMTP_PASSWORD=<API-ключ Resend>
-EMAIL_FROM=OLX Monitor <onboarding@resend.dev>
+EMAIL_FROM=Знайдо <onboarding@resend.dev>
 PUBLIC_WEB_URL=https://ad-monitor.spread-monitor.xyz
 EMAIL_MAX_MESSAGES_PER_ADDRESS_PER_RUN=3
 

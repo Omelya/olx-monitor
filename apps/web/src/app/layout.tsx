@@ -4,6 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { RegisterServiceWorker } from "@/components/pwa/register-service-worker";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
+import { BRAND } from "@/lib/brand";
 
 import "./globals.css";
 
@@ -21,16 +22,16 @@ const geistMono = Geist_Mono({
 const fontVariables = `${geistSans.variable} ${geistMono.variable}`;
 
 export const metadata: Metadata = {
-  title: "OLX Monitor",
+  title: BRAND,
   description: "Моніторинг оголошень OLX за вашими фільтрами",
-  applicationName: "OLX Monitor",
+  applicationName: BRAND,
   // ⚠️ iOS не читає `manifest.webmanifest` — ні назви, ні іконки, ні
   // `display: standalone`. Усе це там задається мета-тегами, і без них
   // «Додати на екран Додому» дає закладку в Safari, а не застосунок. Для
   // push це критично: iOS доставляє його **лише** встановленій PWA.
   appleWebApp: {
     capable: true,
-    title: "OLX Monitor",
+    title: BRAND,
     statusBarStyle: "default",
   },
   icons: {

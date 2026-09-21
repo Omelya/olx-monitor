@@ -115,13 +115,13 @@ def test_letter_has_both_parts_filled() -> None:
 
 def test_mime_is_multipart_alternative_with_text_first() -> None:
     """У `multipart/alternative` останньою йде та частина, яку покаже клієнт."""
-    payload = build_mime(listing_email(), sender="OLX Monitor <bot@example.com>")
+    payload = build_mime(listing_email(), sender="Знайдо <bot@example.com>")
 
     assert payload.get_content_type() == "multipart/alternative"
     subtypes = [part.get_content_subtype() for part in payload.iter_parts()]
     assert subtypes == ["plain", "html"]
     assert payload["To"] == ADDRESS
-    assert payload["From"] == "OLX Monitor <bot@example.com>"
+    assert payload["From"] == "Знайдо <bot@example.com>"
     assert payload["Message-ID"]
 
 
@@ -716,7 +716,7 @@ def test_the_fullest_possible_letter_fits_under_the_gmail_clip() -> None:
     узагалі існує, і не дасть колись «полагодити» тест, піднявши бюджет вище
     за саму межу.
     """
-    message = build_mime(saturated_digest(), sender="OLX Monitor <onboarding@resend.dev>")
+    message = build_mime(saturated_digest(), sender="Знайдо <onboarding@resend.dev>")
 
     size = len(bytes(message))
 
@@ -774,7 +774,7 @@ def test_both_parts_survive_decoding_byte_for_byte() -> None:
     """
     letter = saturated_digest()
 
-    raw = bytes(build_mime(letter, sender="OLX Monitor <onboarding@resend.dev>"))
+    raw = bytes(build_mime(letter, sender="Знайдо <onboarding@resend.dev>"))
     parsed = email.message_from_bytes(raw, policy=email.policy.default)
     decoded = {
         part.get_content_type(): part.get_content()

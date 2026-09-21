@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
 
+from app.core.config import settings
 from app.models import NotificationSourceKind, NotificationType
 from app.notifications import (
     ARROW,
@@ -229,7 +230,7 @@ def build_test_push() -> PushMessage:
     """Те, що надсилає `POST /channels/{id}/test`."""
     return _fit(
         {
-            "title": "OLX Monitor: перевірка зв'язку",
+            "title": f"{settings.brand_name}: перевірка зв'язку",
             "body": "Бачите це сповіщення — отже, нові оголошення приходитимуть сюди.",
             "url": "/channels",
             "tag": "test",

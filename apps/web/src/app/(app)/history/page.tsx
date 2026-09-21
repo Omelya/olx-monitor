@@ -5,12 +5,13 @@ import { HistoryEmptyState } from "@/components/history/history-empty-state";
 import { HistoryFilters } from "@/components/history/history-filters";
 import { HistoryPagination } from "@/components/history/history-pagination";
 import { NotificationCard } from "@/components/history/notification-card";
+import { pageTitle } from "@/lib/brand";
 import { listChannels } from "@/lib/channels/data";
 import { listFilters } from "@/lib/filters/data";
 import { listNotifications } from "@/lib/notifications/data";
 import { isNarrowed, parseHistoryQuery, type SearchParams } from "@/lib/notifications/params";
 
-export const metadata: Metadata = { title: "Історія — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Історія") };
 
 // Історія залежить від користувача й від стану оголошень на OLX — кешувати нема чого.
 export const dynamic = "force-dynamic";

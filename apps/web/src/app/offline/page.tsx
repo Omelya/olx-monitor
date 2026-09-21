@@ -2,8 +2,9 @@ import { WifiOffIcon } from "lucide-react";
 import type { Metadata } from "next";
 
 import { OfflineRetry } from "@/components/pwa/offline-retry";
+import { pageTitle } from "@/lib/brand";
 
-export const metadata: Metadata = { title: "Немає зв'язку — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Немає зв'язку") };
 
 /**
  * Сторінка, яку показує service worker, коли мережі немає.
