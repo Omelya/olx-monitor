@@ -19,6 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { NotificationChannelRead } from "@/lib/api/types";
+import { BRAND } from "@/lib/brand";
 import {
   disconnectChannelAction,
   sendChannelTestAction,
@@ -447,7 +448,7 @@ function Unavailable({ reason }: { reason: PushUnsupportedReason }) {
             Натисніть <ShareIcon aria-hidden className="inline size-3" /> «Поділитися» внизу екрана.
           </li>
           <li>Оберіть «На екран «Додому»» → «Додати».</li>
-          <li>Відкрийте OLX Monitor з нової іконки й поверніться на цю сторінку.</li>
+          <li>Відкрийте «{BRAND}» з нової іконки й поверніться на цю сторінку.</li>
         </ol>
         <p className="text-muted-foreground text-xs leading-relaxed">
           До того часу сповіщення можна отримувати в Telegram або на пошту.

@@ -9,8 +9,9 @@ import { TwoFactor } from "@/components/account/two-factor";
 import { InfoNote } from "@/components/info-note";
 import { readMe } from "@/lib/auth/me";
 import { readMfaStatus } from "@/lib/auth/mfa";
+import { pageTitle } from "@/lib/brand";
 
-export const metadata: Metadata = { title: "Налаштування — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Налаштування") };
 
 // Сторінка показує стан акаунта (пошта та її підтвердження), і той змінюється
 // поза цією сторінкою — зокрема на публічній `/email/verify`, яку відкривають

@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 
 import { EmailTokenPanel } from "@/components/email-token-panel";
+import { pageTitle } from "@/lib/brand";
 
-export const metadata: Metadata = { title: "Відписка — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Відписка") };
 
 export const dynamic = "force-dynamic";
 

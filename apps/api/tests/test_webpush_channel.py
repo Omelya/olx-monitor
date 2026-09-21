@@ -359,7 +359,7 @@ async def test_test_push_reaches_the_subscription(
 
     assert response.status_code == 200, response.text
     assert push.endpoints == [ENDPOINT]
-    assert b"OLX Monitor" in push.last.payload
+    assert settings.brand_name.encode() in push.last.payload
 
 
 async def test_test_push_without_keys_is_503(client: AsyncClient, db_session: AsyncSession) -> None:

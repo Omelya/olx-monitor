@@ -2317,7 +2317,7 @@ Mailpit є **тільки** в `docker-compose.override.yml`. У прод-compos
 1. Додати домен у Resend (Domains → Add Domain).
 2. Прописати видані DNS-записи (SPF, DKIM, і бажано DMARC) у зоні домену.
 3. Дочекатися перевірки й змінити `EMAIL_FROM` на адресу свого домену:
-   `EMAIL_FROM="OLX Monitor <notify@ваш-домен.ua>"`.
+   `EMAIL_FROM="Знайдо <notify@ваш-домен.ua>"`.
 4. Створити API-ключ і покласти його в `SMTP_PASSWORD` (`SMTP_USERNAME=resend`).
 
 `PUBLIC_WEB_URL` теж обов'язковий на проді: з нього складаються посилання

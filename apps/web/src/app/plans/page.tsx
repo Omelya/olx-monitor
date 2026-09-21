@@ -6,10 +6,11 @@ import { PlanGrid } from "@/components/plans/plan-grid";
 import { readMe } from "@/lib/auth/me";
 import { readSession } from "@/lib/auth/session";
 import { isTokenUsable } from "@/lib/auth/tokens";
+import { pageTitle } from "@/lib/brand";
 import { PLAN_CHANGE_NOTE } from "@/lib/plans/contract";
 import { readPlans } from "@/lib/plans/data";
 
-export const metadata: Metadata = { title: "Полиці — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Полиці") };
 
 // Позначка «ваша полиця» залежить від того, хто відкрив сторінку, а полицю
 // міняє адміністратор поза цією сторінкою — кешувати не можна.

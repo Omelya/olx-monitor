@@ -3,10 +3,8 @@ import Link from "next/link";
 
 import { ThemeToggle } from "@/components/theme-toggle";
 import { ButtonLink } from "@/components/button-link";
+import { BRAND } from "@/lib/brand";
 import { LANDING_ROUTE, LOGIN_ROUTE, REGISTER_ROUTE } from "@/lib/routes";
-
-/** Назва сервісу. Один рядок на весь лендінг — щоб не розійшлася по файлах. */
-export const BRAND = "Знайдо";
 
 /**
  * Каркас лендінгу: шапка, вміст, підвал.
@@ -18,10 +16,6 @@ export const BRAND = "Знайдо";
  * «Зареєструватися»: гість, що прийшов подивитися на сервіс, ходити по
  * розділах ще не може.
  *
- * ⚠️ Стару назву сервісу тут не вживаємо взагалі — лендінг уже «Знайдо».
- * Решта застосунку (шапка, `layout.tsx`, маніфест, листи) перейменовується
- * окремою задачею, тому розбіжність між цією сторінкою й кабінетом зараз
- * очікувана, а не забута.
  */
 export function LandingShell({ children }: { children: React.ReactNode }) {
   return (

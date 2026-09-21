@@ -11,6 +11,7 @@ import { PushChannel } from "@/components/channels/push-channel";
 import { InfoNote } from "@/components/info-note";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
 import { readMe } from "@/lib/auth/me";
+import { pageTitle } from "@/lib/brand";
 import { listChannels, readWebPushKey } from "@/lib/channels/data";
 import {
   showsWebhookPlanNotice,
@@ -19,7 +20,7 @@ import {
   WEBHOOK_PLAN_TITLE,
 } from "@/lib/channels/webhook-plan";
 
-export const metadata: Metadata = { title: "Сповіщення — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Сповіщення") };
 
 // Стан прив'язки змінюється в Telegram, у пошті й у самому браузері, а не
 // тільки тут: кешувати сторінку не можна.

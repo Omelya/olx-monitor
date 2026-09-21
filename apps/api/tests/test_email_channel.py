@@ -300,7 +300,7 @@ async def test_test_letter_reaches_the_address(
 
     assert response.status_code == 200, response.text
     assert mail.recipients == [ADDRESS]
-    assert "OLX Monitor" in mail.last.subject
+    assert settings.brand_name in mail.last.subject
     assert mail.last.text.strip()
 
 

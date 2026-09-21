@@ -1,5 +1,7 @@
 import type { MetadataRoute } from "next";
 
+import { BRAND } from "@/lib/brand";
+
 /**
  * Маніфест PWA — те, що робить сайт «застосунком», який можна поставити на
  * екран «Додому».
@@ -39,8 +41,8 @@ import type { MetadataRoute } from "next";
  */
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "OLX Monitor",
-    short_name: "OLX Monitor",
+    name: BRAND,
+    short_name: BRAND,
     description: "Моніторинг оголошень OLX за вашими фільтрами",
     lang: "uk",
     dir: "ltr",

@@ -3935,7 +3935,7 @@ export interface components {
      *     бекенді був би зайвою залежністю заради того, що браузер робить сам —
      *     і заразом ще одним місцем, через яке секрет проходить.
      * @example {
-     *       "provisioning_uri": "otpauth://totp/OLX%20Monitor%20API:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OLX+Monitor+API",
+     *       "provisioning_uri": "otpauth://totp/%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE:me%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE",
      *       "secret": "JBSWY3DPEHPK3PXP"
      *     }
      */
@@ -3949,7 +3949,7 @@ export interface components {
       /**
        * Provisioning Uri
        * @description `otpauth://`-URI для QR-коду. Малює його клієнт: це рядок, а не картинка.
-       * @example otpauth://totp/OLX%20Monitor%20API:me@example.com?secret=JBSWY3DPEHPK3PXP
+       * @example otpauth://totp/%D0%97%D0%BD%D0%B0%D0%B9%D0%B4%D0%BE:me%40example.com?secret=JBSWY3DPEHPK3PXP
        */
       provisioning_uri: string;
     };

@@ -39,6 +39,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from app.core.config import settings
 from app.mail.transport import OutgoingEmail
 from app.models import NotificationSourceKind, NotificationType
 from app.notifications import (
@@ -219,7 +220,8 @@ def build_confirmation_email(address: str, *, confirm_url: str, ttl_hours: int) 
             f'color:{_TEXT_COLOR};">Підтвердьте адресу</h1>',
             f'<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:{_TEXT_COLOR};">'
             f"Хтось (сподіваємось, ви) додав <b>{_escape(address)}</b> як адресу для сповіщень "
-            "OLX Monitor. Поки адреса не підтверджена, ми на неї нічого не надсилаємо.</p>",
+            f"«{_escape(settings.brand_name)}». Поки адреса не підтверджена, ми на неї нічого "
+            "не надсилаємо.</p>",
             _button(confirm_url, "Підтвердити адресу"),
             f'<p style="margin:16px 0 0;font-size:13px;line-height:1.6;color:{_MUTED_COLOR};">'
             f"Посилання діє {_hours(ttl_hours)} і спрацьовує один раз. "
@@ -233,7 +235,8 @@ def build_confirmation_email(address: str, *, confirm_url: str, ttl_hours: int) 
         [
             "Підтвердьте адресу",
             "",
-            f"Хтось (сподіваємось, ви) додав {address} як адресу для сповіщень OLX Monitor.",
+            f"Хтось (сподіваємось, ви) додав {address} як адресу для сповіщень "
+            f"«{settings.brand_name}».",
             "Поки адреса не підтверджена, ми на неї нічого не надсилаємо.",
             "",
             f"Підтвердити: {confirm_url}",
@@ -241,12 +244,12 @@ def build_confirmation_email(address: str, *, confirm_url: str, ttl_hours: int) 
             f"Посилання діє {_hours(ttl_hours)} і спрацьовує один раз.",
             "Якщо ви цього не робили — просто видаліть лист, підписки не буде.",
             "",
-            "OLX Monitor",
+            settings.brand_name,
         ]
     )
     return OutgoingEmail(
         to=address,
-        subject="Підтвердьте адресу для сповіщень OLX Monitor",
+        subject=f"Підтвердьте адресу для сповіщень «{settings.brand_name}»",
         html=_document("Підтвердження адреси", body, unsubscribe_url=None),
         text=text,
     )
@@ -276,7 +279,8 @@ def build_account_verification_email(
             f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
             f'color:{_TEXT_COLOR};">Підтвердьте пошту акаунта</h1>',
             f'<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:{_TEXT_COLOR};">'
-            f"Хтось (сподіваємось, ви) зареєстрував <b>{_escape(address)}</b> в OLX Monitor. "
+            f"Хтось (сподіваємось, ви) зареєстрував <b>{_escape(address)}</b> "
+            f"в сервісі «{_escape(settings.brand_name)}». "
             "Підтвердіть адресу — і зможете створювати фільтри й підключати сповіщення.</p>",
             _button(verify_url, "Підтвердити пошту"),
             f'<p style="margin:16px 0 0;font-size:13px;line-height:1.6;color:{_MUTED_COLOR};">'
@@ -291,7 +295,7 @@ def build_account_verification_email(
         [
             "Підтвердьте пошту акаунта",
             "",
-            f"Хтось (сподіваємось, ви) зареєстрував {address} в OLX Monitor.",
+            f"Хтось (сподіваємось, ви) зареєстрував {address} в сервісі «{settings.brand_name}».",
             "Підтвердіть адресу — і зможете створювати фільтри й підключати сповіщення.",
             "",
             f"Підтвердити: {verify_url}",
@@ -299,12 +303,12 @@ def build_account_verification_email(
             f"Посилання діє {_hours(ttl_hours)} і спрацьовує один раз.",
             "Якщо ви цього не робили — просто видаліть лист.",
             "",
-            "OLX Monitor",
+            settings.brand_name,
         ]
     )
     return OutgoingEmail(
         to=address,
-        subject="Підтвердьте пошту акаунта OLX Monitor",
+        subject=f"Підтвердьте пошту акаунта «{settings.brand_name}»",
         html=_document("Підтвердження пошти акаунта", body, unsubscribe_url=None),
         text=text,
     )
@@ -317,22 +321,22 @@ def build_test_email(address: str, *, unsubscribe_url: str) -> OutgoingEmail:
             f'<h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;'
             f"color:{_TEXT_COLOR};\">✅ Перевірка зв'язку</h1>",
             f'<p style="margin:0;font-size:15px;line-height:1.6;color:{_TEXT_COLOR};">'
-            "Це тестовий лист від OLX Monitor. Бачите його — отже, сповіщення про нові "
-            "оголошення приходитимуть сюди.</p>",
+            f"Це тестовий лист від сервісу «{_escape(settings.brand_name)}». Бачите його — "
+            "отже, сповіщення про нові оголошення приходитимуть сюди.</p>",
         ]
     )
     text = _plain(
         [
             "Перевірка зв'язку",
             "",
-            "Це тестовий лист від OLX Monitor. Бачите його — отже, сповіщення про нові "
-            "оголошення приходитимуть сюди.",
+            f"Це тестовий лист від сервісу «{settings.brand_name}». Бачите його — отже, "
+            "сповіщення про нові оголошення приходитимуть сюди.",
         ],
         unsubscribe_url=unsubscribe_url,
     )
     return OutgoingEmail(
         to=address,
-        subject="OLX Monitor: перевірка зв'язку",
+        subject=f"{settings.brand_name}: перевірка зв'язку",
         html=_document("Перевірка зв'язку", body, unsubscribe_url=unsubscribe_url),
         text=text,
         headers=unsubscribe_headers(unsubscribe_url),
@@ -607,6 +611,7 @@ def _subject(
 
 def _document(title: str, body: str, *, unsubscribe_url: str | None) -> str:
     """Обгортка листа: шапка, вміст, підвал з відпискою."""
+    brand = _escape(settings.brand_name)
     footer = (
         f'<p style="margin:0 0 8px;">'
         f'<a href="{_escape_attr(unsubscribe_url)}" style="color:{_MUTED_COLOR};">'
@@ -628,12 +633,12 @@ def _document(title: str, body: str, *, unsubscribe_url: str | None) -> str:
 <table role="presentation" width="{_WIDTH}" cellpadding="0" cellspacing="0" border="0"
        style="max-width:{_WIDTH}px;width:100%;background:#ffffff;border-radius:12px;
               border:1px solid {_BORDER_COLOR};font-family:{_FONT};">
-<tr><td style="padding:20px 24px 0;font-size:13px;color:{_MUTED_COLOR};">OLX Monitor</td></tr>
+<tr><td style="padding:20px 24px 0;font-size:13px;color:{_MUTED_COLOR};">{brand}</td></tr>
 <tr><td style="padding:16px 24px 24px;">{body}</td></tr>
 <tr><td style="padding:16px 24px 20px;border-top:1px solid {_BORDER_COLOR};
                font-size:12px;line-height:1.6;color:{_MUTED_COLOR};">
 {footer}<p style="margin:0;">Ви отримали цей лист, бо підтвердили цю адресу
-для сповіщень OLX Monitor.</p>
+для сповіщень «{brand}».</p>
 </td></tr>
 </table>
 </td></tr>
@@ -650,7 +655,8 @@ def _plain(lines: list[str], *, unsubscribe_url: str) -> str:
             "",
             "—",
             f"{_UNSUBSCRIBE_LABEL}: {unsubscribe_url}",
-            "Ви отримали цей лист, бо підтвердили цю адресу для сповіщень OLX Monitor.",
+            f"Ви отримали цей лист, бо підтвердили цю адресу для сповіщень "
+            f"«{settings.brand_name}».",
         ]
     )
 

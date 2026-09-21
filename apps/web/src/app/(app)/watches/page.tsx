@@ -7,10 +7,11 @@ import { WatchCard } from "@/components/watches/watch-card";
 import { WatchForm } from "@/components/watches/watch-form";
 import { WatchesEmptyState } from "@/components/watches/watches-empty-state";
 import { isEmailVerified } from "@/lib/auth/me";
+import { pageTitle } from "@/lib/brand";
 import { listWatches } from "@/lib/watches/data";
 import { formatGracePeriod } from "@/lib/watches/grace";
 
-export const metadata: Metadata = { title: "Стеження — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Стеження") };
 
 // Список залежить від користувача, а статус змінює воркер — кешувати нема чого.
 export const dynamic = "force-dynamic";

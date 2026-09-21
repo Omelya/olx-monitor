@@ -479,9 +479,15 @@ def _provisioning_uri(secret: str, email: str) -> str:
 
     Видавець потрібен не для краси: у застосунку-автентифікаторі в людини
     десятки записів, і без нього вони всі виглядають як просто email.
+
+    ⚠️ Беремо `brand_name`, а **не** `app_name`: у списку записів людина
+    шукає назву сервісу, а не назву нашого процесу — суфікс «API» там
+    виглядав би як помилка. Сам issuer у секрет не входить, тож його зміна
+    не ламає вже налаштовані автентифікатори; вона лише впливає на підпис у
+    нових QR-кодах.
     """
     return pyotp.TOTP(secret, digits=TOTP_DIGITS, interval=TOTP_STEP_SECONDS).provisioning_uri(
-        name=email, issuer_name=settings.app_name
+        name=email, issuer_name=settings.brand_name
     )
 
 

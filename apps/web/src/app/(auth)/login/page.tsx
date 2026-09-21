@@ -3,8 +3,9 @@ import { Suspense } from "react";
 
 import { LoginForm } from "@/components/auth/login-form";
 import { Skeleton } from "@/components/ui/skeleton";
+import { pageTitle } from "@/lib/brand";
 
-export const metadata: Metadata = { title: "Вхід — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Вхід") };
 
 export default function LoginPage() {
   return (

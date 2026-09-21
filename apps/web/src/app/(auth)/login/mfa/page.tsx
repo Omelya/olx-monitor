@@ -5,9 +5,10 @@ import { Suspense } from "react";
 import { MfaForm } from "@/components/auth/mfa-form";
 import { Skeleton } from "@/components/ui/skeleton";
 import { readMfaChallenge } from "@/lib/auth/session";
+import { pageTitle } from "@/lib/brand";
 import { LOGIN_ROUTE } from "@/lib/routes";
 
-export const metadata: Metadata = { title: "Підтвердження входу — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Підтвердження входу") };
 
 // Сторінка живе рівно доти, доки жива кука челенджа, — кешувати її не можна:
 // закешований екран коду показувався б і тому, у кого челендж уже згорів.

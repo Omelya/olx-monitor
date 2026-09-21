@@ -11,6 +11,7 @@ import { TextField } from "@/components/form/text-field";
 import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
+import { BRAND } from "@/lib/brand";
 import { DEFAULT_AUTHED_ROUTE, LOGIN_ROUTE, safeNextPath } from "@/lib/routes";
 import { mfaCodeSchema, type MfaCodeInput, type MfaCodeValues } from "@/lib/validation/mfa";
 
@@ -95,7 +96,7 @@ export function MfaForm() {
           <p className="text-muted-foreground text-sm">
             {recovery
               ? "Введіть один із кодів відновлення, які ви зберегли під час підключення."
-              : "Відкрийте застосунок-автентифікатор і введіть код для OLX Monitor."}
+              : `Відкрийте застосунок-автентифікатор і введіть код для «${BRAND}».`}
           </p>
         </div>
 

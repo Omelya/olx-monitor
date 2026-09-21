@@ -8,10 +8,11 @@ import { DeleteFilterDialog } from "@/components/filters/delete-filter-dialog";
 import { FilterForm } from "@/components/filters/filter-form";
 import { Button } from "@/components/ui/button";
 import { readMinCheckInterval } from "@/lib/auth/me";
+import { pageTitle } from "@/lib/brand";
 import { getFilter } from "@/lib/filters/data";
 import { FILTERS_ROUTE } from "@/lib/routes";
 
-export const metadata: Metadata = { title: "Редагування фільтра — OLX Monitor" };
+export const metadata: Metadata = { title: pageTitle("Редагування фільтра") };
 
 export const dynamic = "force-dynamic";
 
