@@ -322,11 +322,27 @@ const scrapped = await seedListing(
 
 // 6. `unknown` — знімка розшуку немає. Знімається **останнім**, бо знімає
 //    мітку на всю базу: після нього кадри «не в розшуку» вийшли б інакшими.
+//
+//    ⚠️ Реєстрацію тут сіємо навмисно (задача #974). Без записів у реєстрі
+//    статус — `not_found`, панель згортається в один рядок, і скороченого
+//    рядка про неперевірений розшук на кадрі не було б узагалі: зняли б
+//    повторення кадру «not-found» під чужою назвою.
+const vinUnknown = vinFor("UK");
+await seedRegistrations([
+  {
+    vin: vinUnknown,
+    registeredOn: "2022-07-19",
+    operCode: 315,
+    brand: "RENAULT",
+    model: "MEGANE",
+    makeYear: 2016,
+  },
+]);
 const unknownListing = await seedListing(
   account.id,
   "Renault Megane 1.5 dCi, 2016",
   {
-    vin_number: vinFor("UK"),
+    vin_number: vinUnknown,
     car_brand: "Renault",
     car_model: "Megane",
     motor_year: 2016,

@@ -12,6 +12,13 @@
  * `price-benchmark.test.ts`: зрівняти «не перевіряли» з «перевірили й чисто»
  * (`wanted: unknown`), сказати «власників» там, де дані дають лише «дій», і
  * показати розбіжність там, де насправді один бік просто промовчав.
+ *
+ * ⚠️ Відколи порожні стани згортаються в один рядок (задача #974), той самий
+ * сторож стоїть і над `collapsedText` — і стоїть суворіше. Розгорнутий текст
+ * має абзац, щоб себе пояснити; згорнутий має одне речення, яке більшість
+ * людей і побачить замість усієї панелі, тож кожне слово в ньому важить
+ * більше. Усі заборони, накладені на `STATUS_TEXT.not_found`, накладені й на
+ * `collapsedText("not_found")`.
  */
 
 import assert from "node:assert/strict";
@@ -27,14 +34,22 @@ import {
   actionGroupLabel,
   actionName,
   attributeRows,
+  collapsedText,
   formatRegistryDate,
+  FRESHNESS_HEADING,
+  FRESHNESS_HINT_LABEL,
   freshnessText,
   hasRegistryData,
   mismatchSummary,
+  MISSING_DATA_HEADING,
+  MISSING_DATA_HINT_LABEL,
   MISSING_DATA_NOTE,
   ownerChangesText,
   SCRAPPED_NOTE,
+  shouldShowAttribution,
+  shouldShowFullPanel,
   statusText,
+  WANTED_UNKNOWN_LINE,
   wantedText,
 } from "@/lib/listings/vehicle-report";
 
@@ -136,13 +151,19 @@ describe("стан звіту", () => {
    * 🔴 Сторож головного тексту фічі. `not_found` — це «у реєстрі немає», а не
    * «з авто все гаразд», і жодне слово класу «чисте / без проблем / перевірку
    * пройдено» тут з'явитися не може.
+   *
+   * ⚠️ Закінчення слів перелічені класом `[а-яіїєґ]`, а не `\w`. `\w` у
+   * JS-регулярках — це `[A-Za-z0-9_]` і кирилиці не покриває взагалі, тож
+   * `/перевірк\w* пройден/` не збігається навіть із «перевірку пройдено» —
+   * сторож стояв, нічого не стороживши. Тут це особливо підступно: усі
+   * перевірки нижче — `doesNotMatch`, тобто мертвий шаблон завжди зелений.
    */
   test("not_found не містить жодного слова про «чисте» авто", () => {
     const text = statusText("not_found");
     const whole = `${text.headline} ${text.body}`;
     assert.doesNotMatch(whole, /чист/i);
     assert.doesNotMatch(whole, /без проблем/i);
-    assert.doesNotMatch(whole, /перевірк\w* пройден/i);
+    assert.doesNotMatch(whole, /перевірк[а-яіїєґ]* пройден/i);
     assert.doesNotMatch(whole, /усе гаразд(?! ?\.)/i);
     assert.doesNotMatch(whole, /все добре/i);
     assert.doesNotMatch(whole, /не в розшуку/i);
@@ -361,7 +382,7 @@ describe("свіжість і джерело", () => {
   test("ніколи не каже «актуально на сьогодні» і називає лаг", () => {
     const lines = freshnessText(report());
     const whole = lines.join(" ");
-    assert.doesNotMatch(whole, /актуальн\w* на сьогодні/i);
+    assert.doesNotMatch(whole, /актуальн[а-яіїєґ]* на сьогодні/i);
     assert.match(whole, /11 днів/);
   });
 
@@ -376,5 +397,221 @@ describe("чого в панелі немає", () => {
     assert.match(MISSING_DATA_NOTE, /пробіг/i);
     assert.match(MISSING_DATA_NOTE, /ДТП/);
     assert.match(MISSING_DATA_NOTE, /безкоштовн/i);
+  });
+});
+
+/**
+ * 🔴 Згорнутий стан — те, що замість усієї панелі побачать чотири людини з
+ * п'яти. Один рядок замість трьох врізок (задача #974), і саме тому всі
+ * заборони, що діяли на довгі тексти, діють тут теж — а кілька й суворіші.
+ */
+describe("згорнутий стан панелі", () => {
+  /** Чотири стани, у яких панель згортається. `found` сюди не входить. */
+  const COLLAPSED_STATUSES = ALL_STATUSES.filter((status) => status !== "found");
+
+  test("кожен порожній стан має власний непорожній рядок", () => {
+    for (const status of COLLAPSED_STATUSES) {
+      const line = collapsedText(status);
+      assert.ok(line !== null, `${status}: рядка немає`);
+      assert.ok(line.length > 0, `${status}: порожній рядок`);
+    }
+  });
+
+  test("рядки не повторюють один одного", () => {
+    const lines = new Set(COLLAPSED_STATUSES.map((status) => collapsedText(status)));
+    assert.equal(lines.size, COLLAPSED_STATUSES.length);
+  });
+
+  /** `found` розгортається, тож згортати його нема куди — і це `null`, не "". */
+  test("found згорнутого рядка не має взагалі", () => {
+    assert.equal(collapsedText("found"), null);
+  });
+
+  /**
+   * Один рядок мусить умістити дві речі: що сталося і чим це обернулося.
+   * «VIN не вказано» без другої половини читається як дрібна нестача даних, а
+   * не як те, що жодної перевірки не було.
+   */
+  test("кожен рядок називає не лише причину, а й наслідок", () => {
+    for (const status of COLLAPSED_STATUSES) {
+      const line = collapsedText(status)!;
+      assert.match(
+        line,
+        /нема за чим|не існує|не значиться/,
+        `${status}: сказано, що сталося, але не сказано, що це означає`,
+      );
+    }
+  });
+
+  test("рядок лишається коротким — це його єдина причина існувати", () => {
+    for (const status of COLLAPSED_STATUSES) {
+      const line = collapsedText(status)!;
+      assert.ok(line.length <= 220, `${status}: ${line.length} знаків — це вже абзац`);
+    }
+  });
+
+  /**
+   * 🔴 Той самий сторож, що й над `statusText("not_found")`. Коротший текст —
+   * не привід послабити заборону: саме в ньому найлегше «стиснути» пояснення
+   * до добрих новин.
+   */
+  test("not_found не містить жодного слова про «чисте» авто", () => {
+    const line = collapsedText("not_found")!;
+    assert.doesNotMatch(line, /чист/i);
+    assert.doesNotMatch(line, /без проблем/i);
+    assert.doesNotMatch(line, /перевірк[а-яіїєґ]* пройден/i);
+    assert.doesNotMatch(line, /не в розшуку/i);
+    assert.doesNotMatch(line, /юридично прозор/i);
+  });
+
+  test("not_found спростовує добру новину першим же, а не в хвості", () => {
+    const line = collapsedText("not_found")!;
+    assert.match(line, /не означає/);
+    assert.match(line, /2021/);
+  });
+
+  /**
+   * ⚠️ Згорнутий рядок стоїть там, де зникла й аукціонна врізка. Якщо він не
+   * назве аукціони, їхнє зникнення стане мовчазним — рівно тим, чого
+   * `auction-report.ts` забороняє.
+   */
+  test("рядки про відсутній VIN називають обидва джерела, які лишилися неперевіреними", () => {
+    for (const status of ["no_vin", "invalid_vin"] as const) {
+      const line = collapsedText(status)!;
+      assert.match(line, /МВС/, `${status}: реєстр не названо`);
+      assert.match(line, /аукціон/i, `${status}: аукціони не названо`);
+    }
+  });
+
+  test("no_vin не звучить як збій і не звинувачує авто", () => {
+    const line = collapsedText("no_vin")!;
+    assert.match(line, /VIN/);
+    assert.doesNotMatch(line, /помилк|збій|не вдалося/i);
+  });
+
+  test("invalid_vin пояснює, що саме не так із VIN", () => {
+    assert.match(collapsedText("invalid_vin")!, /17/);
+  });
+
+  test("not_a_vehicle не вдає, що щось шукали", () => {
+    assert.match(collapsedText("not_a_vehicle")!, /не про легкове авто|не існує/i);
+  });
+
+  /** Рядки йдуть у JSX як звичайний текст — markdown надрукувався б зірочками. */
+  test("у рядках немає markdown-розмітки", () => {
+    for (const status of COLLAPSED_STATUSES) {
+      assert.doesNotMatch(collapsedText(status)!, /\*\*|__|`/, `${status}: розмітка в тексті`);
+    }
+  });
+});
+
+/**
+ * Хто вирішує, розгортати панель, і хто — показувати атрибуцію. Обидва
+ * питання свідомо винесені з JSX: у компоненті їх не видно під розкладкою, а
+ * помилка в кожному тиха.
+ */
+describe("що панель показує, а що згортає", () => {
+  test("розгортається лише found", () => {
+    assert.equal(shouldShowFullPanel(report()), true);
+    for (const status of ALL_STATUSES.filter((s) => s !== "found")) {
+      assert.equal(shouldShowFullPanel(report({ status })), false, `${status} розгорнувся`);
+    }
+  });
+
+  /**
+   * 🔴 CC BY 4.0 вимагає атрибуцію до **показаних** даних. Під згорнутим
+   * рядком жодного значення з реєстру на екрані немає, тож підпис там ліцензії
+   * не виконує — він лише створює враження, ніби реєстр щось відповів.
+   */
+  test("атрибуція є там, де є показані дані реєстру, і зникає разом із ними", () => {
+    assert.equal(shouldShowAttribution(report()), true);
+    for (const status of ALL_STATUSES.filter((s) => s !== "found")) {
+      assert.equal(
+        shouldShowAttribution(report({ status })),
+        false,
+        `${status}: атрибуція без показаних даних`,
+      );
+    }
+  });
+
+  /**
+   * ⚠️ Сервер віддає `attribution` у всіх п'яти станах, тож покластися на
+   * наявність поля означало б показувати підпис рівно там, де він недоречний.
+   * Умова — `status`, а не «чи прийшов рядок».
+   */
+  test("порожня атрибуція не малюється навіть під found", () => {
+    assert.equal(shouldShowAttribution(report({ attribution: "   " })), false);
+  });
+});
+
+/**
+ * Розшук, який не відбувся, одним рядком — коли решта даних реєстру поряд є.
+ * 🔴 Скорочується подача, а не твердження: «не перевіряли» тут лишається «не
+ * перевіряли».
+ */
+describe("скорочений рядок про неперевірений розшук", () => {
+  test("не видає себе за «не в розшуку»", () => {
+    assert.doesNotMatch(WANTED_UNKNOWN_LINE, /не в розшуку(?!»)/);
+    assert.doesNotMatch(WANTED_UNKNOWN_LINE, /чист/i);
+    assert.doesNotMatch(WANTED_UNKNOWN_LINE, /перевірк[а-яіїєґ]* пройден/i);
+  });
+
+  test("прямо каже, що ми нічого не стверджуємо", () => {
+    assert.match(WANTED_UNKNOWN_LINE, /не вдалося|не стверджу/i);
+    assert.match(WANTED_UNKNOWN_LINE, /розшук/i);
+  });
+
+  test("коротший за врізку, яку він заміняє", () => {
+    assert.ok(WANTED_UNKNOWN_LINE.length < wantedText("unknown").body.length);
+  });
+
+  /** Повний текст нікуди не дівається: він потрібен там, де рядок нема на чому підвісити. */
+  test("не заміняє собою повний текст unknown", () => {
+    assert.notEqual(WANTED_UNKNOWN_LINE, wantedText("unknown").body);
+    assert.ok(wantedText("unknown").body.length > 0);
+  });
+});
+
+/**
+ * Заголовки, за якими шукають підказки. Абзац сховано — отже, видимий рядок
+ * має сам щось сказати, інакше його ніхто не відкриє.
+ */
+describe("заголовки й підписи підказок", () => {
+  test("видимі заголовки короткі й не порожні", () => {
+    for (const heading of [MISSING_DATA_HEADING, FRESHNESS_HEADING]) {
+      assert.ok(heading.length > 0);
+      assert.ok(heading.length <= 40, `«${heading}» — це вже не заголовок`);
+    }
+  });
+
+  /**
+   * 🔴 Значок «ⓘ» без підпису озвучується як «кнопка». Спільне «Докладніше» на
+   * всіх теж не годиться: у списку елементів сторінки з нього не вибрати
+   * потрібний.
+   */
+  test("підписи підказок різні й пояснюють, що буде всередині", () => {
+    const labels = [MISSING_DATA_HINT_LABEL, FRESHNESS_HINT_LABEL];
+    assert.equal(new Set(labels).size, labels.length);
+    for (const label of labels) {
+      assert.ok(label.length > 0);
+      assert.doesNotMatch(label, /^(Докладніше|Детальніше|Інфо|Підказка)\.?$/i);
+    }
+  });
+
+  /** Сам абзац лишається повним: за підказку він пішов, а не скоротився. */
+  test("текст за підказкою не втратив ні пробігу, ні ДТП, ні причини", () => {
+    assert.match(MISSING_DATA_NOTE, /пробіг/i);
+    assert.match(MISSING_DATA_NOTE, /ДТП/);
+    assert.match(MISSING_DATA_NOTE, /безкоштовн/i);
+  });
+
+  /**
+   * 🔴 Абзац не має права відсилати до блоку, якого на сторінці може не бути.
+   * «Аукціонний блок **нижче**» було правдою, поки блок малювався завжди; із
+   * задачі #974 він зникає при `no_data` — тобто майже завжди, — і відсилання
+   * вниз стало б вказівкою в порожнечу.
+   */
+  test("абзац не обіцяє аукціонного блоку, якого на сторінці може не бути", () => {
+    assert.doesNotMatch(MISSING_DATA_NOTE, /блок нижче|нижче показує/i);
   });
 });

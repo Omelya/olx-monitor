@@ -1,9 +1,6 @@
 import {
-  AlertTriangleIcon,
   CarIcon,
   CheckCircle2Icon,
-  HelpCircleIcon,
-  InfoIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   ShieldQuestionIcon,
@@ -11,19 +8,28 @@ import {
 } from "lucide-react";
 
 import { AuctionReport } from "@/components/history/auction-report";
+import { InfoHint } from "@/components/ui/tooltip";
 import type { VehicleReportRead } from "@/lib/api/types";
 import {
   actionGroupLabel,
   actionName,
   attributeRows,
+  collapsedText,
   formatRegistryDate,
+  FRESHNESS_HEADING,
+  FRESHNESS_HINT_LABEL,
   freshnessText,
   hasRegistryData,
   mismatchSummary,
+  MISSING_DATA_HEADING,
+  MISSING_DATA_HINT_LABEL,
   MISSING_DATA_NOTE,
   ownerChangesText,
   SCRAPPED_NOTE,
+  shouldShowAttribution,
+  shouldShowFullPanel,
   statusText,
+  WANTED_UNKNOWN_LINE,
   wantedText,
   type VehicleReportTone,
 } from "@/lib/listings/vehicle-report";
@@ -31,14 +37,24 @@ import {
 /**
  * «Дані про авто» — що реєстр МВС знає про VIN із цього оголошення.
  *
- * ## 🔴 Чому блок не зникає при `no_vin` і `not_found`
+ * ## 🔴 Чому порожній стан — це один рядок, а не три врізки
  *
- * Дослівно та сама засада, що в `price-benchmark.tsx` («Чому блок не зникає
- * при `unknown`»), і тут вона важить більше: порожній стан — це **головний**
- * стан. VIN є лише у 29,3 % оголошень про авто, з них валідних 87,4 %, з них
- * у реєстрі 78,9 % — хоч один запис має приблизно кожне п'яте. Чотири з п'яти
- * людей побачать саме «даних немає». Сховати блок означало б сказати «з авто
- * все гаразд» мовчанням — найгірша з можливих неправд у цій панелі.
+ * Засада з `price-benchmark.tsx` («Чому блок не зникає при `unknown`»)
+ * лишається в силі: мовчазне зникнення читалося б як «з авто все гаразд», а
+ * порожній стан тут — **головний** (VIN є лише у 29,3 % оголошень про авто, і
+ * хоч один запис у реєстрі має приблизно кожне п'яте). Порожнеча мусить
+ * лишитися названою відповіддю.
+ *
+ * ⚠️ Переглянуто інше — **скільки місця** ця відповідь займає (рішення
+ * власника продукту, задача #974). Раніше на порожньому стані панель малювала
+ * три врізки поспіль: стан звіту, розшук і аукціони, кожна з власними двома
+ * абзацами про ту саму відсутність, а під ними ще `MISSING_DATA_NOTE`,
+ * свіжість і атрибуцію — пів екрана пояснень того, чого не сталося. Тепер у
+ * цьому випадку лишається один рядок (`collapsedText`), який називає і що
+ * сталося, і чим це обернулося, а блоки, яким нема чого сказати, зникають.
+ *
+ * Рішення «розгортати чи ні» належить `shouldShowFullPanel`, а не цьому місцю:
+ * тут — тільки розкладка.
  *
  * ## 🔴 Чому `not_found` намальовано нейтральним, а не зеленим
  *
@@ -46,21 +62,38 @@ import {
  * Зелений колір, галочка чи слово «чисте» тут були б брехнею — реєстр просто
  * не знає, що було раніше. Зеленим у цій панелі світиться лише `not_wanted`
  * (а це справжня перевірка за справжнім знімком) і сам факт знахідки записів.
+ * Згорнутий рядок теж не має тону: він завжди нейтральний.
+ *
+ * ## 🔴 Чому атрибуція зникає разом із даними
+ *
+ * CC BY 4.0 вимагає атрибуцію до **показаних** даних. Під згорнутим рядком на
+ * екрані немає жодного значення з реєстру, тож підпис «Дані реєстру МВС
+ * України (CC BY 4.0)» там ліцензії не виконує — він лише створює враження,
+ * ніби реєстр щось відповів. Умова — у `shouldShowAttribution`.
  *
  * ## Порядок блоків — від найсильнішого сигналу
  *
- * Розшук → вибракування → звірка атрибутів → дії → аукціони → свіжість. Перші
+ * Розшук → вибракування → звірка атрибутів → дії → аукціони → джерело. Перші
  * два — сигнали, заради яких панель узагалі має сенс, і вони не ховаються ні в
  * списку дій, ні під згортанням.
+ *
+ * ## Що пішло за підказку, а що лишилося на екрані
+ *
+ * Довгі пояснення (`MISSING_DATA_NOTE`, тексти про свіжість) — за `InfoHint`
+ * біля власного заголовка. На екрані лишається рядок, який щось стверджує сам
+ * («Чого в цій панелі немає»), а сам абзац — на вимогу. Підказка відкривається
+ * і на hover, і на тап, і з клавіатури: чому саме так — у докстрінгу
+ * `components/ui/tooltip.tsx`.
+ *
+ * ⚠️ Врізка розшуку за підказку **не ховається** й не сховається: це
+ * найсильніший сигнал панелі, і людина, яка його не відкрила, мусить його
+ * побачити. Скорочується лише `unknown` — і лише до рядка, не до нуля.
  *
  * ## Чому аукціонний блок усередині цієї панелі, а не окремою секцією
  *
  * Він відповідає на те саме питання («що це за авто і що з ним було»), просто
  * з іншого джерела, і питання про VIN у них спільне. Окрема секція означала б
- * два заголовки «VIN продавець не вказав» поруч — тобто той самий стан,
- * названий двічі. Тому стан звіту стоїть зверху один раз, а аукціонний блок
- * (`components/history/auction-report.tsx`) іде підрозділом і говорить лише
- * про своє джерело.
+ * два заголовки про відсутній VIN поруч — той самий стан, названий двічі.
  *
  * ## Звідки текст
  *
@@ -103,17 +136,58 @@ const WANTED_ICONS: Record<VehicleReportRead["wanted"], typeof ShieldCheckIcon> 
   unknown: ShieldQuestionIcon,
 };
 
-const STATUS_ICONS: Record<VehicleReportRead["status"], typeof CarIcon> = {
-  no_vin: HelpCircleIcon,
-  invalid_vin: AlertTriangleIcon,
-  not_a_vehicle: InfoIcon,
-  not_found: HelpCircleIcon,
-  found: CheckCircle2Icon,
-};
+/**
+ * Обгортка секції — спільна для обох станів панелі.
+ *
+ * `data-status` і `data-wanted` лишаються на місці й у згорнутому вигляді:
+ * e2e-тести й скріншотери шукають панель саме за ними, а головне — згорнутий
+ * стан **теж стан**, і знати, який саме, ззовні має бути видно.
+ */
+function VehicleReportSection({
+  report,
+  collapsed,
+  children,
+}: {
+  report: VehicleReportRead;
+  collapsed: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <section
+      aria-labelledby="vehicle-report-heading"
+      className="space-y-3 rounded-xl border px-4 py-3 text-sm"
+      data-testid="vehicle-report"
+      data-status={report.status}
+      data-wanted={report.wanted}
+      data-collapsed={collapsed ? "true" : undefined}
+    >
+      <h2 id="vehicle-report-heading" className="flex items-center gap-2 font-medium">
+        <CarIcon aria-hidden className="size-4 shrink-0" />
+        Дані про авто
+      </h2>
+      {children}
+    </section>
+  );
+}
 
 export function VehicleReport({ report }: { report: VehicleReportRead }) {
+  /*
+    🔴 Чотири стани з п'яти — один рядок і нічого більше. Ні врізки розшуку
+    («перевіряти не було за чим» — це вже сказано), ні аукціонного блоку, ні
+    `MISSING_DATA_NOTE`, ні свіжості, ні атрибуції: під ними немає жодного
+    показаного значення, а отже нема чого датувати й нема чого атрибутувати.
+  */
+  if (!shouldShowFullPanel(report)) {
+    return (
+      <VehicleReportSection report={report} collapsed>
+        <p className="text-muted-foreground leading-relaxed" data-testid="vehicle-report-collapsed">
+          {collapsedText(report.status)}
+        </p>
+      </VehicleReportSection>
+    );
+  }
+
   const status = statusText(report.status);
-  const StatusIcon = STATUS_ICONS[report.status];
   const wanted = wantedText(report.wanted);
   const WantedIcon = WANTED_ICONS[report.wanted];
   const wantedTone = TONE_STYLES[wanted.tone];
@@ -123,25 +197,14 @@ export function VehicleReport({ report }: { report: VehicleReportRead }) {
   const freshness = freshnessText(report);
 
   return (
-    <section
-      aria-labelledby="vehicle-report-heading"
-      className="space-y-3 rounded-xl border px-4 py-3 text-sm"
-      data-testid="vehicle-report"
-      data-status={report.status}
-      data-wanted={report.wanted}
-    >
-      <h2 id="vehicle-report-heading" className="flex items-center gap-2 font-medium">
-        <CarIcon aria-hidden className="size-4 shrink-0" />
-        Дані про авто
-      </h2>
-
+    <VehicleReportSection report={report} collapsed={false}>
       {/*
-        Стан звіту — перший рядок і для `found`, і для чотирьох станів «даних
-        немає». Кожен із них — названа відповідь, тому текст тут завжди є.
+        Стан звіту. У розгорнутій панелі він завжди `found`, тож значок один —
+        решта чотирьох станів сюди вже не доходить.
       */}
       <div>
         <p className={`flex items-center gap-2 font-medium ${TONE_STYLES[status.tone].headline}`}>
-          <StatusIcon aria-hidden className="size-4 shrink-0" />
+          <CheckCircle2Icon aria-hidden className="size-4 shrink-0" />
           {status.headline}
         </p>
         <p className="text-muted-foreground mt-1.5 leading-relaxed">{status.body}</p>
@@ -154,17 +217,27 @@ export function VehicleReport({ report }: { report: VehicleReportRead }) {
 
       {/*
         🔴 Розшук — найсильніший сигнал усієї панелі, тому він іде одразу під
-        станом, а не в кінці списку. `unknown` тут свій текст і свій сірий тон:
-        зрівняти його з `not_wanted` означало б дати обіцянку, якої ми не
-        давали.
+        станом, а не в кінці списку, і за підказку не ховається.
+
+        ⚠️ `unknown` тут — один рядок замість врізки: коли решта даних реєстру
+        поряд є, пів екрана під «ми не перевіряли» забирає місце в того, що ми
+        таки перевірили. Твердження від цього не слабшає — воно те саме, і
+        зрівняти його з `not_wanted` так само не можна.
       */}
-      <div className={`rounded-lg border px-3 py-2 ${wantedTone.box}`}>
-        <p className={`flex items-center gap-2 font-medium ${wantedTone.headline}`}>
-          <WantedIcon aria-hidden className="size-4 shrink-0" />
-          {wanted.headline}
+      {report.wanted === "unknown" ? (
+        <p className="text-muted-foreground flex items-start gap-2 leading-relaxed">
+          <ShieldQuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+          {WANTED_UNKNOWN_LINE}
         </p>
-        <p className="text-muted-foreground mt-1 leading-relaxed">{wanted.body}</p>
-      </div>
+      ) : (
+        <div className={`rounded-lg border px-3 py-2 ${wantedTone.box}`}>
+          <p className={`flex items-center gap-2 font-medium ${wantedTone.headline}`}>
+            <WantedIcon aria-hidden className="size-4 shrink-0" />
+            {wanted.headline}
+          </p>
+          <p className="text-muted-foreground mt-1 leading-relaxed">{wanted.body}</p>
+        </div>
+      )}
 
       {/* ⚠️ Вибракування — другий за силою негативний сигнал, окремою врізкою. */}
       {report.scrapped ? (
@@ -256,31 +329,46 @@ export function VehicleReport({ report }: { report: VehicleReportRead }) {
 
       {/*
         Аукціонний блок — те саме авто з іншого джерела (Copart/IAAI через
-        bidfax). 🔴 Не зникає в жодному стані, і його порожнеча — найслабша в
-        панелі: сховище наповнюється поштучно, тож «лота немає» не означає
-        нічого. Фото в ньому немає взагалі — лише текст і посилання.
+        bidfax). 🔴 Зникає цілком, коли лоту немає: прямий наказ власника
+        продукту (#974). Чому це не стає мовчазним «усе гаразд» — у докстрінгу
+        `shouldShowAuctionBlock` у `lib/listings/auction-report.ts`.
       */}
       <AuctionReport report={report.auction} />
 
       {/*
-        🔴 Критерій 6: панель чесно каже, чого в ній немає. Прочерків під
-        пробігом і ДТП немає навмисно — порожнє поле прочиталося б як «ще
-        вантажиться», а полів під них у контракті не заведено взагалі.
+        🔴 Критерій 6: панель чесно каже, чого в ній немає — але тепер рядком, а
+        не абзацом. Заголовок лишається на екрані, пояснення — за підказкою.
+        Прочерків під пробігом і ДТП немає навмисно: порожнє поле прочиталося б
+        як «ще вантажиться», а полів під них у контракті не заведено взагалі.
       */}
-      <p className="text-muted-foreground border-t pt-3 text-xs leading-relaxed">
-        {MISSING_DATA_NOTE}
-      </p>
+      <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t pt-3 text-xs">
+        <span className="inline-flex items-center gap-1.5">
+          {MISSING_DATA_HEADING}
+          <InfoHint label={MISSING_DATA_HINT_LABEL}>{MISSING_DATA_NOTE}</InfoHint>
+        </span>
 
-      {/*
-        Свіжість і атрибуція. Текст атрибуції береться з відповіді дослівно —
-        цього вимагає CC BY 4.0, і вигадувати своє формулювання не можна.
-      */}
-      <div className="text-muted-foreground space-y-1 text-xs leading-relaxed">
-        {freshness.map((line) => (
-          <p key={line}>{line}</p>
-        ))}
-        <p>{report.attribution}</p>
+        {/*
+          Свіжість і атрибуція — тільки там, де реєстр справді щось показав.
+          Текст атрибуції береться з відповіді дослівно: цього вимагає CC BY
+          4.0, і вигадувати своє формулювання не можна.
+        */}
+        {freshness.length > 0 ? (
+          <span className="inline-flex items-center gap-1.5">
+            {FRESHNESS_HEADING}
+            <InfoHint label={FRESHNESS_HINT_LABEL}>
+              <span className="block space-y-1">
+                {freshness.map((line) => (
+                  <span key={line} className="block">
+                    {line}
+                  </span>
+                ))}
+              </span>
+            </InfoHint>
+          </span>
+        ) : null}
+
+        {shouldShowAttribution(report) ? <span>{report.attribution}</span> : null}
       </div>
-    </section>
+    </VehicleReportSection>
   );
 }
