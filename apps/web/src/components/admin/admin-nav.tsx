@@ -1,12 +1,19 @@
 "use client";
 
-import { ClipboardListIcon, GaugeIcon, ShieldAlertIcon, UsersIcon } from "lucide-react";
+import {
+  ClipboardListIcon,
+  GaugeIcon,
+  RadioTowerIcon,
+  ShieldAlertIcon,
+  UsersIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import {
   ADMIN_AUDIT_ROUTE,
   ADMIN_ROUTE,
+  ADMIN_SOURCES_ROUTE,
   ADMIN_SUSPICIOUS_ROUTE,
   ADMIN_USERS_ROUTE,
 } from "@/lib/routes";
@@ -19,7 +26,7 @@ import { cn } from "@/lib/utils";
  *
  * Окрема смуга під шапкою, а не пункти в самій шапці: у шапці запас ширини
  * від'ємний уже на п'яти розділах застосунку (див. `header-nav.tsx`), і
- * чотири адмінські туди не влізли б ні за яких налаштувань. Розділення
+ * п'ять адмінських туди не влізли б ні за яких налаштувань. Розділення
  * доречне й по суті — це два різні рівні навігації: шапка веде по сервісу,
  * ця смуга — усередині адмінки.
  *
@@ -32,6 +39,7 @@ const SECTIONS: { href: string; label: string; icon: typeof GaugeIcon; exact?: b
   { href: ADMIN_USERS_ROUTE, label: "Користувачі", icon: UsersIcon },
   { href: ADMIN_SUSPICIOUS_ROUTE, label: "Підозрілі", icon: ShieldAlertIcon },
   { href: ADMIN_AUDIT_ROUTE, label: "Журнал дій", icon: ClipboardListIcon },
+  { href: ADMIN_SOURCES_ROUTE, label: "Джерела", icon: RadioTowerIcon },
 ];
 
 export function AdminNav() {

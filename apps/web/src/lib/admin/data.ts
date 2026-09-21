@@ -5,6 +5,7 @@ import type {
   AdminAuditPage,
   AdminUserCard,
   AdminUserPage,
+  SourcesStatus,
   SuspiciousPageRead,
 } from "@/lib/api/types";
 
@@ -83,4 +84,15 @@ export function listSuspicious(
       params: { query: { window_hours: windowHours, limit: SUSPICIOUS_PAGE_SIZE, offset } },
     }),
   );
+}
+
+/**
+ * Стан джерел збору: що діє зараз і звідки це взялося.
+ *
+ * Читати може модератор — це той самий клас даних, що дашборд навантаження
+ * («що зараз із сервісом»). Перемикає тільки суперадмін, і це вже мутація
+ * (`sources-actions.ts`).
+ */
+export function readSources(): Promise<ApiResult<SourcesStatus>> {
+  return apiQuery((client) => client.GET("/admin/sources"));
 }

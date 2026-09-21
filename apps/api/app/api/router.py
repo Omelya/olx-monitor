@@ -6,6 +6,7 @@ from app.api.routes import (
     admin,
     admin_content,
     admin_overview,
+    admin_sources,
     admin_suspicious,
     admin_users,
     auth,
@@ -52,3 +53,7 @@ api_router.include_router(admin_suspicious.router)
 # між ним і рештою адмінки має бути видна з переліку (див. докстрінг
 # `admin_content.py`).
 api_router.include_router(admin_content.router)
+# Поза групою «про користувачів»: єдиний адмінський модуль, що змінює не
+# чийсь акаунт, а поведінку самого сервісу — рантайм-перемикачі джерел
+# збору (див. докстрінг `admin_sources.py`).
+api_router.include_router(admin_sources.router)

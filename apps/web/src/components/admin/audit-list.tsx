@@ -84,7 +84,14 @@ export function AuditList({
 
             <p className="text-muted-foreground text-xs">
               <span className="text-foreground">{entry.actor_email}</span> ({entry.actor_role})
-              {showTarget ? (
+              {/*
+                🔴 Три різні стани, а не два. Раніше тут їх було два, і дія
+                **без цілі взагалі** (перемикання джерела — вона про сервіс, а
+                не про людину) малювалася як «акаунт видалено»: журнал
+                стверджував, що хтось когось видалив, хоча нікого не чіпали.
+                Тому порожня ціль тепер не домальовує стрілку зовсім.
+              */}
+              {showTarget && (entry.target_user_id ?? entry.target_user_email ?? null) !== null ? (
                 <>
                   {" → "}
                   {entry.target_user_id !== null && entry.target_user_id !== undefined ? (
@@ -95,10 +102,9 @@ export function AuditList({
                       {entry.target_user_email ?? `#${entry.target_user_id}`}
                     </Link>
                   ) : (
-                    // Акаунта вже немає — пошта в рядку лишилася, вести нікуди.
-                    <span className="text-foreground">
-                      {entry.target_user_email ?? "акаунт видалено"}
-                    </span>
+                    // Акаунта вже немає, але пошта в рядку лишилася: журнал
+                    // переживає видалення, вести лише нікуди.
+                    <span className="text-foreground">{entry.target_user_email}</span>
                   )}
                 </>
               ) : null}

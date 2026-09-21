@@ -15,7 +15,13 @@
    якого забирає з собою OLX, — це не страховка, а друга точка відмови, тобто
    погіршення того, заради чого М10 узагалі є.
 
-Точка, яку всі три тести смикають, — `_run_poll` (`app/tasks/polling.py`):
+4. **Прапорець живе в БД, а оточення — лише дефолт.** Вимикач мусить діяти
+   без редеплою, інакше «одним прапорцем» насправді означає «одним деплоєм».
+   Тут перевіряється саме пріоритет: рядок у `runtime_settings` перекриває
+   `AUTORIA_ENABLED` в обидва боки, а порожня таблиця лишає поведінку рівно
+   такою, якою вона була до появи цієї таблиці.
+
+Точка, яку всі тести смикають, — `_run_poll` (`app/tasks/polling.py`):
 єдине місце в проєкті, де вибирається джерело. Навмисно не `_poll` — той тягне
 за собою лок, слот і бекоф на Redis, а предмет цього файлу до координації
 стосунку не має.
@@ -27,18 +33,27 @@ HTML із фікстур задачі #816 і підставним трансп�
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Filter, Listing, ListingSource, Notification, PollRun
+from app.models import (
+    RUNTIME_AUTORIA_ENABLED,
+    Filter,
+    Listing,
+    ListingSource,
+    Notification,
+    PollRun,
+    RuntimeSetting,
+)
+from app.services import runtime_settings
 from app.services.polling import PollStatus
-from app.tasks.polling import _run_poll
+from app.tasks.polling import _autoria_enabled, _run_poll
 from tests.autoria.conftest import load_feed
 from tests.test_polling import (
     FakeOlx,
@@ -59,6 +74,25 @@ def used_cars_feed() -> str:
     рівнем вище.
     """
     return load_feed("feed-used-cars")
+
+
+@pytest.fixture(autouse=True)
+def _clean_flag_cache() -> Iterator[None]:
+    """Забути закешований прапорець до й після кожного тесту.
+
+    🔴 **Без цього тести цього файлу труїли б один одного.**
+    `app/services/runtime_settings.py` тримає значення 30 секунд у пам'яті
+    процесу — строк, який весь набір проходить не один раз. Тест, що ввімкнув
+    джерело рядком у базі, лишав би по собі закешоване `"true"`, і наступний,
+    який чекає на дефолт, отримав би чуже значення; впало б при цьому
+    щось третє, і не завжди.
+
+    `autouse`, а не виклик у кожному тесті: пам'ятати про кеш мусить файл, а не
+    людина, яка допише сюди наступний тест.
+    """
+    runtime_settings.invalidate()
+    yield
+    runtime_settings.invalidate()
 
 
 class ExplodingAutoRia:
@@ -341,3 +375,210 @@ async def test_broken_second_source_does_not_escape_the_task(
     result = await _run_poll(instance.id)
 
     assert result.status is PollStatus.OK
+
+
+# ─────────── 4. прапорець у БД перекриває оточення, а не навпаки ───────────
+
+
+async def _store_flag(session: AsyncSession, *, value: str) -> None:
+    """Покласти в `runtime_settings` сире значення, як його бачить БД.
+
+    Саме рядком, а не через `set_bool()`: половина тестів нижче перевіряє, що
+    робиться з **чужим** вмістом колонки (порожнім, написаним великими
+    літерами, зіпсованим), а `set_bool()` пише лише `"true"`/`"false"` і такі
+    значення просто не вміє створити.
+    """
+    session.add(RuntimeSetting(key=RUNTIME_AUTORIA_ENABLED, value=value))
+    await session.flush()
+    runtime_settings.invalidate()
+
+
+async def test_empty_table_keeps_the_env_value(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, task_env: Callable[[FakeOlx], None]
+) -> None:
+    """Порожня таблиця — поведінка рівно така, як до появи таблиці.
+
+    🔴 Це головна властивість усієї затії, а не окремий випадок. Прапорець у БД
+    мав сенс лише тоді, коли його поява нічого не міняє на середовищах, де ним
+    не користувалися: інакше міграція сама по собі стала б зміною поведінки
+    сервісу, причому мовчазною.
+    """
+    _, olx = await _olx_filter(db_session, "empty-table@example.com")
+    task_env(olx)
+
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", False)
+    assert await _autoria_enabled() is False
+
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+    runtime_settings.invalidate()
+    assert await _autoria_enabled() is True
+
+
+@pytest.mark.parametrize(
+    ("stored", "env_default", "expected"),
+    [
+        ("true", False, True),
+        ("false", True, False),
+        ("TRUE", False, True),
+        ("  false  ", True, False),
+        ("1", False, True),
+        ("0", True, False),
+    ],
+)
+async def test_database_row_overrides_the_env(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+    stored: str,
+    env_default: bool,
+    expected: bool,
+) -> None:
+    """Рядок у таблиці вирішує — і в обидва боки, не лише «ввімкнути».
+
+    Вимкнути те, що ввімкнене оточенням, — саме той випадок, заради якого
+    перемикач і заводився: джерело починає збоїти о третій ночі, і зупинити
+    його має бути можна без збирання образу.
+
+    Регістр і пробіли теж тут: у цю колонку заглядають і правлять руками через
+    `psql`, і `"TRUE"`, набране людиною, не має означати «не розпізнано».
+    """
+    _, olx = await _olx_filter(db_session, f"override-{stored.strip()}-{env_default}@example.com")
+    task_env(olx)
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", env_default)
+    await _store_flag(db_session, value=stored)
+
+    assert await _autoria_enabled() is expected
+
+
+@pytest.mark.parametrize("junk", ["maybe", "", "  ", "yes-please", "2"])
+async def test_unparsable_value_falls_back_to_the_env(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+    junk: str,
+) -> None:
+    """Зіпсоване значення — це «рядка немає», а не «вимкнено».
+
+    Різниця практична, а не формальна. Звести нерозпізнане до `False` означало
+    б, що одруківка в `psql` тихо вимикає джерело й виглядає при цьому як
+    свідоме рішення адміністратора. Повернення до дефолта з оточення лишає
+    поведінку тією, яку хтось справді налаштовував.
+    """
+    _, olx = await _olx_filter(db_session, f"junk-{junk.strip() or 'blank'}@example.com")
+    task_env(olx)
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+    await _store_flag(db_session, value=junk)
+
+    assert await _autoria_enabled() is True
+
+
+async def test_database_flag_actually_stops_the_second_source(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, task_env: Callable[[FakeOlx], None]
+) -> None:
+    """Наскрізний доказ: `false` у базі при `AUTORIA_ENABLED=true` — жодного клієнта.
+
+    Тести вище перевіряють значення, цей — наслідок. `ExplodingAutoRia` падає в
+    конструкторі, тож пройти повз нього можна лише тоді, коли прапорець із бази
+    справді дочитали **до** створення клієнта. Саме цю послідовність і вимагає
+    критерій М10 від вимкненого джерела.
+    """
+    instance, olx = await _olx_filter(db_session, "db-off@example.com")
+    task_env(olx)
+    built: list[int] = []
+
+    def spy(*_: Any, **__: Any) -> Any:
+        # 🔴 Лічильник, а не `ExplodingAutoRia`. Виняток із конструктора тут не
+        # годиться: `_run_second_source` ловить `except Exception` найширшим —
+        # саме для цього він і стоїть, — тож AssertionError із фейкового
+        # клієнта був би мовчки проковтнутий, і тест лишився б зеленим на
+        # реалізації, яка прапорець з бази взагалі не читає. Перевірений
+        # мутацією: із читанням через `settings.autoria_enabled` цей тест падає.
+        built.append(1)
+        raise AssertionError("не має створюватись")
+
+    monkeypatch.setattr("app.tasks.polling.AutoRiaClient", spy)
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+    await _store_flag(db_session, value="false")
+
+    result = await _run_poll(instance.id)
+
+    assert built == [], "прапорець з бази прочитали після створення клієнта — або не прочитали"
+    assert result.status is PollStatus.OK
+    sources = list(await db_session.scalars(select(Listing.source)))
+    assert sources == [ListingSource.OLX]
+
+
+async def test_database_flag_actually_starts_the_second_source(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+    used_cars_feed: str,
+) -> None:
+    """Дзеркальний випадок: `true` у базі при `AUTORIA_ENABLED=false` — джерело працює.
+
+    Без цього тесту попередній був би задоволений реалізацією, яка просто
+    ніколи не вмикає друге джерело.
+    """
+    instance, olx = await _olx_filter(db_session, "db-on@example.com")
+    task_env(olx)
+    monkeypatch.setattr("app.tasks.polling.AutoRiaClient", _autoria_serving(used_cars_feed))
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", False)
+    await _store_flag(db_session, value="true")
+
+    await _run_poll(instance.id)
+
+    sources = list(await db_session.scalars(select(Listing.source)))
+    assert sources.count(ListingSource.AUTO_RIA) == 3
+
+
+async def test_unreadable_database_falls_back_to_the_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Прапорець недочитався — беремо оточення, а не валимо прохід.
+
+    🔴 Це та сама заборона, що й для самого другого джерела, тільки на рівень
+    вище. Виняток, випущений з `_autoria_enabled`, дійшов би до `_poll`, а той
+    поставив би на бекоф **весь фільтр** — тобто недоступна таблиця прапорців
+    зупинила б походи в OLX. Зламане читання налаштування не має права зупиняти
+    збір даних.
+    """
+
+    def explode() -> Any:
+        raise RuntimeError("база недоступна")
+
+    monkeypatch.setattr("app.tasks.polling.session_factory", explode)
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", False)
+    assert await _autoria_enabled() is False
+
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+    assert await _autoria_enabled() is True
+
+
+async def test_value_is_cached_for_a_short_while(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, task_env: Callable[[FakeOlx], None]
+) -> None:
+    """Кеш існує — і він короткий, а не на час життя процесу.
+
+    Обидві половини важливі. Перша: повторне читання не ходить у базу, інакше
+    кеш не кеш. Друга, і головна: після `invalidate()` значення перечитується —
+    саме це й відрізняє «перемикач діє за пів хвилини» від «перемикач діє з
+    наступного перезапуску воркера», тобто від того, від чого ми тікали.
+    """
+    _, olx = await _olx_filter(db_session, "cache@example.com")
+    task_env(olx)
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", False)
+    await _store_flag(db_session, value="true")
+
+    assert await _autoria_enabled() is True
+
+    # Значення в базі поїхало, а кеш ще тримає старе — і це не баг.
+    await db_session.execute(
+        update(RuntimeSetting)
+        .where(RuntimeSetting.key == RUNTIME_AUTORIA_ENABLED)
+        .values(value="false")
+    )
+    await db_session.flush()
+    assert await _autoria_enabled() is True
+
+    runtime_settings.invalidate()
+    assert await _autoria_enabled() is False

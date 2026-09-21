@@ -54,6 +54,12 @@ from app.models.notification_delivery import NotificationDelivery
 from app.models.poll_run import PollRun
 from app.models.price_aggregate import PriceAggregate
 from app.models.registry_import import REGISTRY_STOLEN_VEHICLES, RegistryImport
+from app.models.runtime_setting import (
+    RUNTIME_AUTORIA_ENABLED,
+    RUNTIME_SETTING_KEY_MAX_LENGTH,
+    RUNTIME_SETTING_VALUE_MAX_LENGTH,
+    RuntimeSetting,
+)
 from app.models.stolen_vehicle import StolenVehicle
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
@@ -70,6 +76,9 @@ __all__ = [
     "REGISTRY_STOLEN_VEHICLES",
     "REMOVED_GRACE_PERIOD",
     "REMOVED_GRACE_PERIOD_SECONDS",
+    "RUNTIME_AUTORIA_ENABLED",
+    "RUNTIME_SETTING_KEY_MAX_LENGTH",
+    "RUNTIME_SETTING_VALUE_MAX_LENGTH",
     "SEED_OPER_CODES",
     "SOURCE_URL_MAX_LENGTH",
     "USER_AGENT_MAX_LENGTH",
@@ -102,6 +111,7 @@ __all__ = [
     "PollRunStatus",
     "PriceAggregate",
     "RegistryImport",
+    "RuntimeSetting",
     "StolenVehicle",
     "TelegramAccount",
     "User",

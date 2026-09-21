@@ -108,6 +108,8 @@ export type AdminAuditPage = components["schemas"]["AdminAuditPage"];
 export type AdminAuditRead = components["schemas"]["AdminAuditRead"];
 /** Закритий словник дій журналу — на ньому будуються повні `Record<…>` підписів. */
 export type AdminAction = components["schemas"]["AdminAction"];
+export type SourcesStatus = components["schemas"]["SourcesStatus"];
+export type SourceToggle = components["schemas"]["SourceToggle"];
 export type SuspiciousPageRead = components["schemas"]["SuspiciousPageRead"];
 export type SuspiciousAccountRead = components["schemas"]["SuspiciousAccountRead"];
 export type SuspiciousSignalRead = components["schemas"]["SuspiciousSignalRead"];

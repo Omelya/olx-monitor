@@ -33,6 +33,11 @@ export const ADMIN_ROUTE = "/admin";
 export const ADMIN_USERS_ROUTE = "/admin/users";
 export const ADMIN_SUSPICIOUS_ROUTE = "/admin/suspicious";
 export const ADMIN_AUDIT_ROUTE = "/admin/audit";
+/**
+ * Джерела збору оголошень — єдиний розділ адмінки, що міняє не чийсь акаунт, а
+ * поведінку самого сервісу.
+ */
+export const ADMIN_SOURCES_ROUTE = "/admin/sources";
 
 /**
  * Картка одного користувача в адмінці.
