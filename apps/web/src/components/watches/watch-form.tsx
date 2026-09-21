@@ -161,7 +161,7 @@ export function WatchForm() {
             name="check_interval_seconds"
             label="Як часто перевіряти"
             options={INTERVAL_OPTIONS}
-            description="Кожна перевірка — окремий запит в OLX, тому періоди фіксовані."
+            hint="Періоди фіксовані: кожна перевірка — це окреме звернення до OLX, і ходимо ми туди обережно."
           />
         </FieldGroup>
 

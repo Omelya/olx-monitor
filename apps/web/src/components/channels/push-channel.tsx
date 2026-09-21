@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { InfoHint } from "@/components/ui/tooltip";
 import type { NotificationChannelRead } from "@/lib/api/types";
 import { BRAND } from "@/lib/brand";
 import {
@@ -26,6 +27,7 @@ import {
   subscribeWebPushAction,
   unsubscribeWebPushAction,
 } from "@/lib/channels/actions";
+import { PUSH_IS_TEASER_HINT_LABEL, PUSH_IS_TEASER_NOTE } from "@/lib/channels/what-arrives";
 import {
   checkPushSupport,
   describeEndpoint,
@@ -216,19 +218,21 @@ export function PushChannel({
   return (
     <section className="bg-card space-y-4 rounded-xl border p-4">
       <div className="space-y-1">
-        <h2 className="flex flex-wrap items-center gap-2 leading-snug font-medium">
-          <BellIcon aria-hidden className="size-4" />
-          Сповіщення в браузері
-          {thisDevice ? (
-            <Badge variant={thisDevice.is_active ? "secondary" : "destructive"}>
-              {thisDevice.is_active ? "Увімкнено тут" : "Вимкнено"}
-            </Badge>
-          ) : null}
-        </h2>
+        {/* Підказка поза `h2` — інакше вона потрапляє в доступне ім'я заголовка. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="flex flex-wrap items-center gap-2 leading-snug font-medium">
+            <BellIcon aria-hidden className="size-4" />
+            Сповіщення в браузері
+            {thisDevice ? (
+              <Badge variant={thisDevice.is_active ? "secondary" : "destructive"}>
+                {thisDevice.is_active ? "Увімкнено тут" : "Вимкнено"}
+              </Badge>
+            ) : null}
+          </h2>
+          <InfoHint label={PUSH_IS_TEASER_HINT_LABEL}>{PUSH_IS_TEASER_NOTE}</InfoHint>
+        </div>
         <p className="text-muted-foreground text-sm">
-          Короткий сигнал на цьому пристрої — навіть коли вкладка закрита: є новинка, ось ціна, ось
-          посилання. Це анонс, а не повний опис: продавця, дату публікації й текст оголошення
-          показують пошта й Telegram, бо в системне сповіщення вони не вміщуються.
+          Короткий сигнал на цьому пристрої — навіть коли вкладка закрита.
         </p>
       </div>
 
@@ -300,9 +304,9 @@ function Body({
     return (
       <div className="space-y-3">
         <p className="bg-destructive/5 text-muted-foreground rounded-lg px-3 py-2 text-xs leading-relaxed">
-          Push-сервіс більше не приймає цю підписку, тому канал вимкнено. Так буває, коли браузер
-          почистив дані сайту або систему перевстановили — це нормально. Натисніть «Підписатися
-          заново», і сповіщення повернуться.
+          Браузер більше не приймає сповіщення на цьому пристрої, тому канал вимкнено. Так буває,
+          коли почистили дані сайту або перевстановили систему. Натисніть «Підписатися заново», і
+          сповіщення повернуться.
         </p>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => onEnable({ fresh: true })} disabled={pending}>
@@ -402,29 +406,30 @@ function PermissionDenied() {
       <p className="flex items-center gap-2 text-sm font-medium">
         <LockIcon aria-hidden className="size-4 shrink-0" />
         Браузер заблокував сповіщення для цього сайту
+        {/*
+          Шляхи в налаштуваннях — під підказкою, а сам факт блокування й те, що
+          робити далі, — на видноті. Три браузери по рядку кожен розпиналися на
+          пів картки заради однієї людини, якій потрібен саме її рядок.
+        */}
+        <InfoHint label="Де саме це вмикається в браузері">
+          <ul className="list-disc space-y-1 pl-4">
+            <li>
+              <b>Chrome, Edge:</b> значок <SettingsIcon aria-hidden className="inline size-3" /> або
+              замок ліворуч від адреси → «Сповіщення» → «Дозволити».
+            </li>
+            <li>
+              <b>Firefox:</b> замок ліворуч від адреси → «Заблоковано: сповіщення» → прибрати
+              блокування.
+            </li>
+            <li>
+              <b>Safari:</b> Налаштування → Сайти → Сповіщення → знайти цей сайт.
+            </li>
+          </ul>
+        </InfoHint>
       </p>
       <p className="text-muted-foreground text-xs leading-relaxed">
-        Запит більше не з&apos;явиться — це рішення браузер запам&apos;ятав. Увімкнути назад можна
-        лише в його налаштуваннях:
-      </p>
-      <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-xs leading-relaxed">
-        <li>
-          <b className="text-foreground">Chrome, Edge:</b> значок{" "}
-          <SettingsIcon aria-hidden className="inline size-3" /> або замок ліворуч від адреси →
-          «Сповіщення» → «Дозволити».
-        </li>
-        <li>
-          <b className="text-foreground">Firefox:</b> замок ліворуч від адреси → «Заблоковано:
-          сповіщення» → прибрати блокування.
-        </li>
-        <li>
-          <b className="text-foreground">Safari:</b> Налаштування → Сайти → Сповіщення → знайти цей
-          сайт.
-        </li>
-      </ul>
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        Після цього поверніться сюди й оновіть сторінку. Поки що сповіщення можна отримувати в
-        Telegram або на пошту.
+        Запит більше не з&apos;явиться — дозвіл треба повернути в налаштуваннях самого браузера, а
+        тоді оновити сторінку. Поки що сповіщення можна отримувати в Telegram або на пошту.
       </p>
     </div>
   );
@@ -465,7 +470,7 @@ function Unavailable({ reason }: { reason: PushUnsupportedReason }) {
           Сторінка відкрита без HTTPS
         </p>
         <p className="text-muted-foreground text-xs leading-relaxed">
-          Браузери дозволяють push лише на захищеному з&apos;єднанні. Відкрийте сайт за
+          Браузери дозволяють сповіщення лише на захищеному з&apos;єднанні. Відкрийте сайт за
           <code className="bg-muted mx-1 rounded px-1 py-0.5">https://</code>— і кнопка
           з&apos;явиться.
         </p>
@@ -477,7 +482,7 @@ function Unavailable({ reason }: { reason: PushUnsupportedReason }) {
     <div className="space-y-2 rounded-lg border border-dashed px-3 py-3">
       <p className="flex items-center gap-2 text-sm font-medium">
         <BellOffIcon aria-hidden className="size-4 shrink-0" />
-        Цей браузер не вміє push-сповіщень
+        Цей браузер не вміє показувати сповіщення
       </p>
       <p className="text-muted-foreground text-xs leading-relaxed">
         Спробуйте свіжу версію Chrome, Firefox, Edge або Safari — або отримуйте сповіщення в
@@ -499,13 +504,24 @@ function NotConfiguredNote() {
     <div className="space-y-2 rounded-lg border border-dashed px-3 py-3">
       <p className="flex items-center gap-2 text-sm font-medium">
         <BellOffIcon aria-hidden className="size-4 shrink-0" />
-        Push зараз недоступний
+        Сповіщення в браузері недоступні
       </p>
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        Сервер не віддав ключ для підписки — найчастіше це означає, що сервіс запущено без ключів
-        VAPID. Якщо сервер ваш: згенеруйте пару командою{" "}
-        <code className="bg-muted rounded px-1 py-0.5">make vapid-keys</code>, покладіть її в{" "}
-        <code className="bg-muted rounded px-1 py-0.5">.env</code> і перезапустіть API.
+      {/*
+        Інструкція для того, хто тримає сервер, — під підказкою: звичайний
+        користувач нічого з нею зробити не може, а `make vapid-keys` і `.env`
+        на сторінці сповіщень читаються як поломка сервісу. На видноті
+        лишається те, що стосується всіх: тут не працює, беріть інший канал.
+      */}
+      <p className="text-muted-foreground flex items-start gap-1.5 text-xs leading-relaxed">
+        <span>
+          Сповіщення в браузері зараз увімкнути не вдасться — скористайтеся Telegram або поштою.
+        </span>
+        <InfoHint label="Чому сповіщення в браузері недоступні" className="mt-0.5">
+          Сервер не віддав ключ для підписки — найчастіше це означає, що сервіс запущено без ключів
+          VAPID. Якщо сервер ваш: згенеруйте пару командою{" "}
+          <code className="bg-muted rounded px-1 py-0.5">make vapid-keys</code>, покладіть її в{" "}
+          <code className="bg-muted rounded px-1 py-0.5">.env</code> і перезапустіть API.
+        </InfoHint>
       </p>
     </div>
   );

@@ -6,7 +6,6 @@ import { EmailVerification } from "@/components/account/email-verification";
 import { PlanSummary } from "@/components/account/plan-summary";
 import { SettingsSection } from "@/components/account/settings-section";
 import { TwoFactor } from "@/components/account/two-factor";
-import { InfoNote } from "@/components/info-note";
 import { readMe } from "@/lib/auth/me";
 import { readMfaStatus } from "@/lib/auth/mfa";
 import { pageTitle } from "@/lib/brand";
@@ -53,7 +52,6 @@ export default async function SettingsPage() {
     <div className="space-y-6">
       <div className="space-y-1">
         <h1 className="font-heading text-2xl font-semibold tracking-tight">Налаштування</h1>
-        <p className="text-muted-foreground text-sm">Обліковий запис і доступ до нього.</p>
       </div>
 
       <SettingsSection
@@ -82,7 +80,8 @@ export default async function SettingsPage() {
 
       <SettingsSection
         title="Пароль"
-        description="Зміна пароля розлогінює всі інші пристрої — цей лишається в сесії."
+        description="Зміна пароля виходить з акаунта на всіх інших пристроях — цей лишається."
+        hint="Саме тому зміна пароля — те, що варто зробити, якщо ви підозрюєте, що його хтось дізнався: усі інші входи, зокрема й ті, які ви не можете закрити самі, одразу перестають діяти — і в браузерах, і в застосунку на телефоні."
       >
         <ChangePasswordForm />
       </SettingsSection>
@@ -93,12 +92,6 @@ export default async function SettingsPage() {
       >
         <TwoFactor status={mfaStatus} email={email} />
       </SettingsSection>
-
-      <InfoNote>
-        Якщо ви підозрюєте, що пароль хтось дізнався, змініть його: усі токени, видані раніше,
-        одразу перестають працювати — і в браузерах, і в застосунку на телефоні. Це стосується й тих
-        сесій, які ви не можете закрити самі.
-      </InfoNote>
 
       <SettingsSection
         tone="danger"

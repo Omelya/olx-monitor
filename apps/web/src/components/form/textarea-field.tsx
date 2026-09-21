@@ -3,10 +3,11 @@
 import { useId, type ComponentProps, type ReactNode } from "react";
 import { useFormContext } from "react-hook-form";
 
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
+import { FieldLabelWithHint } from "./field-label-hint";
 import { fieldErrorMessage } from "./field-error-message";
 
 /**
@@ -24,12 +25,15 @@ export function TextareaField({
   name,
   label,
   description,
+  hint,
   className,
   ...textareaProps
 }: Omit<ComponentProps<typeof Textarea>, "name"> & {
   name: string;
   label: string;
   description?: ReactNode;
+  /** Довге пояснення під значком «ⓘ» біля підпису (`FieldLabelWithHint`). */
+  hint?: ReactNode;
 }) {
   const { register, formState } = useFormContext();
   const error = fieldErrorMessage(formState.errors, name);
@@ -39,7 +43,7 @@ export function TextareaField({
 
   return (
     <Field data-invalid={error ? true : undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldLabelWithHint htmlFor={id} label={label} hint={hint} />
       <Textarea
         id={id}
         aria-invalid={error ? true : undefined}

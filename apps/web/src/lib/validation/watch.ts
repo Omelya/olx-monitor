@@ -86,7 +86,7 @@ export const watchFormSchema = z
   // навмисно прив'язана до `notify_price` — до першого прапорця групи: так
   // вона показується поруч із тим, що треба виправити, а не банером угорі.
   .refine((values) => values.notify_price || values.notify_content || values.notify_removed, {
-    message: "Оберіть хоча б одну подію — інакше стеження мовчатиме про все",
+    message: "Оберіть хоча б один пункт — інакше стеження мовчатиме про все",
     path: ["notify_price"],
   });
 

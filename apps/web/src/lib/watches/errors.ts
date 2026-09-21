@@ -179,7 +179,7 @@ export function watchErrorCopy(failure: WatchFailureInput): WatchErrorCopy {
     case "watch_no_notifications":
       return {
         tone: "form",
-        message: "Оберіть хоча б одну подію, про яку сповіщати.",
+        message: "Оберіть хоча б один пункт, про який сповіщати.",
         hint: "Стеження, яке мовчить про все, не мало б сенсу.",
       };
     case "watch_deleted":

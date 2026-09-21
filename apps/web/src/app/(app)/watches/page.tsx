@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 import { ApiErrorState } from "@/components/api-error-state";
-import { InfoNote } from "@/components/info-note";
+import { InfoHint } from "@/components/ui/tooltip";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
 import { WatchCard } from "@/components/watches/watch-card";
 import { WatchForm } from "@/components/watches/watch-form";
@@ -59,7 +59,26 @@ export default async function WatchesPage() {
   return (
     <div className="space-y-6">
       <div className="space-y-1">
-        <h1 className="font-heading text-2xl font-semibold tracking-tight">Стеження</h1>
+        {/*
+          Відстрочка після зняття — пояснення, а не відповідь: поки жодне
+          оголошення не зняли, воно нікого не стосується, а коли знімуть —
+          картка скаже те саме про себе сама (`removalNotice`). Тому тут воно
+          під підказкою, а не врізкою на всю ширину внизу сторінки.
+
+          🔴 Підказка стоїть ПОРУЧ із `h1`, а не в ньому: кнопка всередині
+          заголовка домішується до його доступного імені, і «Стеження»
+          перестає бути «Стеженням» і для скрінрідера, і для тестів.
+        */}
+        <div className="flex items-center gap-2">
+          <h1 className="font-heading text-2xl font-semibold tracking-tight">Стеження</h1>
+          {gracePeriod === undefined ? null : (
+            <InfoHint label="Що буде, якщо оголошення знімуть">
+              Якщо оголошення знімуть, ми не викидаємо стеження одразу: ще{" "}
+              {formatGracePeriod(gracePeriod)} перевіряємо, чи воно повернеться, і лише потім
+              позначаємо як видалене.
+            </InfoHint>
+          )}
+        </div>
         <p className="text-muted-foreground text-sm">
           {watches.length === 0
             ? "Окреме оголошення, за яким стежимо: ціна, опис і зняття з публікації."
@@ -90,14 +109,6 @@ export default async function WatchesPage() {
           ))}
         </ul>
       )}
-
-      {gracePeriod !== undefined ? (
-        <InfoNote>
-          Кожна перевірка — окремий запит в OLX, тому періоди фіксовані. Якщо оголошення знімуть, ми
-          не викидаємо стеження одразу: ще {formatGracePeriod(gracePeriod)} перевіряємо, чи воно
-          повернеться, і лише потім позначаємо як видалене.
-        </InfoNote>
-      ) : null}
     </div>
   );
 }

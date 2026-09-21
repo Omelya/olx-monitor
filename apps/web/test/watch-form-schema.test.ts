@@ -103,7 +103,7 @@ describe("watchFormSchema: «хоча б одна подія»", () => {
       "notify_price",
     );
 
-    assert.match(message ?? "", /хоча б одну подію/);
+    assert.match(message ?? "", /хоча б один пункт/);
   });
 
   test("будь-якого одного прапорця досить", () => {

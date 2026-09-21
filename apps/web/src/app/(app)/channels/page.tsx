@@ -8,11 +8,12 @@ import { ConnectEmail } from "@/components/channels/connect-email";
 import { ConnectTelegram } from "@/components/channels/connect-telegram";
 import { ConnectWebhook } from "@/components/channels/connect-webhook";
 import { PushChannel } from "@/components/channels/push-channel";
-import { InfoNote } from "@/components/info-note";
+import { InfoHint } from "@/components/ui/tooltip";
 import { VerifyEmailNotice } from "@/components/verify-email-notice";
 import { readMe } from "@/lib/auth/me";
 import { pageTitle } from "@/lib/brand";
 import { listChannels, readWebPushKey } from "@/lib/channels/data";
+import { WHAT_ARRIVES_HINT_LABEL, WHAT_ARRIVES_NOTE } from "@/lib/channels/what-arrives";
 import {
   showsWebhookPlanNotice,
   WEBHOOK_PLAN_GRANDFATHERED,
@@ -76,10 +77,20 @@ export default async function ChannelsPage() {
   return (
     <div className="space-y-6">
       <div className="space-y-1">
-        <h1 className="font-heading text-2xl font-semibold tracking-tight">Сповіщення</h1>
+        {/*
+          🔴 Підказка — СУСІД заголовка, а не його вміст. Кнопка всередині
+          `h1` потрапляє в його доступне ім'я, і скрінрідер оголошує
+          «Сповіщення Що саме приходить у канал, заголовок» — тобто назва
+          сторінки перестає бути назвою сторінки. Те саме ловлять і тести
+          (`getByRole("heading", { name: "Сповіщення", exact: true })`).
+        */}
+        <div className="flex items-center gap-2">
+          <h1 className="font-heading text-2xl font-semibold tracking-tight">Сповіщення</h1>
+          <InfoHint label={WHAT_ARRIVES_HINT_LABEL}>{WHAT_ARRIVES_NOTE}</InfoHint>
+        </div>
         <p className="text-muted-foreground text-sm">
-          Куди надсилати нові оголошення за вашими фільтрами. Каналів може бути кілька — тоді
-          сповіщення приходить у кожен.
+          Куди надсилати нові оголошення. Каналів може бути кілька — тоді сповіщення приходить у
+          кожен.
         </p>
       </div>
 
@@ -144,25 +155,17 @@ export default async function ChannelsPage() {
             </div>
           ) : (
             <>
-              <p className="text-muted-foreground mb-4 text-sm">
-                Для власного застосунку: на кожне нове оголошення ми шлемо POST із підписаним тілом.
-                Адреса має бути публічною — у внутрішню мережу ми не ходимо.
-              </p>
+              {/*
+                Опис каналу тут не повторюється: те саме речення стоїть під
+                самим полем адреси (`ConnectWebhook`), і двічі поспіль воно
+                лише відсувало форму вниз.
+              */}
+              <p className="text-muted-foreground mb-4 text-sm">Для власного застосунку.</p>
               <ConnectWebhook />
             </>
           )}
         </div>
       ) : null}
-
-      <InfoNote>
-        Сервіс пише лише про нові оголошення — по одному повідомленню на кожне: заголовок, ціна,
-        місто, продавець, час і посилання. Якщо за раз знайдеться багато новинок, вони приходять
-        порціями, а листи ще й рідше за повідомлення в Telegram — щоб не потрапити в спам.
-        Сповіщення в браузері — окремий випадок: це <strong>анонс</strong>, а не повний набір
-        фактів. У ньому заголовок, ціна, місто й посилання; продавця, дату публікації й текст
-        оголошення шукайте в пошті або Telegram — розмір системного сповіщення обмежений браузером,
-        і більше туди не влізає.
-      </InfoNote>
     </div>
   );
 }

@@ -518,10 +518,16 @@ test.describe("Історія оголошення: строк зберіган�
 
     await page.goto(`/history/${seeded.listingId}`);
 
-    await expect(
-      page.getByRole("heading", { name: "Скільки зберігається ця історія" }),
-    ).toBeVisible();
-    await expect(page.getByText(/приблизно 3 з половиною місяці/)).toBeVisible();
+    // Сам строк — на екрані: без цього твердження «вся історія оголошення»
+    // читалася б як «назавжди».
+    const notice = page.getByRole("region", { name: "Скільки зберігається ця історія" });
+    await expect(notice.getByText(/приблизно 3 з половиною місяці/)).toBeVisible();
+
+    // Кроки — під підказкою. Числа пиняться так само дослівно, просто після
+    // того, як підказку відкрили: врізка на чверть екрана заради них не варта
+    // місця на сторінці, куди приходять дивитися ціни.
+    await expect(page.getByText(/Через 14 днів/)).toBeHidden();
+    await notice.getByRole("button", { name: "Як саме зникає історія оголошення" }).click();
     await expect(page.getByText(/Через 14 днів/)).toBeVisible();
     await expect(page.getByText(/Ще через 90 днів/)).toBeVisible();
 
