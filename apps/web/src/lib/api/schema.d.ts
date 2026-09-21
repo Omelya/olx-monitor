@@ -1665,6 +1665,66 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/admin/sources": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Стан джерел збору оголошень
+     * @description Які джерела зараз опитуються, і звідки взялося це рішення.
+     *
+     *     Для кожного джерела відповідь містить **чинне** значення (`enabled`), значення зі змінної оточення (`env_default`) і те, що з них двох переважило (`origin`). Пара потрібна тому, що прапорець має два джерела правди з чітким пріоритетом: рядок у базі перекриває оточення, а якщо рядка немає — діє оточення. Без `origin` «увімкнено» не можна було б відрізнити від «хтось увімкнув».
+     *
+     *     OLX у переліку немає навмисно: це основне джерело, і вимикача в нього не передбачено — сервіс без нього не має сенсу.
+     *
+     *     **Доступ.** Не адміністраторові — `403 admin_required`. Адміністраторові без увімкненої 2FA — `403 admin_mfa_required` (цей код бачить лише той, хто вже є адміністратором).
+     */
+    get: operations["get_sources"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/admin/sources/{source}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Увімкнути або вимкнути джерело
+     * @description Перемикає збір з указаного джерела. **Діє без перезапуску**: воркери перечитують прапорець на кожному проході полінгу, тож зміна доходить до них протягом десятків секунд.
+     *
+     *     ⚠️ **Вимкнення не видаляє вже зібрані оголошення.** Воно припиняє нові походи в джерело — усе, що вже в базі, лишається на місці й далі показується у фільтрах.
+     *
+     *     Запис у базі перекриває змінну оточення: після першого ж перемикання значення `AUTORIA_ENABLED` на цьому розгортанні більше ні на що не впливає, доки рядок не приберуть з `runtime_settings` руками.
+     *
+     *     **Ідемпотентно**: те саме значення вдруге — знову `200`. Журнал при цьому другого разу не пише: слід лишає зміна, а не натискання.
+     *
+     *     Кожна справжня зміна лишає запис у **журналі адміністративних дій** (хто, коли, з якого IP, з чого на що і — якщо передали — навіщо). Запис іде в ту саму транзакцію, що й сама зміна.
+     *
+     *     Невідомий ключ джерела — `404`.
+     *
+     *     🔴 **Це не обхід юридичних умов.** Увімкнення AUTO.RIA тут робить рівно те саме, що `AUTORIA_ENABLED=true`, і так само **не** знімає двох передумов, які має закрити людина: видиме зворотне посилання на AUTO.RIA і правова оцінка оферти. Перемикач прискорює вимкнення, а не скасовує умови ввімкнення.
+     *
+     *     **Доступ.** Не адміністраторові — `403 admin_required`. Адміністраторові без увімкненої 2FA — `403 admin_mfa_required` (цей код бачить лише той, хто вже є адміністратором).
+     */
+    post: operations["toggle_source"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/": {
     parameters: {
       query?: never;
@@ -1788,7 +1848,12 @@ export interface components {
      * @enum {string}
      */
     AdminAction:
-      "plan_changed" | "user_blocked" | "user_unblocked" | "role_changed" | "user_content_viewed";
+      | "plan_changed"
+      | "user_blocked"
+      | "user_unblocked"
+      | "role_changed"
+      | "user_content_viewed"
+      | "source_toggled";
     /**
      * AdminAuditPage
      * @description Сторінка журналу. Той самий конверт, що й скрізь.
@@ -5545,6 +5610,92 @@ export interface components {
      * @enum {string}
      */
     SortBy: "created_at:desc" | "filter_float_price:asc" | "filter_float_price:desc";
+    /**
+     * SourceToggle
+     * @description Стан одного джерела: чи збираємо з нього зараз і звідки це відомо.
+     */
+    SourceToggle: {
+      /**
+       * Key
+       * @description Внутрішній ключ прапорця — він же ключ у `runtime_settings`.
+       * @example autoria_enabled
+       */
+      key: string;
+      /**
+       * Label
+       * @description Людська назва джерела для інтерфейсу.
+       * @example AUTO.RIA
+       */
+      label: string;
+      /**
+       * Enabled
+       * @description Чи збираємо з цього джерела **зараз**. Це чинне значення, а не вміст таблиці: якщо прапорця в `runtime_settings` немає, тут значення зі змінної оточення.
+       * @example false
+       */
+      enabled: boolean;
+      /**
+       * Origin
+       * @description Звідки взялося `enabled`. `env` — прапорця в базі немає, діє налаштування розгортання; `database` — його перемикали в адмінці.
+       * @example env
+       * @enum {string}
+       */
+      origin: "env" | "database";
+      /**
+       * Env Default
+       * @description Значення зі змінної оточення. Показується поруч із `enabled`, щоб було видно, до чого повернеться поведінка, якщо прапорець у базі прибрати.
+       * @example false
+       */
+      env_default: boolean;
+      /**
+       * Updated At
+       * @description Коли прапорець востаннє перемикали. `null` — жодного разу.
+       * @example 2026-09-21T10:40:00Z
+       */
+      updated_at?: string | null;
+      /**
+       * Updated By User Id
+       * @description Хто перемкнув востаннє. `null` — або не перемикали жодного разу, або той акаунт уже видалено (розгорнутий слід лишається в журналі адміністративних дій).
+       * @example 42
+       */
+      updated_by_user_id?: number | null;
+    };
+    /**
+     * SourceToggleRequest
+     * @description Тіло перемикання: нове значення і — необов'язково — причина.
+     *
+     *     Причина тут `str | None`, а не обов'язковий рядок, і це та сама асиметрія,
+     *     що між `BlockRequest` і `UnblockRequest` (`app/schemas/admin.py`):
+     *     обов'язковою причину роблять там, де дія **відбирає** щось у конкретної
+     *     людини й та людина потім питає «чому». Перемикач джерела нікого доступу не
+     *     позбавляє; головне питання до нього — «хто й коли», і на нього журнал
+     *     відповідає й без причини. Вимагати пояснення там, де його нема з чого
+     *     писати, — найкоротший шлях до рядків виду «.» у кожному записі.
+     */
+    SourceToggleRequest: {
+      /**
+       * Enabled
+       * @description Нове значення прапорця: `true` — збирати, `false` — припинити.
+       * @example true
+       */
+      enabled: boolean;
+      /**
+       * Reason
+       * @description Навіщо перемикаємо. Потрапляє в журнал дій; необов'язкова.
+       * @example Вмикаю після того, як юрист підтвердив оферту
+       */
+      reason?: string | null;
+    };
+    /**
+     * SourcesStatus
+     * @description Відповідь `GET /admin/sources`: усі джерела, якими можна керувати.
+     */
+    SourcesStatus: {
+      /**
+       * Sources
+       * @description Перелік джерел. Поки одне — AUTO.RIA.
+       */
+      sources: components["schemas"]["SourceToggle"][];
+    };
     /**
      * SuspiciousAccountRead
      * @description Рядок переліку: акаунт, скор, підстави й кластер пов'язаних.
@@ -11976,6 +12127,161 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["UserContentPage"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Ресурс не знайдено */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "filter_not_found",
+           *         "message": "Фільтр не знайдено"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дані не пройшли валідацію (`validation_error`). На `POST /watches` — ще й розбір посилання: `olx_link_empty`, `olx_link_not_olx`, `olx_link_foreign_country`, `olx_link_not_an_offer`, `olx_link_bad_code` */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "validation_error",
+           *         "message": "Дані не пройшли валідацію",
+           *         "details": [
+           *           {
+           *             "field": "params",
+           *             "message": "price_from не може бути більшим за price_to"
+           *           }
+           *         ]
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  get_sources: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SourcesStatus"];
+        };
+      };
+      /** @description Токен відсутній, прострочений або відкликаний */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "unauthorized",
+           *         "message": "Токен недійсний або прострочений"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Дія недоступна в поточному стані акаунта: пошту не підтверджено (`email_not_verified`) або акаунт видалено й ще не прибрано (`account_deleted` на `POST /auth/login`) */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "error": {
+           *         "code": "email_not_verified",
+           *         "message": "Підтвердіть пошту акаунта — без цього створювати нове не можна"
+           *       }
+           *     }
+           */
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  toggle_source: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Ключ джерела. Поки підтримується лише `autoria_enabled`. */
+        source: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SourceToggleRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SourcesStatus"];
         };
       };
       /** @description Токен відсутній, прострочений або відкликаний */

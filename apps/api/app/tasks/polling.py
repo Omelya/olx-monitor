@@ -36,11 +36,18 @@
 ──────────────────────────── друге джерело ────────────────────────────
 
 Тут же живе **єдиний у проєкті вибір джерела** — `_run_second_source`, за
-прапорцем `AUTORIA_ENABLED` (роадмап §2.5.2, крок 8; критерій М10 «друге
+прапорцем другого джерела (роадмап §2.5.2, крок 8; критерій М10 «друге
 джерело можна вимкнути одним прапорцем, не зачепивши перше»). Вимкнений за
 замовчуванням, і не з обережності: до першого робочого проходу мають бути
 зняті два блокери від людини — зворотне посилання на AUTO.RIA і правова
 оцінка оферти (`app/core/config.py`, `autoria_enabled`).
+
+⚠️ **Прапорець читається з БД на кожному проході, а не з оточення при старті**
+(`_autoria_enabled`). `AUTORIA_ENABLED` лишився **дефолтом** — значенням, яке
+діє, доки рядка в `runtime_settings` немає; щойно адміністратор торкнувся
+перемикача в адмінці, вирішує рядок у таблиці. Саме тому вимкнути друге
+джерело тепер можна без редеплою, а середовище, де перемикачем ніхто не
+користувався, поводиться точно так, як раніше.
 
 Форма вибору — **не** «замість», а «після»: OLX ходить завжди й першим, його
 підсумок і є підсумком задачі. Друге джерело — окремий, повністю ізольований
@@ -69,8 +76,9 @@ from app.core.locks import (
 )
 from app.core.loop import run_async
 from app.core.redis import redis_client
-from app.models import ListingSource, PollRun, PollRunStatus
+from app.models import RUNTIME_AUTORIA_ENABLED, ListingSource, PollRun, PollRunStatus
 from app.olx import OlxClient
+from app.services import runtime_settings
 from app.services.poll_runs import elapsed_ms, purge_poll_runs, record_poll_runs
 from app.services.polling import FilterPoller, PollResult, PollStatus, select_due_filter_ids
 
@@ -185,9 +193,44 @@ async def _run_poll(filter_id: int) -> PollResult:
     # частоту й так обмежує слот.
     async with OlxClient() as olx, session_factory() as session:
         result = await FilterPoller(session, olx).poll(filter_id)
-    if settings.autoria_enabled:
+    if await _autoria_enabled():
         await _run_second_source(filter_id)
     return result
+
+
+async def _autoria_enabled() -> bool:
+    """Чи ходити в AUTO.RIA — стан прапорця **на цей момент**, а не на старт процесу.
+
+    🔴 **Читання окремою сесією, і це не марнотратство.** Сесію OLX-проходу вже
+    закрито рядком вище (він міг закінчитися відкотом), а `_run_second_source`
+    свідомо відкриває власну — див. його докстрінг. Питати прапорець всередині
+    другого джерела не можна: перевірка мусить лишитися тут, у викликачі, **до
+    створення `AutoRiaClient`**, бо саме це й означає «вимкнене джерело» —
+    жодного клієнта, жодного запиту (критерій М10, тест `ExplodingAutoRia`).
+
+    Запит до БД тут не турбує: прохід полінгу — це десятки HTTP-запитів до
+    OLX, поряд із якими один `SELECT` за первинним ключем не видно. До того ж
+    його майже завжди й не буде: `app/services/runtime_settings.py` тримає
+    30-секундний кеш у пам'яті процесу, а планувальник ходить частіше.
+
+    ⚠️ **Збій БД не має вмикати чуже джерело.** Прочитати прапорець ми тут не
+    зобов'язані нічим: якщо сесія не відкрилася, чесна відповідь — дефолт з
+    оточення, тобто рівно та поведінка, що була до появи таблиці. Виняток,
+    випущений звідси, дійшов би до `_poll` і поставив би на бекоф **весь
+    фільтр**, тобто зламана таблиця прапорців зупинила б перше джерело — те
+    саме, що забороняє критерій М10 щодо самого другого джерела.
+    """
+    try:
+        async with session_factory() as session:
+            return await runtime_settings.get_bool(
+                session, RUNTIME_AUTORIA_ENABLED, default=settings.autoria_enabled
+            )
+    except Exception:
+        logger.exception(
+            "Не вдалося прочитати прапорець другого джерела — беру значення з оточення (%s)",
+            settings.autoria_enabled,
+        )
+        return settings.autoria_enabled
 
 
 async def _run_second_source(filter_id: int) -> None:

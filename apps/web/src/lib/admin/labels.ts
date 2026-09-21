@@ -39,6 +39,7 @@ export const ACTION_LABEL: Record<AdminAction, string> = {
   user_unblocked: "Розблоковано акаунт",
   role_changed: "Змінено роль",
   user_content_viewed: "Переглянуто вміст акаунта",
+  source_toggled: "Перемкнуто джерело оголошень",
 };
 
 /**
@@ -54,6 +55,10 @@ export const ACTION_IS_SENSITIVE: Record<AdminAction, boolean> = {
   user_unblocked: false,
   role_changed: true,
   user_content_viewed: true,
+  // Не «важка» в сенсі цього переліку: вона нікому не відбирає доступ і не
+  // роздає прав. Те, що вона міняє поведінку сервісу для всіх, робить її
+  // помітною сама по собі — у журналі таких рядків одиниці на місяць.
+  source_toggled: false,
 };
 
 /**
