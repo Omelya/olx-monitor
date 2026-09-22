@@ -21,15 +21,18 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.autoria import AutoRiaClient
+from app.dedup.photos import pending_photos
 from app.models import (
     Filter,
     Listing,
+    ListingPhoto,
     ListingSource,
     Notification,
     PollRun,
     PollRunStatus,
     User,
 )
+from app.olx.models import parse_vin, raw_vin
 from app.services.polling import FilterPoller, PollStatus
 
 
@@ -201,6 +204,78 @@ async def test_an_empty_feed_stays_quiet(
     assert (result.offers, result.matches, result.notifications) == (0, 0, 0)
     assert await _count(db_session, Listing) == 0
     assert (await _poll_runs(db_session))[-1].status is PollRunStatus.OK
+
+
+# ─────────────────────── фото і VIN ───────────────────────
+
+
+async def test_photos_reach_listing_photos(
+    db_session: AsyncSession, poller_for: Any, feed_html: str
+) -> None:
+    """🔴 Фото AUTO.RIA доїжджають до `listing_photos` — наскрізь, без правок.
+
+    Це друга половина задачі #979 і єдиний рівень, де видно, що між парсером і
+    базою нікому не завадив чужий CDN: `_sync_photos` пише сам рядок URL, а
+    ніякого обмеження за хостом на шляху немає. Тест розбору доводить, що
+    посилання дістали з розмітки; цей — що вони лягли в чергу хешування.
+    """
+    instance, poller, _ = await poller_for("photos@example.com", feed_html)
+    await poller.poll(instance.id)
+
+    listing = await db_session.scalar(select(Listing).where(Listing.olx_id == 39879481))
+    assert listing is not None
+    urls = list(
+        await db_session.scalars(
+            select(ListingPhoto.url)
+            .where(ListingPhoto.listing_id == listing.id)
+            .order_by(ListingPhoto.position)
+        )
+    )
+    assert urls == [
+        "https://cdn1.riastatic.com/photosnew/auto/photo/iveco_daily__642660056bx.webp",
+        "https://cdn1.riastatic.com/photosnew/auto/photo/iveco_daily__642660056bx.jpg",
+    ]
+
+
+async def test_stored_photos_are_queued_for_hashing(
+    db_session: AsyncSession, poller_for: Any, feed_html: str
+) -> None:
+    """Записані фото справді потрапляють у вибірку `pending_photos`.
+
+    «Долетіли до бази» і «долетіли до хешування» — різні твердження: черга
+    фільтрує за `phash IS NULL` і лічильником спроб. Перевіряємо друге, бо
+    саме воно було названо ціною в старому докстрінгу `parsing.py`.
+    """
+    instance, poller, _ = await poller_for("hashing@example.com", feed_html)
+    await poller.poll(instance.id)
+
+    queued = list(await db_session.execute(pending_photos(limit=50)))
+    assert len(queued) == 6  # три картки × два формати
+    assert all("riastatic.com" in url for _, _, url in queued)
+
+
+async def test_vin_survives_the_whole_chain_into_raw(
+    db_session: AsyncSession, poller_for: Any, feed_html: str
+) -> None:
+    """🔴 VIN доїжджає до `listings.raw` у формі, яку читає звіт про авто.
+
+    Звіт бере VIN рівно як `parse_vin(listing.raw["params"])`
+    (`app/services/vehicle_report.py`), тож перевіряється саме цей виклик на
+    рядку з БД, а не проміжний `Offer`. `RAW_KEPT_KEYS` при цьому не заважає:
+    `params` у ньому вже є.
+    """
+    instance, poller, _ = await poller_for("vin@example.com", feed_html)
+    await poller.poll(instance.id)
+
+    with_vin = await db_session.scalar(select(Listing).where(Listing.olx_id == 39879481))
+    assert with_vin is not None
+    assert parse_vin(with_vin.raw.get("params")) == "ZCFCL35A405461141"
+
+    # Картка з **затертим** VIN лягає без `params` — «не вказано», а не «сміття».
+    masked = await db_session.scalar(select(Listing).where(Listing.olx_id == 2075973))
+    assert masked is not None
+    assert parse_vin(masked.raw.get("params")) is None
+    assert raw_vin(masked.raw.get("params")) is None
 
 
 # ─────────────────────── телеметрія ───────────────────────

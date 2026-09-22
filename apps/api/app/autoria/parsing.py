@@ -48,11 +48,47 @@
 
 ──────────────────────────── чого тут немає ────────────────────────────
 
-**Фото не віддаються — порожній список, свідомо.** `PhotoFetcher` знає рівно
-шаблон CDN OLX (`;s={width}x{height}`), а черга хешування джерела не розрізняє
-(докстрінг `app/dedup/photos.py`). Віддати сюди `cdn*.riastatic.com` означало б
-або зламати хешування, або розв'язувати розвилку `photos.py` у цій же задачі.
-Перша версія клієнта цього не робить — обмеження назване, а не забуте.
+**Фото віддаються — і жодної розвилки в `photos.py` для цього не знадобилось.**
+Перша версія модуля лишала їх порожніми, посилаючись на те, що `PhotoFetcher`
+нібито знає рівно шаблон CDN OLX (`;s={width}x{height}`). Перевірка кодом цього
+не підтвердила: `render_photo_url` (`app/dedup/fetcher.py:55`) — чиста заміна
+підрядків, і URL без плейсхолдерів проходить наскрізь **незміненим**; ні
+`PhotoFetcher.__init__`, ні `build_ssl_context()`, ні `_sync_photos`
+(`app/services/listings.py:276`) не мають обмеження за хостом — у
+`listing_photos` лягає сам рядок URL, а `id`/`filename` фото ніхто не читає.
+Тобто ціна була названа завищено, і `cdn*.riastatic.com` доходить до хешування
+тим самим шляхом, що й OLX.
+
+⚠️ **Беремо рівно те, що стоїть у розмітці.** Розміри рядком не добудовуємо й
+URL за шаблоном не вигадуємо: `380x250` у картці — це атрибути `<img>`, а не
+частина посилання, і жодного `{width}` у ньому немає. Із `<picture>` береться
+`<source srcset>` (webp) або `src` самого `<img>` — що є, у порядку розмітки, з
+відсівом повторів після нормалізації протоколу.
+
+🔴 **Плейсхолдери до бази не долітають.** У тій самій шаблонній картці, що й
+`data-advertisement-id="{id}"`, картинки стоять як `src="{webpSrc}"` /
+`srcset="{webpSrcset}"`; крім них відсіюються `data:`-URI та все, що не є
+абсолютним `http(s)`-посиланням. Записаний у `listing_photos` плейсхолдер
+означав би вічні спроби хешування з `phash_error` на кожному проході.
+
+──────────────────────────── VIN ────────────────────────────
+
+**VIN у стрічці є, і він кладеться в `raw["params"]` — у діалекті OLX.** Не
+тому, що AUTO.RIA має якийсь `params`, а тому, що VIN у продукті читають рівно
+одним шляхом: `parse_vin(listing.raw["params"])` (`app/services/vehicle_report.py`),
+і ключ там — `VIN_PARAM_KEY` (`app/olx/models.py`). Другого шляху заводити не
+можна, тож другому джерелу лишається говорити першою мовою. `raw` це терпить:
+`RAW_KEPT_KEYS` — саме `{"id", "params"}`.
+
+🔴 **Маскований VIN — це не VIN.** У картці зустрічаються дві різні позначки:
+`<span class="vin-code">` із повним номером і `<span class="label-vin">` із
+затертим (`WVGZZZCRxTDxxxx50`). Другий відсіює сам `normalize_vin`
+(`app/core/vin.py` — єдиний валідатор на проєкт, другого тут не заводимо), бо
+`x` не проходить `^[A-HJ-NPR-Z0-9]{17}$`. «Дочищати» його не можна ні за яких
+обставин: звіт за вгаданим VIN гірший за відсутність звіту — ціна хибного збігу
+виміряна в §2.5.5 п. 4 (2 хибні «збіги» зі 120 на невалідованих даних). Якщо в
+картці лише маскований VIN, ключа `vin_number` у `params` просто немає — це
+той самий стан «продавець не вказав», який `parse_vin` уже вміє розрізняти.
 
 **Опис береться зі стрічки як є.** У картці він уже обрізаний самим сайтом, і
 повного тексту без походу на сторінку оголошення не буде — а туди клієнт не
@@ -78,7 +114,8 @@ from typing import Final
 from zoneinfo import ZoneInfo
 
 from app.autoria.errors import AutoRiaParseError
-from app.olx.models import Offer, OfferLocation, OfferPrice
+from app.core.vin import normalize_vin
+from app.olx.models import VIN_PARAM_KEY, Offer, OfferLocation, OfferPhoto, OfferPrice
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +144,22 @@ _DESCRIPTION_RE: Final = re.compile(
     r'<p class="descriptions-ticket">\s*<span>(.*?)</span>', re.DOTALL
 )
 _TAG_RE: Final = re.compile(r"<[^>]+>")
+#: Блок фото картки. Межа звужується до `ticket-photo` навмисно: у картці є й
+#: інші картинки (іконки, значки рівня продавця), і брати `<img>` по всій
+#: секції означало б класти в базу логотипи.
+_PHOTO_BLOCK_RE: Final = re.compile(
+    r'<div\s+class="[^"]*\bticket-photo\b[^"]*">(.*?)</div>', re.DOTALL
+)
+#: Посилання на картинку всередині блока: `srcset` у `<source>` (webp) або
+#: `src` у `<img>`. Обидва беруться в порядку розмітки — першим іде той формат,
+#: який сайт сам вважає кращим.
+_PHOTO_URL_RE: Final = re.compile(r'<(?:source|img)\b[^>]*?\bsrc(?:set)?="([^"]+)"[^>]*>')
+
+#: Повний VIN у картці — окрема позначка `vin-code`.
+#: ⚠️ **Не `label-vin`**: там лежить **затертий** номер (`WVGZZZCRxTDxxxx50`), і
+#: тягнути його сюди безглуздо — `normalize_vin` його все одно відкине, як і має.
+_VIN_RE: Final = re.compile(r'<span\s+class="[^"]*\bvin-code\b[^"]*">\s*([^<]+?)\s*</span>')
+
 #: Ознака того, що наступна сторінка існує. Стрічка малює її посиланням
 #: «Вперед →» з класом `js-next`; на останній сторінці елемента немає.
 _NEXT_RE: Final = re.compile(r'class="page-link js-next\b')
@@ -185,11 +238,65 @@ def _parse_card(card: str) -> Offer | None:
         status="active",
         seller_id=int(seller_match.group(1)) if seller_match is not None else None,
         location=_location(city),
-        # Фото свідомо порожні — див. докстрінг модуля.
-        photos=(),
+        photos=_photos(card),
         price=price,
-        raw={"id": offer_id},
+        raw=_raw(offer_id, card),
     )
+
+
+def _photos(card: str) -> tuple[OfferPhoto, ...]:
+    """Картинки картки → `OfferPhoto`, у порядку розмітки й без повторів.
+
+    URL кладеться **як є**: у посиланнях AUTO.RIA плейсхолдерів розміру немає,
+    а `render_photo_url` (`app/dedup/fetcher.py`) — чиста заміна підрядків, тож
+    рядок без `{width}` доїжджає до CDN незміненим. Добудовувати розмір самим
+    означало б вигадати URL, якого сайт не давав.
+
+    🔴 Відсівається все, що не є абсолютним `http(s)`-посиланням: шаблонні
+    `{webpSrc}` із клієнтської картки, `data:`-URI та порожнеча. Записаний у
+    `listing_photos` плейсхолдер не «не спрацював би» — він крутився б у черзі
+    хешування до вичерпання спроб, щоразу пишучи `phash_error`.
+
+    Повтори прибираються за тим самим рядком URL: `<picture>` часто несе ту
+    саму картинку двічі (webp у `<source>`, jpg у `<img>`) — це два різні
+    посилання й два законні фото, а от однакові дублікати позицію займати не
+    мають (`_sync_photos` тримає `position` унікальним).
+    """
+    block = _PHOTO_BLOCK_RE.search(card)
+    if block is None:
+        return ()
+
+    photos: list[OfferPhoto] = []
+    seen: set[str] = set()
+    for match in _PHOTO_URL_RE.finditer(block.group(1)):
+        # `srcset` може нести список «URL дескриптор, URL дескриптор» — беремо
+        # перший кандидат, решта відрізняються лише щільністю пікселів.
+        url = unescape(match.group(1)).split(",")[0].strip().split(" ")[0]
+        if not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        seen.add(url)
+        photos.append(OfferPhoto(link_template=url))
+    return tuple(photos)
+
+
+def _raw(offer_id: int, card: str) -> dict[str, object]:
+    """`Offer.raw` для картки AUTO.RIA — id і, якщо є, VIN у діалекті OLX.
+
+    Форма `params` тут не примха, а єдиний спосіб дійти до читача: звіт про авто
+    бере VIN рівно як `parse_vin(listing.raw["params"])`, і заводити другий шлях
+    заборонено (докстрінг модуля). Тому список із одного запису з ключем
+    `VIN_PARAM_KEY` — рівно те, що вміє розібрати `app/olx/models.py`.
+
+    Ключа немає взагалі, коли VIN у картці відсутній **або** затертий: обидва
+    випадки означають «повного VIN у нас немає», і `parse_vin` читає це як
+    «продавець не вказав». Підставляти замість нього маску не можна — `raw_vin`
+    віддав би її звіту як «вказано сміття», а це вже інше твердження.
+    """
+    vin = normalize_vin(_first(_VIN_RE, card))
+    raw: dict[str, object] = {"id": offer_id}
+    if vin is not None:
+        raw["params"] = [{"key": VIN_PARAM_KEY, "value": vin}]
+    return raw
 
 
 def parse_kyiv_datetime(value: str | None) -> datetime | None:

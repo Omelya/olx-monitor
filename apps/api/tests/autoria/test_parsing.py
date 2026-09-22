@@ -16,7 +16,9 @@ from datetime import UTC, datetime
 import pytest
 
 from app.autoria import AutoRiaParseError, parse_feed, parse_kyiv_datetime
+from app.dedup.fetcher import render_photo_url
 from app.olx import Offer
+from app.olx.models import VIN_PARAM_KEY, parse_vin, raw_vin
 
 # ─────────────────────── головне: add ≠ update ───────────────────────
 
@@ -221,15 +223,190 @@ def test_geo_ids_are_left_empty(feed_html: str) -> None:
         assert offer.category_id is None
 
 
-def test_photos_are_not_returned(feed_html: str) -> None:
-    """📌 Свідоме обмеження першої версії: фото не віддаються.
+# ─────────────────────────────── фото ───────────────────────────────
 
-    `PhotoFetcher` знає рівно шаблон CDN OLX (`;s={width}x{height}`), а черга
-    хешування джерела не розрізняє (`app/dedup/photos.py`). Віддати сюди
-    `cdn*.riastatic.com` означало б зламати хешування — тож перша версія клієнта
-    цього не робить, і обмеження названо в докстрінгу `app/autoria/parsing.py`.
+
+def test_photos_come_from_the_card_markup(feed_html: str) -> None:
+    """Фото беруться з розмітки картки — рівно ті посилання, що в ній стоять.
+
+    У `<picture>` лежать два справжні посилання на ту саму картинку: `webp` у
+    `<source srcset>` і `jpg` у `<img src>`. Обидва — законні URL, обидва
+    доходять до CDN незміненими, і порядок у них той, у якому сайт сам віддав
+    перевагу формату.
     """
-    assert all(offer.photos == () for offer in parse_feed(feed_html)[0])
+    offer = _by_id(parse_feed(feed_html)[0], 39879481)
+    assert [photo.link_template for photo in offer.photos] == [
+        "https://cdn1.riastatic.com/photosnew/auto/photo/iveco_daily__642660056bx.webp",
+        "https://cdn1.riastatic.com/photosnew/auto/photo/iveco_daily__642660056bx.jpg",
+    ]
+
+
+def test_every_offer_has_photos_and_none_are_invented(feed_html: str) -> None:
+    """Фото має кожна картка, і жодне посилання не добудоване рядком.
+
+    🔴 Розміру в URL AUTO.RIA немає — ні плейсхолдера `{width}`, ні підставленого
+    числа від нас. `380x250` у картці — це атрибути `<img>`, а не частина
+    посилання; вигадати з них URL означало б попросити в CDN те, чого сайт не
+    давав.
+    """
+    offers, _ = parse_feed(feed_html)
+    assert len(offers) == 3
+    for offer in offers:
+        assert offer.photos, f"картка {offer.id} лишилась без фото"
+        for photo in offer.photos:
+            assert photo.link_template.startswith("https://cdn")
+            assert "riastatic.com" in photo.link_template
+            assert "{width}" not in photo.link_template
+            assert "{height}" not in photo.link_template
+
+
+def test_photo_urls_survive_rendering_unchanged(feed_html: str) -> None:
+    """🔴 Головне твердження задачі: посилання AUTO.RIA доходить до CDN як є.
+
+    Саме на цьому стояло обмеження першої версії («`PhotoFetcher` знає рівно
+    шаблон OLX»), і саме воно не витримало перевірки кодом: `render_photo_url` —
+    чиста заміна підрядків, тож URL без плейсхолдерів вона не чіпає. Тест
+    прибиває це до підлоги: якщо колись фетчер почне вимагати шаблон, впаде
+    тут, а не мовчки в проді.
+    """
+    offer = _by_id(parse_feed(feed_html)[0], 40213930)
+    for photo in offer.photos:
+        rendered = render_photo_url(photo.link_template, width=200, height=200)
+        assert rendered == photo.link_template
+        assert photo.url() == photo.link_template
+
+
+def test_placeholder_photos_never_reach_the_offer(feed_html: str) -> None:
+    """🔴 Шаблонні `{webpSrc}` / `{imgSrc}` не долітають до жодного оголошення.
+
+    Та сама пастка, що з `data-advertisement-id="{id}"`: клієнтський шаблон
+    картки несе три `<img>` із плейсхолдерами замість посилань. Сама картка
+    оголошенням не стає, але перевірка тут окрема й навмисна — записаний у
+    `listing_photos` плейсхолдер не «не спрацював би», а крутився б у черзі
+    хешування до вичерпання спроб, щоразу пишучи `phash_error`.
+    """
+    # Плейсхолдери у фікстурі справді є — інакше тест був би вічно зеленим.
+    assert "{webpSrc}" in feed_html and "{imgSrc}" in feed_html
+
+    for offer in parse_feed(feed_html)[0]:
+        for photo in offer.photos:
+            assert "{" not in photo.link_template
+            assert not photo.link_template.startswith("data:")
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "{webpSrc}",
+        "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==",
+        "/photosnew/relative.jpg",
+        "",
+    ],
+)
+def test_non_http_photo_sources_are_dropped(feed_html: str, src: str) -> None:
+    """Плейсхолдер, `data:`-URI, відносний шлях і порожнеча — не фото.
+
+    Перевіряється підміною `src` у справжній картці: так тест ловить саме
+    відсів, а не відсутність розмітки.
+    """
+    import re
+
+    mutated = re.sub(
+        r'(<img width="380" height="250"[^>]*?)src="[^"]*"',
+        lambda match: match.group(1) + f'src="{src}"',
+        feed_html,
+        count=1,
+    )
+    offer = _by_id(parse_feed(mutated)[0], 39879481)
+    assert [photo.link_template for photo in offer.photos] == [
+        "https://cdn1.riastatic.com/photosnew/auto/photo/iveco_daily__642660056bx.webp",
+    ]
+
+
+def test_photos_do_not_include_card_icons(feed_html: str) -> None:
+    """Беремо лише блок `ticket-photo`, а не всі `<img>` секції.
+
+    У картці є й інші картинки (значки, іконки рівня продавця). Якби межу не
+    звузили, у `listing_photos` лягали б логотипи — і дедуплікація рівняла б
+    оголошення за однаковою іконкою.
+    """
+    for offer in parse_feed(feed_html)[0]:
+        for photo in offer.photos:
+            assert "/photosnew" in photo.link_template
+
+
+# ─────────────────────────────── VIN ───────────────────────────────
+
+
+def test_vin_lands_in_raw_in_the_shape_parse_vin_reads(feed_html: str) -> None:
+    """🔴 VIN із картки доходить до `parse_vin` — тим самим ключем, що в OLX.
+
+    VIN у продукті читають рівно одним шляхом:
+    `parse_vin(listing.raw["params"])` (`app/services/vehicle_report.py`). Тому
+    перевіряється не «в `raw` щось є», а те, що штатний читач його дістає.
+    """
+    offer = _by_id(parse_feed(feed_html)[0], 39879481)
+    assert parse_vin(offer.raw.get("params")) == "ZCFCL35A405461141"
+    assert offer.raw["params"] == [{"key": VIN_PARAM_KEY, "value": "ZCFCL35A405461141"}]
+
+
+def test_masked_vin_is_not_stored_at_all(feed_html: str) -> None:
+    """🔴 Затертий VIN (`WVGZZZCRxTDxxxx50`) не лягає в `raw` ніяк.
+
+    У промо-картці нового авто AUTO.RIA показує VIN **замаскованим** —
+    позначка `label-vin`. Його не можна ні «дочистити», ні покласти як є:
+    звіт за неповним VIN гірший за відсутність звіту, а `raw_vin` віддав би
+    маску звіту як «вказано сміття» — тобто інше твердження, ніж правда.
+    Тому ключа `vin_number` тут просто немає, і `parse_vin` читає це як «не
+    вказано».
+    """
+    # Маска у фікстурі справді є — інакше тест перевіряв би порожнечу.
+    assert "WVGZZZCRxTDxxxx50" in feed_html
+
+    offer = _by_id(parse_feed(feed_html)[0], 2075973)
+    assert "params" not in offer.raw
+    assert parse_vin(offer.raw.get("params")) is None
+    assert raw_vin(offer.raw.get("params")) is None
+
+
+def test_offer_without_vin_keeps_raw_minimal(feed_html: str) -> None:
+    """Картка без позначки VIN лишає `raw` таким, яким він був: сам id."""
+    offer = _by_id(parse_feed(feed_html)[0], 40213930)
+    assert offer.raw == {"id": 40213930}
+
+
+def test_vin_goes_through_the_single_validator(feed_html: str) -> None:
+    """Сміття в позначці VIN відсіює `normalize_vin`, а не власна перевірка.
+
+    Другого валідатора VIN у проєкті бути не може (`app/core/vin.py`,
+    `app/services/bidfax_import.py`), тож парсер не має права пом'якшити форму
+    навіть для «майже VIN-а»: 16 знаків, літера `O`, порожнеча — усе це не VIN.
+    """
+    import re
+
+    for bogus in ("ZCFCL35A40546114", "ZCFCL35A4O546114O", "  ", "немає"):
+        mutated = re.sub(
+            r'<span class="vin-code">[^<]*</span>',
+            f'<span class="vin-code"> {bogus} </span>',
+            feed_html,
+            count=1,
+        )
+        offer = _by_id(parse_feed(mutated)[0], 39879481)
+        assert "params" not in offer.raw, f"{bogus!r} прийняли за VIN"
+
+
+def test_vin_is_normalised_not_taken_verbatim(feed_html: str) -> None:
+    """Регістр і пробіли по краях приводяться — це робить `normalize_vin`."""
+    import re
+
+    mutated = re.sub(
+        r'<span class="vin-code">[^<]*</span>',
+        '<span class="vin-code">   zcfcl35a405461141   </span>',
+        feed_html,
+        count=1,
+    )
+    offer = _by_id(parse_feed(mutated)[0], 39879481)
+    assert parse_vin(offer.raw["params"]) == "ZCFCL35A405461141"
 
 
 def test_fields_do_not_leak_between_cards(feed_html: str) -> None:
