@@ -183,11 +183,11 @@ def _warn_about_unknown_plan(plan: Plan | str) -> None:
     """
     name = str(plan)
     if name in _warned_plans:
-        logger.debug("Невідома полиця %r — ліміти видані платні (fail-open)", name)
+        logger.debug("Невідомий тариф %r — ліміти видані платні (fail-open)", name)
         return
     _warned_plans.add(name)
     logger.warning(
-        "Невідома полиця %r у колонці users.plan — видано платні ліміти (fail-open). "
+        "Невідомий тариф %r у колонці users.plan — видано платні ліміти (fail-open). "
         "Найімовірніше, одруківка в правці БД руками; полагодити: "
         "UPDATE users SET plan = 'free' | 'paid' WHERE plan = %r",
         name,

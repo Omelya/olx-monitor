@@ -257,7 +257,7 @@ class WebhookPlanRequiredError(APIError):
     status_code = status.HTTP_403_FORBIDDEN
     code = "webhook_requires_paid_plan"
     message = (
-        "Вебхук доступний на платній полиці. На безкоштовній працюють "
+        "Вебхук доступний на платному тарифі. На безкоштовному працюють "
         "Telegram, пошта й сповіщення в браузері."
     )
 

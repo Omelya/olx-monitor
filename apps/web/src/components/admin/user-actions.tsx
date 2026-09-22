@@ -175,19 +175,19 @@ function PlanDialog({
       trigger={
         <Button variant="outline" size="sm">
           <TagIcon aria-hidden data-icon="inline-start" />
-          Змінити полицю
+          Змінити тариф
         </Button>
       }
-      title="Виставити полицю"
+      title="Виставити тариф"
       description={
         <>
-          Зараз у {email} — «{PLAN_LABEL[currentPlan]}». Ліміти нової полиці почнуть діяти одразу.
+          Зараз у {email} — «{PLAN_LABEL[currentPlan]}». Ліміти нового тарифу почнуть діяти одразу.
         </>
       }
-      reasonHint="Вужча полиця нічого не вимикає заднім числом: наявні фільтри лишаються робочими, просто наступний створити вже не вийде."
+      reasonHint="Вужчий тариф нічого не вимикає заднім числом: наявні фільтри лишаються робочими, просто наступний створити вже не вийде."
       extraFields={
         <ChoiceField
-          legend="Полиця"
+          legend="Тариф"
           name="plan"
           options={PLAN_OPTIONS}
           value={plan}
@@ -196,7 +196,7 @@ function PlanDialog({
       }
       confirmLabel="Виставити"
       pendingLabel="Зберігаємо…"
-      successMessage="Полицю змінено"
+      successMessage="Тариф змінено"
       onConfirm={(reason) => setUserPlanAction(userId, plan, reason)}
     />
   );

@@ -10,7 +10,7 @@ import { pageTitle } from "@/lib/brand";
 import { PLAN_CHANGE_NOTE } from "@/lib/plans/contract";
 import { readPlans } from "@/lib/plans/data";
 
-export const metadata: Metadata = { title: pageTitle("Полиці") };
+export const metadata: Metadata = { title: pageTitle("Тарифи") };
 
 // Позначка «ваша полиця» залежить від того, хто відкрив сторінку, а полицю
 // міняє адміністратор поза цією сторінкою — кешувати не можна.
@@ -36,14 +36,14 @@ export default async function PlansPage() {
   return (
     <div className="space-y-6">
       <div className="space-y-1">
-        <h1 className="font-heading text-2xl font-semibold tracking-tight">Полиці</h1>
+        <h1 className="font-heading text-2xl font-semibold tracking-tight">Тарифи</h1>
         <p className="text-muted-foreground text-sm">Чим відрізняються тарифи — усі межі поруч.</p>
       </div>
 
       {plans.ok ? (
         <PlanGrid plans={plans.plans} current={current} />
       ) : (
-        <ApiErrorState failure={plans.failure} title="Не вдалося завантажити полиці" />
+        <ApiErrorState failure={plans.failure} title="Не вдалося завантажити тарифи" />
       )}
 
       <InfoNote>{PLAN_CHANGE_NOTE}</InfoNote>

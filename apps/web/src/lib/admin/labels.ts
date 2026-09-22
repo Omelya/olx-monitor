@@ -22,8 +22,8 @@ export const ROLE_LABEL: Record<UserRole, string> = {
 
 /** Полиця людською мовою. Числа полиці беруться з `GET /plans`, а не звідси. */
 export const PLAN_LABEL: Record<PlanName, string> = {
-  free: "Безкоштовна",
-  paid: "Платна",
+  free: "Безкоштовний",
+  paid: "Платний",
 };
 
 /**
@@ -34,7 +34,7 @@ export const PLAN_LABEL: Record<PlanName, string> = {
  * зробив, стоїть окремим рядком поруч. Наказовий спосіб читався б як кнопка.
  */
 export const ACTION_LABEL: Record<AdminAction, string> = {
-  plan_changed: "Змінено полицю",
+  plan_changed: "Змінено тариф",
   user_blocked: "Заблоковано акаунт",
   user_unblocked: "Розблоковано акаунт",
   role_changed: "Змінено роль",
@@ -109,7 +109,7 @@ export interface DetailEntry {
 const DETAIL_KEY_LABEL: Record<string, string> = {
   from: "Було",
   to: "Стало",
-  plan: "Полиця",
+  plan: "Тариф",
   role: "Роль",
   is_active: "Доступ",
 };

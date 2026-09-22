@@ -28,7 +28,7 @@ export function PlanSummary({ profile }: { profile: AccountProfile | undefined }
     return (
       <div className="space-y-3 text-sm">
         <p className="text-muted-foreground">
-          Не вдалося дізнатися вашу полицю. Перезавантажте сторінку — або подивіться, чим полиці
+          Не вдалося дізнатися ваш тариф. Перезавантажте сторінку — або подивіться, чим тарифи
           різняться, у <PlansLink />.
         </p>
       </div>
@@ -59,7 +59,7 @@ export function PlanSummary({ profile }: { profile: AccountProfile | undefined }
       </dl>
 
       <p className="text-muted-foreground text-sm">
-        {PLAN_CHANGE_NOTE} Чим полиці різняться — у <PlansLink />.
+        {PLAN_CHANGE_NOTE} Чим тарифи різняться — у <PlansLink />.
       </p>
     </div>
   );
@@ -69,7 +69,7 @@ export function PlanSummary({ profile }: { profile: AccountProfile | undefined }
 function PlansLink() {
   return (
     <Link href={PLANS_ROUTE} className="text-primary underline-offset-4 hover:underline">
-      порівнянні полиць
+      порівнянні тарифів
     </Link>
   );
 }

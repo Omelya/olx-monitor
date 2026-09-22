@@ -106,8 +106,8 @@ describe("toPlansResult", () => {
 
 describe("підписи полиць", () => {
   test("обидві відомі полиці мають людську назву", () => {
-    assert.equal(planLabel("free"), "Безкоштовна");
-    assert.equal(planLabel("paid"), "Платна");
+    assert.equal(planLabel("free"), "Безкоштовний");
+    assert.equal(planLabel("paid"), "Платний");
   });
 
   test("невідома полиця показується як є, а не зникає", () => {
@@ -170,7 +170,7 @@ describe("позначка «ваша полиця»", () => {
   });
 
   test("позначка названа словами, а не «поточний тариф №»", () => {
-    assert.match(CURRENT_PLAN_MARK, /полиц/i);
+    assert.match(CURRENT_PLAN_MARK, /тариф/i);
   });
 });
 

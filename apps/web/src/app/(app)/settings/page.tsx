@@ -65,7 +65,7 @@ export default async function SettingsPage() {
       </SettingsSection>
 
       <SettingsSection
-        title="Ваша полиця"
+        title="Ваш тариф"
         description="Межі, які діють для вашого акаунта просто зараз."
       >
         <PlanSummary profile={profile ?? undefined} />

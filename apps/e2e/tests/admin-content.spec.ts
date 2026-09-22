@@ -78,7 +78,7 @@ test.describe("Адмінка: перегляд вмісту акаунта", ()
     await expect(row).toContainText(target.email);
   });
 
-  test("модератор не бачить ні кнопки вмісту, ні полиці з роллю", async ({
+  test("модератор не бачить ні кнопки вмісту, ні тарифу з роллю", async ({
     signedInModerator: page,
     moderatorAccount,
   }) => {
@@ -97,7 +97,7 @@ test.describe("Адмінка: перегляд вмісту акаунта", ()
     // 🔴 Кнопок немає **взагалі**, а не заблокованими: `toHaveCount(0)`, а не
     // `toBeDisabled()`. Сіра кнопка обіцяла б дію, якої в цієї ролі немає.
     await expect(page.getByRole("button", { name: "Подивитися вміст" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Змінити полицю" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Змінити тариф" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Змінити роль" })).toHaveCount(0);
 
     // І самого вмісту теж немає — ні кнопки, ні того, що вона показує.
