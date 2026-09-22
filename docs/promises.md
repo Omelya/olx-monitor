@@ -238,20 +238,20 @@ docker compose run --rm api pytest tests/test_dedup.py::test_duplicate_is_matche
   `apps/api/app/core/config.py:102` (`listing_max_age_days = 3`); власний поріг
   фільтра — `apps/api/app/models/filter.py:172`, а `NULL → дефолт` розбирається
   на місці застосування — `apps/api/app/services/polling.py:858`.
-- **Перевірка:** `tests/test_polling.py:759` —
+- **Перевірка:** `tests/test_polling.py:760` —
   `test_default_age_threshold_is_unchanged_when_the_column_is_empty` (порожня
   колонка = поведінка рівно та, що була до неї); що власний поріг справді
-  пропускає річне оголошення — `tests/test_polling.py:794`
+  пропускає річне оголошення — `tests/test_polling.py:795`
   (`test_own_threshold_notifies_about_a_year_old_listing`); що він не тече на
-  сусідній фільтр — `:822`
+  сусідній фільтр — `:823`
   (`test_own_threshold_does_not_leak_to_a_neighbouring_filter`).
 - **Межа обіцянки:** поріг стосується **віку**, а не новизни. Підняти його не
   означає отримати повторно те, що фільтр уже знаходив: новизна пофільтрова й
   живе в `filter_matches`, і про бачене вдруге не напишуть за будь-якого порога
-  (`tests/test_polling.py:843`,
+  (`tests/test_polling.py:844`,
   `test_own_threshold_does_not_resend_what_the_filter_already_matched`). Так
   само мовчить оголошення **без дати створення** — вік невідомий, і помилка йде
-  в бік мовчання (`apps/api/app/services/polling.py:856`, `tests/test_polling.py:894`).
+  в бік мовчання (`apps/api/app/services/polling.py:856`, `tests/test_polling.py:895`).
 
 ---
 
