@@ -15,7 +15,13 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.autoria import AutoRiaParseError, parse_feed, parse_kyiv_datetime
+from app.autoria import (
+    MILEAGE_PARAM_KEY,
+    YEAR_PARAM_KEY,
+    AutoRiaParseError,
+    parse_feed,
+    parse_kyiv_datetime,
+)
 from app.dedup.fetcher import render_photo_url
 from app.olx import Offer
 from app.olx.models import VIN_PARAM_KEY, parse_vin, raw_vin
@@ -347,7 +353,10 @@ def test_vin_lands_in_raw_in_the_shape_parse_vin_reads(feed_html: str) -> None:
     """
     offer = _by_id(parse_feed(feed_html)[0], 39879481)
     assert parse_vin(offer.raw.get("params")) == "ZCFCL35A405461141"
-    assert offer.raw["params"] == [{"key": VIN_PARAM_KEY, "value": "ZCFCL35A405461141"}]
+    # VIN — перший запис списку; поряд із ним у тому ж діалекті лежать рік і
+    # пробіг (їх читає відсів, `app/autoria/matching.py`), і саме тому тут
+    # перевіряється запис, а не весь список цілком.
+    assert {"key": VIN_PARAM_KEY, "value": "ZCFCL35A405461141"} in offer.raw["params"]
 
 
 def test_masked_vin_is_not_stored_at_all(feed_html: str) -> None:
@@ -364,15 +373,22 @@ def test_masked_vin_is_not_stored_at_all(feed_html: str) -> None:
     assert "WVGZZZCRxTDxxxx50" in feed_html
 
     offer = _by_id(parse_feed(feed_html)[0], 2075973)
-    assert "params" not in offer.raw
     assert parse_vin(offer.raw.get("params")) is None
     assert raw_vin(offer.raw.get("params")) is None
+    # Ключа немає зовсім — не порожній рядок і не маска. Решта `params`
+    # (рік, пробіг) до VIN стосунку не має й лишається на місці.
+    assert VIN_PARAM_KEY not in {param["key"] for param in offer.raw.get("params", [])}
 
 
 def test_offer_without_vin_keeps_raw_minimal(feed_html: str) -> None:
-    """Картка без позначки VIN лишає `raw` таким, яким він був: сам id."""
+    """Картка без позначки VIN не отримує ключа `vin_number` — жодного сурогату.
+
+    Решта `params` при цьому лишається: рік і пробіг у цій картці є, і до
+    відсутності VIN вони стосунку не мають.
+    """
     offer = _by_id(parse_feed(feed_html)[0], 40213930)
-    assert offer.raw == {"id": 40213930}
+    assert offer.raw["id"] == 40213930
+    assert raw_vin(offer.raw.get("params")) is None
 
 
 def test_vin_goes_through_the_single_validator(feed_html: str) -> None:
@@ -392,7 +408,7 @@ def test_vin_goes_through_the_single_validator(feed_html: str) -> None:
             count=1,
         )
         offer = _by_id(parse_feed(mutated)[0], 39879481)
-        assert "params" not in offer.raw, f"{bogus!r} прийняли за VIN"
+        assert raw_vin(offer.raw.get("params")) is None, f"{bogus!r} прийняли за VIN"
 
 
 def test_vin_is_normalised_not_taken_verbatim(feed_html: str) -> None:
@@ -443,3 +459,75 @@ def _by_id(offers: list[Offer], offer_id: int) -> Offer:
     matched = [offer for offer in offers if offer.id == offer_id]
     assert matched, f"у фікстурі немає оголошення {offer_id}"
     return matched[0]
+
+
+# ─────────────── рік і пробіг: ознаки, за якими відсіваємо ───────────────
+
+
+def test_year_and_mileage_land_in_raw_in_olx_dialect(feed_html: str) -> None:
+    """🔴 Рік і пробіг доїжджають до відсіву — тим самим вушком, що й VIN.
+
+    Читає їх `app/autoria/matching.py`, і читає рівно як `params[]` у діалекті
+    OLX: власних полів під них в `Offer` немає навмисно (`Offer` спільний з
+    OLX). Ключі **короткі** — `motor_year`, а не `filter_float_motor_year`:
+    довгі належать простору імен *фільтрів пошуку*.
+    """
+    offer = _by_id(parse_feed(feed_html)[0], 39879481)
+    params = offer.raw["params"]
+    assert {"key": YEAR_PARAM_KEY, "value": 2021} in params
+    # 🔴 Тисячі кілометрів, як у `motor_mileage_thou` в OLX: у картці «258 тис. км».
+    # Число 258000 тут означало б помилку рівно в тисячу разів.
+    assert {"key": MILEAGE_PARAM_KEY, "value": 258} in params
+
+
+def test_mileage_is_a_number_not_a_display_string(feed_html: str) -> None:
+    """Значення — число, а не «258 тис. км»: читачеві нічого доразбирати."""
+    for offer in parse_feed(feed_html)[0]:
+        for param in offer.raw.get("params", []):
+            if param["key"] in (YEAR_PARAM_KEY, MILEAGE_PARAM_KEY):
+                assert isinstance(param["value"], int), param
+
+
+def test_thousands_separator_in_mileage_is_handled(feed_html: str) -> None:
+    """Розряди в пробігу розділені пробілом — і звичайним, і нерозривним."""
+    import re
+
+    for space in (" ", "\xa0"):
+        mutated = re.sub(
+            r'(<li class="item-char js-race"><i[^>]*></i>)[^<]*',
+            rf"\g<1> 1{space}258 тис. км ",
+            feed_html,
+            count=1,
+        )
+        offer = _by_id(parse_feed(mutated)[0], 39879481)
+        assert {"key": MILEAGE_PARAM_KEY, "value": 1258} in offer.raw["params"]
+
+
+def test_car_without_mileage_gets_no_mileage_key(feed_html: str) -> None:
+    """🔴 «без пробігу» — це не нуль, і нулем воно стати не має права.
+
+    Нове авто в стрічці показує «без пробігу» замість числа. Записати туди `0`
+    означало б стверджувати виміряний нульовий пробіг — і такий запис пройшов
+    би фільтр «пробіг до 50 тис.» як справжній. Ключа просто немає, і відсів
+    прочитає це як «ознаки немає» (тобто **не збіг**, коли фільтрують пробігом).
+    """
+    assert "без пробігу" in feed_html
+    offer = _by_id(parse_feed(feed_html)[0], 2075973)
+    assert MILEAGE_PARAM_KEY not in {param["key"] for param in offer.raw.get("params", [])}
+    # Рік при цьому на місці — відсутня одна ознака не забирає решту.
+    assert {"key": YEAR_PARAM_KEY, "value": 2026} in offer.raw["params"]
+
+
+def test_year_comes_from_the_attribute_not_from_the_title(feed_html: str) -> None:
+    """Рік береться з `data-year`, а не виколупується з назви.
+
+    У назві «JCB 531-70 2020 в Києві» чисел три, і два з них — не рік. Тест
+    ламається мутацією: підміна атрибута має змінити результат, підміна назви —
+    ні.
+    """
+    offer = _by_id(parse_feed(feed_html)[0], 40213930)
+    assert {"key": YEAR_PARAM_KEY, "value": 2020} in offer.raw["params"]
+
+    mutated = feed_html.replace('data-year="2020"', 'data-year="1998"', 1)
+    offer = _by_id(parse_feed(mutated)[0], 40213930)
+    assert {"key": YEAR_PARAM_KEY, "value": 1998} in offer.raw["params"]

@@ -27,7 +27,13 @@ from app.schemas.filter import FilterParams
 from app.services.polling import OlxSearcher
 from tests.autoria.conftest import html_response
 
-PARAMS = FilterParams(query="iveco")
+#: Фільтр за самою категорією легкових авто — **без тексту й без цін**.
+#:
+#: ⚠️ Звужувати його тут не можна. Умови фільтра тепер справді застосовуються
+#: (`app/autoria/matching.py`), тож `query="iveco"` лишив би від фікстури одну
+#: картку з трьох, і тести цього файла — про HTTP, ретраї й пагінацію — мовчки
+#: міряли б відсів. Сам відсів перевіряє `tests/autoria/test_matching.py`.
+PARAMS = FilterParams(category_id=108)
 
 
 # ─────────────────────────── контракт OlxSearcher ───────────────────────────
@@ -110,23 +116,21 @@ async def test_promoted_stays_empty(make_client: Any, feed_html: str) -> None:
     assert page.promoted_indexes == ()
 
 
-async def test_query_is_passed_through(make_client: Any, feed_html: str) -> None:
-    """З `FilterParams` береться лише текстовий запит — див. докстрінг клієнта."""
-    client, fake = make_client(html_response(200, feed_html))
-    await client.search(FilterParams(query="iveco daily"), page=2)
-    query = dict(fake.last_request.url.params)
-    assert query["q"] == "iveco daily"
-    assert query["page"] == "2"
-    assert query["size"] == str(FEED_PAGE_SIZE)
+async def test_no_filter_parameters_are_sent(make_client: Any, feed_html: str) -> None:
+    """🔴 У стрічку їде **лише** номер сторінки й розмір — більше нічого.
 
+    Стрічка не приймає жодного фільтра через query: вимір #980 перевірив 12
+    кандидатів на 32 запитах, усі віддали ту саму вибірку, що й базова стрічка.
+    `q` серед них — і саме тому він звідси прибраний: параметр, який нічого не
+    робить, бреше читачеві коду, а «раптом колись запрацює» означало б, що
+    вибірка одного дня зміниться без жодної нашої правки.
 
-async def test_empty_query_sends_no_q(make_client: Any, feed_html: str) -> None:
-    """Фільтр без тексту не має слати порожній `q` — це інша вибірка."""
+    Умови фільтра застосовуються до вже розібраних карток
+    (`app/autoria/matching.py`), і на це є `tests/autoria/test_matching.py`.
+    """
     client, fake = make_client(html_response(200, feed_html))
-    # `FilterParams` вимагає хоч одного звужувального поля, тож фільтр без
-    # тексту — це фільтр за категорією.
-    await client.search(FilterParams(category_id=1532))
-    assert "q" not in dict(fake.last_request.url.params)
+    await client.search(FilterParams(query="iveco daily", price_to=9000, currency="USD"), page=2)
+    assert dict(fake.last_request.url.params) == {"page": "2", "size": str(FEED_PAGE_SIZE)}
 
 
 # ─────────────────────────────── пагінація ───────────────────────────────

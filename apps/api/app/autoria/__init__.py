@@ -38,7 +38,20 @@ from app.autoria.errors import (
     AutoRiaServerError,
     AutoRiaTransportError,
 )
-from app.autoria.parsing import BASE_URL, KYIV, parse_feed, parse_kyiv_datetime
+from app.autoria.matching import (
+    MILEAGE_FILTER_KEY,
+    YEAR_FILTER_KEY,
+    apply_filter,
+    matches,
+)
+from app.autoria.parsing import (
+    BASE_URL,
+    KYIV,
+    MILEAGE_PARAM_KEY,
+    YEAR_PARAM_KEY,
+    parse_feed,
+    parse_kyiv_datetime,
+)
 
 __all__ = [
     "BASE_URL",
@@ -46,6 +59,10 @@ __all__ = [
     "FEED_PAGE_SIZE",
     "FEED_PATH",
     "KYIV",
+    "MILEAGE_FILTER_KEY",
+    "MILEAGE_PARAM_KEY",
+    "YEAR_FILTER_KEY",
+    "YEAR_PARAM_KEY",
     "AutoRiaBlockedError",
     "AutoRiaClient",
     "AutoRiaError",
@@ -54,6 +71,8 @@ __all__ = [
     "AutoRiaRateLimitError",
     "AutoRiaServerError",
     "AutoRiaTransportError",
+    "apply_filter",
+    "matches",
     "parse_feed",
     "parse_kyiv_datetime",
 ]

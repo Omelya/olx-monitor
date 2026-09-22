@@ -215,7 +215,15 @@ def _autoria_failing(exc: Exception) -> Callable[[], Any]:
 #: авто-фільтрам (`_autoria_suits_filter`, задача #978). Тести, які доводять
 #: «джерело працює», мусять брати фільтр, якому це джерело взагалі належить, —
 #: інакше вони зеленіли б і на реалізації, що не ходить в AUTO.RIA ніколи.
-CAR_PARAMS: Final = {"query": "passat b7", "category_id": 108}
+#:
+#: ⚠️ **І без тексту — теж не дрібниця (задача #981).** Тут був
+#: `"query": "passat b7"`, і поки стрічка мовчки ігнорувала `q`, це нічого не
+#: значило. Тепер умови фільтра застосовуються на нашому боці
+#: (`app/autoria/matching.py`), а Passat у фікстурі немає — тож текстовий запит
+#: вирізав би всі три картки, і ці тести («друге джерело взагалі відпрацювало»)
+#: почали б доводити протилежне тому, заради чого написані. Відбір перевіряє
+#: `tests/autoria/test_matching.py`; тут перевіряється підключення.
+CAR_PARAMS: Final = {"category_id": 108}
 
 
 async def _olx_filter(
@@ -710,10 +718,12 @@ async def test_car_filter_runs_the_second_source(
     Без цієї половини ворота були б задоволені реалізацією, яка не пускає в
     AUTO.RIA взагалі нікого.
     """
+    # Без тексту — з тієї ж причини, що й у `CAR_PARAMS`: перевіряємо ворота
+    # за категорією, а не відбір за змістом картки.
     instance, olx = await _olx_filter(
         db_session,
         f"car-{category_id}@example.com",
-        params={"query": "passat b7", "category_id": category_id},
+        params={"category_id": category_id},
     )
     task_env(olx)
     monkeypatch.setattr("app.tasks.polling.AutoRiaClient", _autoria_serving(used_cars_feed))
