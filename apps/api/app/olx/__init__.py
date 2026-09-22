@@ -86,6 +86,11 @@ from app.olx.models import (
     render_photo_url,
 )
 from app.olx.params import build_search_params
+from app.olx.taxonomy import (
+    PASSENGER_CARS_CATEGORY_ID,
+    is_passenger_car_category,
+    is_within_category,
+)
 from app.olx.text import strip_html
 from app.olx.tls import NoAlpnSSLContext, build_ssl_context
 
@@ -96,6 +101,7 @@ __all__ = [
     "DEFAULT_PHOTO_SIZE",
     "MAX_LIMIT",
     "MAX_OFFSET",
+    "PASSENGER_CARS_CATEGORY_ID",
     "RAW_KEPT_KEYS",
     "NoAlpnSSLContext",
     "Offer",
@@ -135,6 +141,8 @@ __all__ = [
     "decode_offer_code",
     "encode_offer_id",
     "extract_prerendered_state",
+    "is_passenger_car_category",
+    "is_within_category",
     "parse_categories",
     "parse_category_filters",
     "parse_cities",

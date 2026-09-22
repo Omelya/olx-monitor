@@ -49,6 +49,13 @@
 джерело тепер можна без редеплою, а середовище, де перемикачем ніхто не
 користувався, поводиться точно так, як раніше.
 
+⚠️ **Прапорця мало — потрібна ще й підхожа категорія** (`_autoria_suits_filter`,
+задача #978). Стрічка, у яку ходить `AutoRiaClient`, одна й зашита намертво —
+вживані легкові авто, — тож фільтр про нерухомість приносив би з неї картки
+авто, знайдені за словом «квартира». Обидві перевірки стоять тут, у викликачі,
+**до створення клієнта**: «не наш фільтр» має означати рівно те саме, що
+«вимкнене джерело».
+
 Форма вибору — **не** «замість», а «після»: OLX ходить завжди й першим, його
 підсумок і є підсумком задачі. Друге джерело — окремий, повністю ізольований
 прохід, який не може ні змінити цей підсумок, ні впасти назовні.
@@ -63,6 +70,7 @@ from typing import Any
 
 from celery import shared_task
 from celery.exceptions import MaxRetriesExceededError
+from sqlalchemy import select
 
 from app.autoria import AutoRiaClient
 from app.core.config import settings
@@ -76,8 +84,8 @@ from app.core.locks import (
 )
 from app.core.loop import run_async
 from app.core.redis import redis_client
-from app.models import RUNTIME_AUTORIA_ENABLED, ListingSource, PollRun, PollRunStatus
-from app.olx import OlxClient
+from app.models import RUNTIME_AUTORIA_ENABLED, Filter, ListingSource, PollRun, PollRunStatus
+from app.olx import OlxClient, is_passenger_car_category
 from app.services import runtime_settings
 from app.services.poll_runs import elapsed_ms, purge_poll_runs, record_poll_runs
 from app.services.polling import FilterPoller, PollResult, PollStatus, select_due_filter_ids
@@ -193,7 +201,7 @@ async def _run_poll(filter_id: int) -> PollResult:
     # частоту й так обмежує слот.
     async with OlxClient() as olx, session_factory() as session:
         result = await FilterPoller(session, olx).poll(filter_id)
-    if await _autoria_enabled():
+    if await _autoria_enabled() and await _autoria_suits_filter(filter_id):
         await _run_second_source(filter_id)
     return result
 
@@ -233,12 +241,71 @@ async def _autoria_enabled() -> bool:
         return settings.autoria_enabled
 
 
+async def _autoria_suits_filter(filter_id: int) -> bool:
+    """Чи цьому фільтру взагалі є що шукати в AUTO.RIA — питання про **категорію**.
+
+    🔴 **Прапорець вмикає джерело, а не підписує йому всі фільтри.** Стрічка, у
+    яку ходить `AutoRiaClient`, одна й зашита намертво — `/uk/car/used/`, тобто
+    **вживані легкові авто** (`app/autoria/client.py`, `FEED_PATH`), — а от
+    параметрів фільтра вона майже не приймає: у запит їде лише текст
+    (`_query()`). Тому фільтр «квартира в центрі» без воріт приносив би з
+    AUTO.RIA картки авто, знайдені за словом «квартира», — і людина отримувала б
+    сповіщення про чужий товар з увімкненням прапорця. Саме це й лікує задача
+    #978.
+
+    Межа проводиться за тим, **що реально віддає стрічка**, а не за словом
+    «авто» в назві категорії: це «Легкові автомобілі» (108) і марки під ними.
+    Сестри з тієї самої «Авто» (1532) — вантажівки, автобуси, водний транспорт —
+    лишаються поза воротами, бо для них в AUTO.RIA інші стрічки, а ця віддала б
+    їм легковики; розгорнуто — в `app/olx/taxonomy.py`.
+
+    ⚠️ **Перевірка стоїть тут, у викликачі, а не всередині другого джерела** —
+    рівно з тієї ж причини, що й перевірка прапорця (див. `_autoria_enabled`):
+    «не наш фільтр» мусить означати те саме, що «вимкнене джерело», тобто
+    **жодного створення `AutoRiaClient` і жодного запиту**, а не клієнта, який
+    сходив і викинув результат.
+
+    ⚠️ **Безпечний дефолт тут протилежний до `_autoria_enabled`, і це навмисно.**
+    Там нечитабельний стан лишає поведінку попередньою; тут нечитабельний стан
+    (немає фільтра, `params` не розбираються, таксономія недоступна) — це «ні».
+    Ціна помилки несиметрична: пропущений похід у друге джерело — це затримка в
+    сповіщеннях, а вгадане «так» — це шквал сповіщень про чужий товар.
+
+    📌 **Категорію не вгадуємо з тексту запиту.** `category_id` у `FilterParams`
+    не обов'язковий (`app/schemas/filter.py`), і фільтр без нього — **не**
+    авто-фільтр: «passat» у назві ще не означає, що людина шукає авто.
+    """
+    try:
+        async with session_factory() as session:
+            params = await session.scalar(select(Filter.params).where(Filter.id == filter_id))
+    except Exception:
+        logger.exception(
+            "Фільтр %s: не вдалося прочитати категорію — друге джерело (AUTO.RIA) пропускаю",
+            filter_id,
+        )
+        return False
+    category_id = params.get("category_id") if isinstance(params, dict) else None
+    if not isinstance(category_id, int):
+        category_id = None
+    if is_passenger_car_category(category_id):
+        return True
+    # `debug`, а не `info`: прохід по неавтомобільних фільтрах — це нормальна
+    # робота, яка трапляється десятки разів на хвилину, і рядок на кожен такий
+    # фільтр перетворив би лог воркера на шум.
+    logger.debug(
+        "Фільтр %s: категорія %s — не легкові авто, друге джерело (AUTO.RIA) пропускаю",
+        filter_id,
+        category_id,
+    )
+    return False
+
+
 async def _run_second_source(filter_id: int) -> None:
     """Той самий фільтр другим джерелом — AUTO.RIA (роадмап §2.5.2, крок 8).
 
     🔴 **Головне про цю функцію — те, чого вона не може зробити.** Друге
     джерело існує як страховка від зупинки першого (§12.2), тож воно не має
-    права стати другою точкою відмови. Звідси три властивості, і кожна з них
+    права стати другою точкою відмови. Звідси чотири властивості, і кожна з них
     закрита тестом (`tests/test_second_source.py`):
 
     * **її взагалі немає, поки прапорець вимкнений.** Перевірка стоїть у
@@ -248,6 +315,11 @@ async def _run_second_source(filter_id: int) -> None:
     * **вона нічого не повертає й ніщо з неї не долітає нагору.** Підсумок
       проходу — це підсумок OLX; від нього залежать бекоф і `last_checked_at`,
       і чуже джерело не має права на них впливати;
+    * **її немає для фільтрів, яким нема чого шукати в AUTO.RIA.** Друга
+      перевірка, і теж у викликачі, до створення клієнта: стрічка AUTO.RIA — це
+      вживані легкові авто, тож фільтр про нерухомість, вантажівки чи
+      автозапчастини туди не йде взагалі (`_autoria_suits_filter`, задача
+      #978);
     * **`except Exception` — свідомо найширший.** 403, таймаут, зміна розмітки,
       падіння парсера — усе це має лишитися рядком у логах. Виняток, випущений
       звідси, дійшов би до `_poll`, а той поставив би на бекоф **весь фільтр**,

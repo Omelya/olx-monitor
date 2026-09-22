@@ -21,6 +21,12 @@
    `AUTORIA_ENABLED` в обидва боки, а порожня таблиця лишає поведінку рівно
    такою, якою вона була до появи цієї таблиці.
 
+5. **Увімкнений прапорець — це ще не «всім фільтрам».** Стрічка AUTO.RIA одна
+   й зашита намертво (вживані легкові авто), тож фільтр про нерухомість
+   приносив би з неї картки авто за словом «квартира» — рівно та скарга, з
+   якої виросла задача #978. Ворота стоять поруч із прапорцем і мають рівно
+   ту саму властивість: «не наш фільтр» означає **жодного** `AutoRiaClient`.
+
 Точка, яку всі тести смикають, — `_run_poll` (`app/tasks/polling.py`):
 єдине місце в проєкті, де вибирається джерело. Навмисно не `_poll` — той тягне
 за собою лок, слот і бекоф на Redis, а предмет цього файлу до координації
@@ -35,7 +41,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Final
 
 import httpx
 import pytest
@@ -51,6 +57,7 @@ from app.models import (
     PollRun,
     RuntimeSetting,
 )
+from app.olx import taxonomy
 from app.services import runtime_settings
 from app.services.polling import PollStatus
 from app.tasks.polling import _autoria_enabled, _run_poll
@@ -93,6 +100,19 @@ def _clean_flag_cache() -> Iterator[None]:
     runtime_settings.invalidate()
     yield
     runtime_settings.invalidate()
+
+
+@pytest.fixture(autouse=True)
+def _clean_taxonomy_cache() -> Iterator[None]:
+    """Забути закешоване дерево категорій до й після кожного тесту.
+
+    Той самий мотив, що й у `_clean_flag_cache`: `app/olx/taxonomy.py` тримає
+    мапу `id → parent_id` у пам'яті процесу довіку (`lru_cache`), і тест, який
+    підміняє снімок, лишив би по собі чужу мапу наступним.
+    """
+    taxonomy.invalidate()
+    yield
+    taxonomy.invalidate()
 
 
 class ExplodingAutoRia:
@@ -188,10 +208,22 @@ def _autoria_failing(exc: Exception) -> Callable[[], Any]:
     return factory
 
 
-async def _olx_filter(session: AsyncSession, email: str) -> tuple[Filter, FakeOlx]:
-    """Фільтр і підставний OLX з одним свіжим оголошенням у видачі."""
+#: Категорія фільтра за замовчуванням у цьому файлі — «Легкові автомобілі».
+#:
+#: 🔴 **Не `85` («Мобільні телефони»), як у решті тестів, і це не дрібниця.**
+#: Друге джерело ходить у стрічку вживаних легкових авто й відкрите лише
+#: авто-фільтрам (`_autoria_suits_filter`, задача #978). Тести, які доводять
+#: «джерело працює», мусять брати фільтр, якому це джерело взагалі належить, —
+#: інакше вони зеленіли б і на реалізації, що не ходить в AUTO.RIA ніколи.
+CAR_PARAMS: Final = {"query": "passat b7", "category_id": 108}
+
+
+async def _olx_filter(
+    session: AsyncSession, email: str, *, params: dict[str, Any] | None = None
+) -> tuple[Filter, FakeOlx]:
+    """Авто-фільтр і підставний OLX з одним свіжим оголошенням у видачі."""
     user = await make_user(session, email)
-    instance = await make_filter(session, user)
+    instance = await make_filter(session, user, params=params or dict(CAR_PARAMS))
     olx = FakeOlx(search_payload([offer_payload(1001, title="iPhone 15 з OLX")]))
     return instance, olx
 
@@ -324,7 +356,7 @@ async def test_broken_second_source_does_not_break_the_first(
     `_run_second_source` стоїть найширший `except Exception`.
     """
     user = await make_user(db_session, f"broken-{label}@example.com")
-    instance = await make_filter(db_session, user)
+    instance = await make_filter(db_session, user, params=dict(CAR_PARAMS))
     # Другий прохід по фільтру: перший був би тихим засіянням і сповіщень не
     # створив би — а довести треба саме те, що сповіщення вціліло.
     olx = FakeOlx(search_payload([offer_payload(2001, title="перше оголошення")]))
@@ -582,3 +614,185 @@ async def test_value_is_cached_for_a_short_while(
 
     runtime_settings.invalidate()
     assert await _autoria_enabled() is False
+
+
+# ───────── 5. увімкнено, але фільтр не авто — джерело не чіпають ─────────
+#
+# Стрічка AUTO.RIA одна: `/uk/car/used/`, вживані легкові авто. З фільтра в неї
+# їде лише текст запиту, тому «квартира в центрі» повернула б звідти авто,
+# знайдені за словом «квартира». Ворота — `_autoria_suits_filter`
+# (`app/tasks/polling.py`), і перевіряється в них не результат, а те саме, що в
+# секції 1: клієнта **не створювали**.
+
+
+@pytest.mark.parametrize(
+    ("category_id", "what"),
+    [
+        (1, "Нерухомість — корінь гілки, з якої й прийшла скарга"),
+        (1610, "Комерційна нерухомість"),
+        (85, "Мобільні телефони — дефолт решти тестів проєкту"),
+        # 🔴 Найтонша межа з усіх: сестри «Легкових» по «Авто» (1532). Слово
+        # «авто» в назві є, а стрічка `/uk/car/used/` віддала б замість них
+        # легковики — тобто теж чужий товар, просто менш помітно.
+        (222, "Вантажні автомобілі — сестра 108 по «Авто»"),
+        (225, "Автобуси"),
+        (1532, "«Авто» — батько 108, а не 108: під ним і вантажівки теж"),
+        (2357, "Автозапчастини — «авто» в назві є, авто немає"),
+        # Категорії, якої в таксономії немає взагалі (OLX прибрав, фільтр
+        # лишився). Підйом по `parent_id` упирається в порожнечу — і це «ні».
+        (99_999_999, "категорії немає в дереві"),
+        (None, "категорії не вказано взагалі"),
+    ],
+)
+async def test_non_car_filter_never_builds_the_client(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+    category_id: int | None,
+    what: str,
+) -> None:
+    """Прапорець увімкнено, але фільтр не про легкові авто — жодного клієнта.
+
+    🔴 **Лічильник, а не `ExplodingAutoRia`** — з тієї ж причини, що й у
+    `test_database_flag_actually_stops_the_second_source`. `_run_second_source`
+    ловить `except Exception` найширшим (і саме для цього він там стоїть), тож
+    AssertionError із конструктора фейкового клієнта був би мовчки проковтнутий,
+    а тест лишився б зеленим на реалізації **без воріт узагалі**. Перевірено
+    мутацією: з прибраним `_autoria_suits_filter` цей тест падає.
+
+    `category_id=None` у списку навмисно: вгадувати категорію з тексту запиту
+    заборонено — «passat» у назві фільтра ще не означає, що людина шукає авто,
+    а ціна помилки тут — шквал чужих сповіщень.
+    """
+    params: dict[str, Any] = {"query": "квартира в центрі"}
+    if category_id is not None:
+        params["category_id"] = category_id
+    instance, olx = await _olx_filter(db_session, f"nocar-{category_id}@example.com", params=params)
+    task_env(olx)
+    built: list[Any] = []
+
+    def spy(*_: Any, **__: Any) -> Any:
+        built.append(category_id)
+        raise AssertionError("не має створюватись")
+
+    monkeypatch.setattr("app.tasks.polling.AutoRiaClient", spy)
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+
+    result = await _run_poll(instance.id)
+
+    assert built == [], f"клієнт AUTO.RIA створили для фільтра, якому він не належить: {what}"
+    assert result.status is PollStatus.OK, what
+    sources = list(await db_session.scalars(select(Listing.source)))
+    assert sources == [ListingSource.OLX], what
+
+
+@pytest.mark.parametrize(
+    ("category_id", "what"),
+    [
+        (108, "самі «Легкові автомобілі»"),
+        # Нащадок: під 108 лежать ~95 марок (`app/olx/data/categories.json`).
+        # Ancestry рахується по `parent_id`, тож новий бренд у снімку
+        # запрацює сам, без правок у коді.
+        (973, "BMW — марка під 108"),
+        (1009, "Ford — ще одна марка під 108"),
+    ],
+)
+async def test_car_filter_runs_the_second_source(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+    used_cars_feed: str,
+    category_id: int,
+    what: str,
+) -> None:
+    """Дзеркало попереднього: авто-фільтр — і друге джерело справді працює.
+
+    Без цієї половини ворота були б задоволені реалізацією, яка не пускає в
+    AUTO.RIA взагалі нікого.
+    """
+    instance, olx = await _olx_filter(
+        db_session,
+        f"car-{category_id}@example.com",
+        params={"query": "passat b7", "category_id": category_id},
+    )
+    task_env(olx)
+    monkeypatch.setattr("app.tasks.polling.AutoRiaClient", _autoria_serving(used_cars_feed))
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+
+    await _run_poll(instance.id)
+
+    sources = list(await db_session.scalars(select(Listing.source)))
+    assert sources.count(ListingSource.AUTO_RIA) == 3, what
+
+
+async def test_unreadable_taxonomy_closes_the_gate(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+) -> None:
+    """Снімок категорій недоступний — у друге джерело не йдемо.
+
+    🔴 Напрямок безпечного дефолту тут **протилежний** до `_autoria_enabled`, і
+    це навмисно. Нечитабельний прапорець лишає поведінку попередньою, бо ціна
+    помилки симетрична; нечитабельна таксономія — ні: «так» навмання означає
+    сповіщення про авто тому, хто шукає квартиру. Зіпсований снімок при цьому
+    не має валити прохід — статус лишається `OK`, інакше `_poll` пригальмував
+    би фільтр бекофом через чужий файл.
+
+    ⚠️ **Фільтр тут — марка (973 BMW), а не сама 108.** Рівність кореню —
+    константа в коді, і дерево для неї не потрібне взагалі: фільтр рівно на
+    «Легкових автомобілях» переживе втрату снімка й піде в AUTO.RIA, як і
+    раніше. Зачиняються ворота саме там, де без дерева відповіді немає, —
+    на нащадках.
+    """
+    instance, olx = await _olx_filter(
+        db_session,
+        "no-taxonomy@example.com",
+        params={"query": "passat b7", "category_id": 973},
+    )
+    task_env(olx)
+    monkeypatch.setattr("app.olx.taxonomy.load_categories", lambda: None)
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+    built: list[int] = []
+
+    def spy(*_: Any, **__: Any) -> Any:
+        # Знову лічильник, а не виняток: див. тест вище.
+        built.append(1)
+        raise AssertionError("не має створюватись")
+
+    monkeypatch.setattr("app.tasks.polling.AutoRiaClient", spy)
+
+    result = await _run_poll(instance.id)
+
+    assert built == [], "без таксономії ворота мають бути зачинені, а не відчинені"
+    assert result.status is PollStatus.OK
+    sources = list(await db_session.scalars(select(Listing.source)))
+    assert sources == [ListingSource.OLX]
+
+
+async def test_broken_second_source_on_a_car_filter_spares_the_first(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+) -> None:
+    """Ворота відчинені, за ними AUTO.RIA лежить — гарантія М10 не постраждала.
+
+    Секція 3 доводить це саме по собі; тут те саме, але вже **крізь ворота**,
+    щоб нова перевірка не могла тихо перетворити падіння другого джерела на
+    падіння проходу: шлях «категорія підійшла → клієнт створився → впав» тепер
+    довший, ніж був.
+    """
+    instance, olx = await _olx_filter(db_session, "car-broken@example.com")
+    task_env(olx)
+    monkeypatch.setattr(
+        "app.tasks.polling.AutoRiaClient", _autoria_failing(RuntimeError("розмітку переписали"))
+    )
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+
+    result = await _run_poll(instance.id)
+
+    assert result.status is PollStatus.OK
+    assert result.listings_created == 1
+    assert not await db_session.scalar(
+        select(Listing.id).where(Listing.source == ListingSource.AUTO_RIA).limit(1)
+    )

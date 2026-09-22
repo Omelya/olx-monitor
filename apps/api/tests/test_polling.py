@@ -218,11 +218,12 @@ async def make_filter(
     last_checked_at: datetime | None = None,
     exclude_words: Sequence[str] = (),
     listing_max_age_days: int | None = None,
+    params: dict[str, Any] | None = None,
 ) -> Filter:
     instance = Filter(
         user_id=user.id,
         name=name,
-        params={"query": "iphone 15", "category_id": 85},
+        params=params if params is not None else {"query": "iphone 15", "category_id": 85},
         check_interval_seconds=check_interval_seconds,
         is_active=is_active,
         last_checked_at=last_checked_at,
