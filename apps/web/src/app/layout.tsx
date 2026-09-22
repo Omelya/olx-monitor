@@ -23,7 +23,7 @@ const fontVariables = `${geistSans.variable} ${geistMono.variable}`;
 
 export const metadata: Metadata = {
   title: BRAND,
-  description: "Моніторинг оголошень OLX за вашими фільтрами",
+  description: "Моніторинг оголошень за вашими умовами",
   applicationName: BRAND,
   // ⚠️ iOS не читає `manifest.webmanifest` — ні назви, ні іконки, ні
   // `display: standalone`. Усе це там задається мета-тегами, і без них

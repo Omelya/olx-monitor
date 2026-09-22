@@ -43,7 +43,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: BRAND,
     short_name: BRAND,
-    description: "Моніторинг оголошень OLX за вашими фільтрами",
+    description: "Моніторинг оголошень за вашими умовами",
     lang: "uk",
     dir: "ltr",
     start_url: "/filters",
