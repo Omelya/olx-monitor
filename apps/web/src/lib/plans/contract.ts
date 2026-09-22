@@ -27,8 +27,8 @@ import type { PlanList, PlanName, PlanRead } from "@/lib/api/types";
  * об'єднанню й неповноту не ловить ніколи.
  */
 export const PLAN_LABELS: Record<PlanName, string> = {
-  free: "Безкоштовна",
-  paid: "Платна",
+  free: "Безкоштовний",
+  paid: "Платний",
 };
 
 /**
@@ -61,8 +61,8 @@ export function planLabel(name: string): string {
  * тут було б тим самим невиконаним зобов'язанням, тільки словами.
  */
 export const PLAN_CHANGE_NOTE =
-  "Полицю змінює адміністратор сервісу — самостійного переходу поки що немає. " +
-  "Якщо потрібна платна, напишіть нам.";
+  "Тариф змінює адміністратор сервісу — самостійного переходу поки що немає. " +
+  "Якщо потрібен платний, напишіть нам.";
 
 /**
  * Підписи осей, якими полиці різняться.
@@ -105,7 +105,7 @@ export function isCurrentPlan(name: string, current: string | undefined): boolea
 }
 
 /** Позначка «ви тут» — одним словом, бо стоїть у заголовку картки полиці. */
-export const CURRENT_PLAN_MARK = "Ваша полиця";
+export const CURRENT_PLAN_MARK = "Ваш тариф";
 
 /**
  * Чотири осі однієї полиці в порядку показу — щоб картка й таблиця не

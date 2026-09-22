@@ -102,7 +102,7 @@ async def test_free_plan_cannot_connect_a_webhook(
     assert response.status_code == 403, response.text
     assert error_code(response) == "webhook_requires_paid_plan"
     # Причина названа словами, а не самим кодом: це єдине, що людина побачить.
-    assert "платній полиці" in response.json()["error"]["message"]
+    assert "платному тарифі" in response.json()["error"]["message"]
 
 
 async def test_refusal_leaves_no_channel_behind(

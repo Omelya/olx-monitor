@@ -59,17 +59,17 @@ _PRESETS_NOTE = (
 #: у `GET /me` (поле `max_active_watches`) і в тексті помилки —
 #: `watch_limit_reached` називає число саме цієї людини.
 _PLAN_LIMITS_NOTE = (
-    "Кількість активних стежень залежить від полиці (`plan` у `GET /me`):\n\n"
+    "Кількість активних стежень залежить від тарифу (`plan` у `GET /me`):\n\n"
     f"* `free` — до **{FREE_MAX_ACTIVE_WATCHES}** одночасно активних;\n"
     f"* `paid` — до **{settings.max_active_watches_per_user}**.\n\n"
     "Призупинені (`is_active: false`) не рахуються: вони не коштують запитів в OLX. "
-    "Число своєї полиці віддає `GET /me`; перевищення дає `409 watch_limit_reached` — "
-    "з числом саме цієї полиці."
+    "Число свого тарифу віддає `GET /me`; перевищення дає `409 watch_limit_reached` — "
+    "з числом саме цього тарифу."
 )
 
 #: Те саме для маршрутів, де ліміт — не головна тема опису, а наслідок.
 _PLAN_LIMITS_NOTE_SHORT = (
-    f"\n\nСам ліміт залежить від полиці: **{FREE_MAX_ACTIVE_WATCHES}** активних на "
+    f"\n\nСам ліміт залежить від тарифу: **{FREE_MAX_ACTIVE_WATCHES}** активних на "
     f"`free`, **{settings.max_active_watches_per_user}** на `paid`; своє число — "
     "у `GET /me`."
 )
@@ -85,7 +85,7 @@ _PLAN_LIMITS_NOTE_SHORT = (
         "Сторінка малюється без другого запиту, і сам список — теж один запит, а не "
         "один на рядок.\n\n"
         "Пагінації немає навмисно, як і в `GET /filters`: кількість обмежена лімітом "
-        f"активних стежень (на найширшій полиці це {settings.max_active_watches_per_user}), "
+        f"активних стежень (на найширшому тарифі це {settings.max_active_watches_per_user}), "
         "тож повний список — це один невеликий запит."
     ),
     responses=error_responses(status.HTTP_401_UNAUTHORIZED),

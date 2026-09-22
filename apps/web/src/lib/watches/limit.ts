@@ -98,7 +98,7 @@ export function watchLimitCopy(failure: WatchFailureInput): WatchLimitCopy {
       ? // Бекенд не назвав числа — переказуємо його ж повідомлення, у якому
         // число є. Вигадувати своє «схоже» тут нізвідки.
         failure.message
-      : `Ваша полиця дозволяє ${limit} ${pluralWatches(limit)} одночасно — і всі вони зараз зайняті.`;
+      : `Ваш тариф дозволяє ${limit} ${pluralWatches(limit)} одночасно — і всі вони зараз зайняті.`;
 
   const hint =
     "Щоб звільнити місце, вимкніть або видаліть якесь зі стежень у списку «Стеження». " +
@@ -115,7 +115,7 @@ export function watchLimitCopy(failure: WatchFailureInput): WatchLimitCopy {
     message,
     hint,
     upgrade:
-      "На платній полиці стежень більше. Скільки саме — видно в таблиці тарифів; " +
+      "На платному тарифі стежень більше. Скільки саме — видно в таблиці тарифів; " +
       "там же написано, як на неї перейти.",
     showPlans: true,
     limit,

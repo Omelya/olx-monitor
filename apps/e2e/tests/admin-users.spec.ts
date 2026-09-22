@@ -63,7 +63,7 @@ test.describe("Адмінка: розділи про людей", () => {
     // де видно, що розкладка прав доїхала від `readMe()` до розмітки.
     expect(adminAccount.role).toBe("superadmin");
     await expect(page.getByRole("button", { name: "Заблокувати" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Змінити полицю" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Змінити тариф" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Змінити роль" })).toBeVisible();
   });
 

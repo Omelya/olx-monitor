@@ -77,14 +77,14 @@ _VERIFIED_NOTE = (
 #: і в тексті помилки — `active_filter_limit_reached` та `validation_error` по
 #: полю `check_interval_seconds` називають число саме цієї людини.
 _PLAN_LIMITS_NOTE = (
-    "Обмеження залежать від полиці (`plan` у `GET /me`):\n\n"
+    "Обмеження залежать від тарифу (`plan` у `GET /me`):\n\n"
     f"* `free` — до **{FREE_MAX_ACTIVE_FILTERS}** одночасно активних фільтрів, перевірка не "
     f"частіше ніж раз на **{FREE_MIN_CHECK_INTERVAL_SECONDS}** с;\n"
     f"* `paid` — до **{settings.max_active_filters_per_user}** активних, не частіше ніж раз на "
     f"**{settings.min_check_interval_seconds}** с.\n\n"
-    "Числа своєї полиці віддає `GET /me`; перевищення дає `409 "
+    "Числа свого тарифу віддає `GET /me`; перевищення дає `409 "
     "active_filter_limit_reached` (кількість) або `422 validation_error` по полю "
-    "`check_interval_seconds` (періодичність) — з числом саме цієї полиці."
+    "`check_interval_seconds` (періодичність) — з числом саме цього тарифу."
 )
 
 #: Теж повторюється — у всіх маршрутів, що віддають `FilterRead`.
@@ -109,7 +109,7 @@ async def _with_warnings(instance: Filter, validator: FilterValueValidator) -> F
     summary="Список своїх фільтрів",
     description=(
         "Тільки фільтри власника токена, найновіші згори. "
-        "Пагінації немає навмисно: кількість активних обмежена полицею — на найширшій "
+        "Пагінації немає навмисно: кількість активних обмежена тарифом — на найширшому "
         f"це **{settings.max_active_filters_per_user}**, — і повний список це один невеликий "
         "запит. Вимкнених фільтрів у ліміт не входить, але їх у людини теж одиниці."
         + _WARNINGS_NOTE

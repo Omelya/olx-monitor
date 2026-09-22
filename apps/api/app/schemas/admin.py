@@ -131,7 +131,7 @@ class AdminUserRead(BaseModel):
         examples=["user@example.com"],
     )
     role: UserRole = Field(description="Роль у сервісі.", examples=["user"])
-    plan: UserPlan = Field(description="Полиця.", examples=["paid"])
+    plan: UserPlan = Field(description="Тариф.", examples=["paid"])
     is_active: bool = Field(
         description=(
             "`false` — акаунт **заблокований**: увійти не може і його фільтри не "

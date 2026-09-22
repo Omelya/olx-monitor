@@ -502,7 +502,7 @@ CheckInterval = Annotated[
         ge=settings.min_check_interval_seconds,
         le=settings.max_check_interval_seconds,
         description=(
-            "Періодичність перевірки, секунди. Нижня межа залежить від полиці "
+            "Періодичність перевірки, секунди. Нижня межа залежить від тарифу "
             "(`plan` у `GET /me`) — в OLX ходимо консервативно."
         ),
         examples=[300],

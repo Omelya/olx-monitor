@@ -213,9 +213,9 @@ await adminPage.waitForTimeout(300);
 // (причина тут необов'язкова — асиметрія навмисна).
 const second = shotUsers[1];
 await adminPage.goto(`${baseURL}/admin/users/${second.id}`, { waitUntil: "load" });
-await adminPage.getByRole("button", { name: "Змінити полицю" }).click();
+await adminPage.getByRole("button", { name: "Змінити тариф" }).click();
 await adminPage.getByRole("alertdialog").waitFor();
-await adminPage.getByRole("alertdialog").getByRole("radio", { name: "Платна" }).check();
+await adminPage.getByRole("alertdialog").getByRole("radio", { name: "Платний" }).check();
 await adminPage
   .getByRole("alertdialog")
   .getByLabel(/Причина/)

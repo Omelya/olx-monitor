@@ -76,7 +76,7 @@ class CheckIntervalTooShortError(ValidationError):
 
     def __init__(self, minimum: int) -> None:
         super().__init__(
-            f"На вашій полиці перевірка не частіше ніж раз на {minimum} с.",
+            f"На вашому тарифі перевірка не частіше ніж раз на {minimum} с.",
             details=[
                 ErrorDetail(
                     field="check_interval_seconds",

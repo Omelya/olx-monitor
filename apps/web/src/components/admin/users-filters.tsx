@@ -103,7 +103,7 @@ export function UsersFilters({ query }: { query: UsersQuery }) {
         ))}
       </ChipRow>
 
-      <ChipRow label="Полиця">
+      <ChipRow label="Тариф">
         {PLAN_OPTIONS.map((plan) => (
           <Chip
             key={plan ?? "any"}
