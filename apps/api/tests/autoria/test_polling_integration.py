@@ -43,14 +43,21 @@ async def poller_for(
     """Фабрика «фільтр + поллер на AUTO.RIA, який віддає задану сторінку»."""
     clients: list[AutoRiaClient] = []
 
-    async def factory(email: str, html: str) -> tuple[Filter, FilterPoller, AutoRiaClient]:
+    async def factory(
+        email: str, html: str, *, params: dict[str, Any] | None = None
+    ) -> tuple[Filter, FilterPoller, AutoRiaClient]:
         user = User(email=email, password_hash="argon2id$fake")
         db_session.add(user)
         await db_session.commit()
         instance = Filter(
             user_id=user.id,
-            name="Iveco Daily",
-            params={"query": "iveco daily"},
+            name="Легкові авто",
+            # ⚠️ Фільтр за самою категорією, **без тексту** — і це важливо.
+            # Відсів на нашому боці (`app/autoria/matching.py`) справжній: із
+            # `{"query": "iveco daily"}` сюди дійшла б одна картка з трьох, і
+            # тести цього файла — про ланцюг, а не про відбір — міряли б не те,
+            # що збиралися. Про сам відсів є `tests/autoria/test_matching.py`.
+            params=params or {"category_id": 108},
             check_interval_seconds=300,
         )
         db_session.add(instance)
