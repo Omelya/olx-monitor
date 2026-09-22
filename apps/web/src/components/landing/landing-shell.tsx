@@ -54,7 +54,7 @@ export function LandingShell({ children }: { children: React.ReactNode }) {
             <RadarIcon aria-hidden className="text-primary size-4" />
             {BRAND}
           </span>
-          <span>Моніторинг оголошень OLX</span>
+          <span>Моніторинг оголошень за вашими умовами</span>
         </div>
       </footer>
     </div>

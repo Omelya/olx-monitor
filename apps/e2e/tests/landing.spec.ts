@@ -24,7 +24,7 @@ test.describe("Лендінг", () => {
     // Саме лендінг, а не форма входу: до цієї задачі гостя звідси відкидало.
     await expect(page).toHaveURL(/\/$/);
     await expect(
-      page.getByRole("heading", { level: 1, name: /Потрібне оголошення/ }),
+      page.getByRole("heading", { level: 1, name: /Знаходьте потрібне оголошення/ }),
     ).toBeVisible();
 
     // Заголовок рівно один: ієрархія сторінки має лишитися осмисленою.
