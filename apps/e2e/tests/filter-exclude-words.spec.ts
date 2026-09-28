@@ -24,6 +24,8 @@ import { serverAction } from "../src/ui";
  * `apps/api/tests/test_exclude_words.py`.
  */
 
+// `exact` обов'язковий: поле має тултіп-підказку з іменем-надмножиною
+// (`${label}: докладніше`), і нестрогий getByLabel матчить обидва елементи.
 const FIELD = "Виключити оголошення зі словами";
 
 test.describe("Виключні слова", () => {
@@ -37,7 +39,9 @@ test.describe("Виключні слова", () => {
     await page.getByLabel("Пошуковий запит").fill("iphone 15");
     // Навмисно неохайно: різний регістр, повтор, порожній рядок, пробіли по
     // краях — рівно те, як люди й заповнюють такі поля.
-    await page.getByLabel(FIELD).fill("На Запчастини\n\nрозбитий\n  РОЗБИТИЙ  \nне робочий");
+    await page
+      .getByLabel(FIELD, { exact: true })
+      .fill("На Запчастини\n\nрозбитий\n  РОЗБИТИЙ  \nне робочий");
 
     const created = serverAction(page);
     await page.getByRole("button", { name: "Створити фільтр" }).click();
@@ -55,7 +59,7 @@ test.describe("Виключні слова", () => {
 
     await page.getByLabel("Назва фільтра").fill("Ноутбук без биття");
     await page.getByLabel("Пошуковий запит").fill("ноутбук");
-    await page.getByLabel(FIELD).fill("розбитий\nна запчастини");
+    await page.getByLabel(FIELD, { exact: true }).fill("розбитий\nна запчастини");
     const createdAction = serverAction(page);
     await page.getByRole("button", { name: "Створити фільтр" }).click();
     await createdAction;
@@ -65,7 +69,7 @@ test.describe("Виключні слова", () => {
     await page.goto(`/filters/${created!.id}`);
 
     // Рівно те, що збереглося, — рядок у рядок.
-    await expect(page.getByLabel(FIELD)).toHaveValue("розбитий\nна запчастини");
+    await expect(page.getByLabel(FIELD, { exact: true })).toHaveValue("розбитий\nна запчастини");
     await page.screenshot({ path: "screenshots/filter-exclude-words-form.png", fullPage: true });
 
     // «Відкрив і зберіг» не має нічого стирати, хоча `PUT` замінює список цілком.
@@ -87,7 +91,7 @@ test.describe("Виключні слова", () => {
     await page.getByLabel("Назва фільтра").fill("Забагато слів");
     await page.getByLabel("Пошуковий запит").fill("ноутбук");
     await page
-      .getByLabel(FIELD)
+      .getByLabel(FIELD, { exact: true })
       .fill(Array.from({ length: 51 }, (_, index) => `слово${index}`).join("\n"));
 
     await page.getByRole("button", { name: "Створити фільтр" }).click();
