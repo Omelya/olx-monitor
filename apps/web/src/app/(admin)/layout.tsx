@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 
 import { AdminNav } from "@/components/admin/admin-nav";
+import { AppSidebar } from "@/components/app-sidebar";
 import { SiteHeader } from "@/components/site-header";
 import { readMe } from "@/lib/auth/me";
 import { isModerator } from "@/lib/auth/roles";
@@ -30,10 +31,10 @@ import { isModerator } from "@/lib/auth/roles";
  * `/admin` існує, і перебором `/admin/*` можна вивчити карту адмінки, не маючи
  * до неї доступу. `notFound()` не розкриває навіть факту її існування — для
  * того, хто не адмін, сервіс виглядає так, ніби адмінки немає взагалі. Разом
- * із тим, що посилання в шапці показується лише за роллю, це дає одну
+ * із тим, що пункт навігації показується лише за роллю, це дає одну
  * узгоджену картину замість двох суперечливих. Ціною зручності ми не платимо:
  * людина без прав сюди й не збиралася, а та, що має права, побачить розділ
- * там, де й очікує, — у шапці.
+ * там, де й очікує, — у списку розділів (sidebar на ПК, drawer на телефоні).
  *
  * ⚠️ **Гейт тут — не заміна перевірці на бекенді, а її дублювання для UI.**
  * Кожен адмінський маршрут API перевіряє роль сам, і `403` не залежить від
@@ -41,8 +42,12 @@ import { isModerator } from "@/lib/auth/roles";
  * без прав отримала б порожній екран із помилками замість чесного «такого
  * немає».
  *
- * Каркас навмисно **ширший** за `max-w-3xl` основного застосунку: адмінські
- * розділи — це таблиці й ряди метрик, яким у три колонки тісно.
+ * Каркас має ту саму зовнішню стелю, що й `(app)/layout.tsx` (`max-w-7xl`), і
+ * той самий постійний sidebar — навігація по сервісу не має зникати від того,
+ * що людина зайшла в адмінку. Різниця лише в контенті: там `<main>` тримає
+ * власний `max-w-3xl`, а тут не тримає нічого — адмінські розділи це таблиці
+ * й ряди метрик, яким у три колонки тісно, тож їм віддано всю ширину після
+ * sidebar.
  */
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const me = await readMe();
@@ -56,9 +61,12 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   return (
     <div className="flex min-h-dvh flex-col">
       <SiteHeader email={me?.email} role={me?.role} />
-      <div className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-16">
-        <AdminNav />
-        <main>{children}</main>
+      <div className="mx-auto flex w-full max-w-7xl flex-1">
+        <AppSidebar admin />
+        <div className="w-full min-w-0 flex-1 px-4 py-6 pb-16">
+          <AdminNav />
+          <main>{children}</main>
+        </div>
       </div>
     </div>
   );

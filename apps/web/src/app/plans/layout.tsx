@@ -19,7 +19,13 @@ import { FILTERS_ROUTE } from "@/lib/routes";
  *
  * Тому тут мінімум: логотип, тема — і жодної навігації по розділах. Гість, що
  * прийшов подивитися на тарифи, ще не має куди по ній ходити, а залогінений
- * приходить сюди з налаштувань і повертається кнопкою «назад».
+ * приходить сюди з налаштувань і повертається кнопкою «назад». Ні постійного
+ * sidebar, ні гамбургера тут немає саме тому: вони ведуть у застосунок, куди
+ * гостя все одно не пустять.
+ *
+ * Рядок шапки тягнеться до `max-w-7xl` — щоб логотип стояв там само, звідки
+ * людина сюди прийшла, а не стрибав праворуч на вужчій стелі. Контент при
+ * цьому лишається в `max-w-3xl`: сітка тарифів — це текст, а не таблиця.
  *
  * Логотип веде на `/filters`: гостя звідти middleware приведе на вхід, а
  * залогіненого — у застосунок. Це рівно те, чого хоче кожен із них.
@@ -28,7 +34,7 @@ export default function PlansLayout({ children }: { children: React.ReactNode })
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="bg-background/80 sticky top-0 z-40 border-b backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-3xl items-center gap-2 px-4">
+        <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4">
           <Link
             href={FILTERS_ROUTE}
             className="focus-visible:ring-ring mr-auto flex items-center gap-2 rounded-md font-semibold tracking-tight whitespace-nowrap focus-visible:ring-3 focus-visible:outline-none"

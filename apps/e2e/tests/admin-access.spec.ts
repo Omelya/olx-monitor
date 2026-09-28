@@ -4,10 +4,10 @@ import { expect, test } from "../src/fixtures";
  * Межа адмінки з боку звичайного користувача.
  *
  * 🔴 **Перевіряється саме те, що адмінки для нього не існує — ніде.** Це два
- * різні твердження, і потрібні обидва: посилання немає в шапці, і сама адреса
+ * різні твердження, і потрібні обидва: пункта немає в навігації, і сама адреса
  * не відкривається. Одне без другого нічого не варте — сховане посилання не
- * захищає адресу, а закрита адреса не пояснює, чому в шапці висить пункт, який
- * веде в глухий кут.
+ * захищає адресу, а закрита адреса не пояснює, чому в навігації висить пункт,
+ * який веде в глухий кут.
  *
  * 🔴 **`/admin` віддає «сторінку не знайдено», а не редірект і не «немає
  * прав».** Вибір свідомий (див. докстрінг `(admin)/layout.tsx`): відповідь
@@ -26,15 +26,24 @@ test.describe("Доступ до адмінки", () => {
     await page.goto("/filters");
     await expect(page.getByRole("heading", { name: "Мої фільтри" })).toBeVisible();
 
-    // Ширина береться найбільша: підписи розділів показані, тобто шапка тут у
-    // найповнішому вигляді. Якби пункт з'явився лише на широкому екрані,
-    // вузький viewport сховав би поломку.
+    // 🔴 **Шукаємо по всій сторінці, а не в межах `<header>`.** Розділи
+    // переїхали з шапки в sidebar і drawer, і перевірка, прив'язана до
+    // `<header>`, лишилася б зеленою назавжди — просто тому, що посилань там
+    // більше немає взагалі. Порожня область не доводить нічого.
     await page.setViewportSize({ width: 1280, height: 800 });
-
-    const header = page.locator("header");
-    await expect(header.getByRole("link", { name: "Адмінка" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Адмінка", exact: true })).toHaveCount(0);
     // Ще й за адресою: підпис могли б перейменувати, а посилання лишити.
-    await expect(header.locator('a[href="/admin"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/admin"]')).toHaveCount(0);
+
+    // І на телефоні — у відкритій панелі, куди пункт так само не має потрапити.
+    // Без цього кроку мобільна навігація лишилася б неперевіреною: на 1280px
+    // drawer навіть не монтується.
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.getByRole("button", { name: "Відкрити меню" }).click();
+    const drawer = page.getByRole("navigation", { name: "Розділи (меню)" });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByRole("link", { name: "Адмінка", exact: true })).toHaveCount(0);
+    await expect(drawer.locator('a[href="/admin"]')).toHaveCount(0);
   });
 
   test("звичайний користувач не потрапляє на /admin", async ({ signedIn: page }) => {

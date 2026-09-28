@@ -1,5 +1,6 @@
 import { createAccount, PASSWORD } from "../src/backend";
 import { expect, test } from "../src/fixtures";
+import { goToSection } from "../src/ui";
 
 /**
  * Сторінка налаштувань і зміна пароля.
@@ -18,8 +19,7 @@ test.describe("Налаштування акаунта", () => {
     await expect(page.getByRole("heading", { name: "Налаштування", exact: true })).toBeVisible();
     // Пошта read-only — просто текстом, без інпута. Шукаємо її саме в картці
     // «Обліковий запис»: на сторінці та сама адреса є ще й у секції
-    // підтвердження пошти, а в шапці її від `lg` немає взагалі
-    // (`site-header.tsx` — підписи розділів і пошта в 736px не вміщаються).
+    // підтвердження пошти, а від `md` — ще й у шапці (`site-header.tsx`).
     // `.first()` по всій сторінці мовчки ловив би будь-яке з цих місць.
     await expect(
       page.getByRole("region", { name: "Обліковий запис" }).getByText(account.email),
@@ -28,10 +28,14 @@ test.describe("Налаштування акаунта", () => {
     await expect(page.getByRole("button", { name: "Змінити пароль" })).toBeVisible();
   });
 
-  test("у шапці є посилання на налаштування", async ({ signedIn: page }) => {
+  test("у навігації є посилання на налаштування", async ({ signedIn: page }) => {
     await page.goto("/filters");
 
-    await page.getByRole("link", { name: "Налаштування" }).click();
+    // Через помічник, а не `getByRole` на місці: розділ живе в sidebar або в
+    // drawer залежно від ширини вікна, і на вузькому viewport панель спершу
+    // треба відкрити. Без цього тест клікав би по посиланню, якого ще немає
+    // в DOM.
+    await goToSection(page, "Налаштування");
 
     await expect(page).toHaveURL(/\/settings$/);
   });
