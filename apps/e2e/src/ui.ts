@@ -154,3 +154,52 @@ export function toast(page: Page, text: string | RegExp): Locator {
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+/**
+ * Навігація по розділах — sidebar на ПК, drawer на телефоні.
+ *
+ * 🔴 **Навіщо помічник, а не `getByRole("link", { name })` на місці.** Розділи
+ * живуть у двох різних панелях, і яка з них доступна, залежить від ширини
+ * вікна: від `lg` (1024px) стоїть постійний sidebar, нижче — кнопка-гамбургер,
+ * що відкриває drawer. Тест, який просто клікає по посиланню, на вузькому
+ * viewport клікав би в порожнечу: панель ще закрита, посилання в DOM немає
+ * взагалі (Base UI не монтує вміст закритого drawer).
+ *
+ * ⚠️ **`aria-label` у панелей різні — «Розділи» і «Розділи (меню)».** Це не
+ * недогляд і не дублювання: на мобільному відкритий drawer сусідить із
+ * прихованим `lg`-sidebar, і однакове ім'я зробило б
+ * `getByRole("navigation", { name: "Розділи" })` неоднозначним — strict mode
+ * поклав би тест, і причину довелося б шукати в розмітці, а не в тесті.
+ */
+export function sectionNav(page: Page, mobile = false): Locator {
+  return page.getByRole("navigation", { name: mobile ? "Розділи (меню)" : "Розділи" });
+}
+
+/**
+ * Відкрити мобільне меню. Ідемпотентно — повторний виклик не закриє відкрите.
+ *
+ * Чекає саме на видимий `nav` усередині панелі, а не на саму кнопку: drawer
+ * їде зі зсувом (`transition-transform`), і клік по розділу під час анімації
+ * промахується повз посилання, яке ще рухається.
+ */
+export async function openNavDrawer(page: Page): Promise<Locator> {
+  const nav = sectionNav(page, true);
+  if (!(await nav.isVisible())) {
+    await page.getByRole("button", { name: "Відкрити меню" }).click();
+  }
+  await expect(nav).toBeVisible();
+  return nav;
+}
+
+/**
+ * Перейти в розділ так, як це зробила б людина на поточній ширині вікна.
+ *
+ * Сам вирішує, чи треба спершу відкрити drawer: до `lg` відкриває, від `lg`
+ * клікає по sidebar. Завдяки цьому той самий тест читається однаково на
+ * будь-якому viewport.
+ */
+export async function goToSection(page: Page, name: string): Promise<void> {
+  const width = page.viewportSize()?.width ?? 0;
+  const nav = width < 1024 ? await openNavDrawer(page) : sectionNav(page);
+  await nav.getByRole("link", { name, exact: true }).click();
+}
