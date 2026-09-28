@@ -57,8 +57,17 @@ from app.schemas.vehicle_report import (
 from app.services.vehicle_report import VehicleReportService
 from tests.conftest import auth_headers, create_user_with_tokens, error_code
 
-#: Категорія «Легкові автомобілі» — єдина, де VIN узагалі буває.
+#: Корінь гілки «Легкові автомобілі». ⚠️ У живих даних оголошення в ньому
+#: **не лежать** — див. `KIA_CATEGORY`.
 CARS_CATEGORY = 108
+
+#: Категорія-марка «Kia» — дитина 108 і рівно те, що стоїть у справжньому
+#: оголошенні (`olx.ua/d/uk/obyavlenie/kia-ceed-2009-rk-ID11mboV.html`). Марок
+#: під 108 аж 96, і кожне автооголошення живе в одній із них, а не в корені.
+KIA_CATEGORY = 1037
+
+#: «Мото» — сестра 108 по «Авто» (1532). Слово «авто» в гілці є, авто немає.
+MOTO_CATEGORY = 109
 
 #: Валідний VIN: 17 знаків, без `I`, `O`, `Q`.
 VIN = "WVWZZZ1JZ3W386752"
@@ -229,6 +238,73 @@ async def test_valid_vin_on_non_vehicle_is_still_not_a_vehicle(
     assert report.actions == ()
     # Головне: жодного обвинувачення на чужому предметі.
     assert report.wanted is WantedVerdict.UNKNOWN
+
+
+async def test_listing_in_a_brand_subcategory_is_a_vehicle(db_session: AsyncSession) -> None:
+    """🔴 Оголошення лежить у марці, а не в корені 108 — і звіт має малюватися.
+
+    Це відтворення скарги користувача (задача #1041): жива Kia Ceed має
+    `category_id=1037`, а ворота звіту порівнювали категорію **рівністю** з
+    108. Під 108 — 96 марок, і в самому корені не лежить жодне оголошення,
+    тобто пласка рівність відкидала як «не авто» практично весь легковий
+    транспорт OLX. Звідси й `not_a_vehicle` замість звіту на кожній картці.
+
+    Перевіряємо не `found`, а саме «не `not_a_vehicle`»: предмет тесту — ворота,
+    а не вміст реєстру.
+    """
+    user = await _user(db_session, "brand-subcategory@example.com")
+    listing = await seed_listing(
+        db_session, 5020, category_id=KIA_CATEGORY, raw_params=params(vin_number=VIN)
+    )
+    await _watched(db_session, user, listing)
+    await add_action(db_session, registered_on=date(2023, 6, 1), oper_code=315, brand="KIA")
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.status is VehicleReportStatus.FOUND
+    assert report.vin == VIN
+
+
+async def test_sibling_branch_is_still_not_a_vehicle(db_session: AsyncSession) -> None:
+    """Підйом по дереву не має відчинити ворота сестрам 108.
+
+    «Мото» (109) висить під тією ж «Авто» (1532), що й легковики, — саме такі
+    категорії найлегше пропустити, якщо звіряти гілку неуважно (наприклад по
+    1532). Реєстр МВС, за яким будується звіт, веде легкові авто.
+    """
+    user = await _user(db_session, "moto@example.com")
+    listing = await seed_listing(
+        db_session, 5021, category_id=MOTO_CATEGORY, raw_params=params(vin_number=VIN)
+    )
+    await _watched(db_session, user, listing)
+    await add_action(db_session, registered_on=date(2023, 6, 1), oper_code=315)
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.status is VehicleReportStatus.NOT_A_VEHICLE
+    assert report.vin is None
+
+
+async def test_unknown_category_is_let_through(db_session: AsyncSession) -> None:
+    """`category_id is None` — це «не знаємо», і ворота його пропускають.
+
+    🔴 Рішення свідоме, а не побічний ефект заміни функції: сам помічник
+    `is_passenger_car_category(None)` відповідає «ні», тож наївна заміна
+    зробила б `not_a_vehicle` ще для одного класу оголошень — тих, у кого
+    категорія не доїхала з OLX. Ціна помилки несиметрична: зайвий звіт на
+    невідомому предметі нічого не стверджує без валідного VIN, а мовчки
+    вимкнений звіт користувач бачить як зламану функцію.
+    """
+    user = await _user(db_session, "no-category@example.com")
+    listing = await seed_listing(
+        db_session, 5022, category_id=None, raw_params=params(vin_number=VIN)
+    )
+    await _watched(db_session, user, listing)
+
+    report = await service(db_session).for_listing(user.id, listing.id)
+
+    assert report.status is VehicleReportStatus.NOT_FOUND
+    assert report.vin == VIN
 
 
 async def test_not_found_is_not_a_clean_car(db_session: AsyncSession) -> None:

@@ -25,6 +25,24 @@
 1,7 % хибних звинувачень (§2.5.5 п. 4), а обвинуватити невинного продавця
 дорожче, ніж проґавити винного.
 
+🔴 **Категорія перевіряється по гілці, і `None` — це не «не авто».** Ворота
+перед звітом пропускають 108 «Легкові автомобілі» **разом із 96 марками під
+нею** (`app/olx/taxonomy.is_passenger_car_category`); оголошення завжди лежить
+у листку-марці, тож рівність кореню 108 закривала б звіт майже для всіх авто.
+Оголошення **без** категорії (`category_id is None`) ворота проходить: невідома
+категорія — це «не знаємо», і мовчки вимикати звіт ще для одного класу
+оголошень дорожче, ніж показати його там, де предмет не авто (VIN усе одно
+має пройти `parse_vin`, а без валідного VIN звіт нічого не стверджує).
+Помічник на `None` відповідає «ні», тому умова тут перевіряє `None` окремо —
+це навмисно, а не забута ланка.
+
+⚠️ **Якщо снімок категорій недоступний, ворота звужуються до самої 108.**
+Дерево читається з файла в пакеті (`app/olx/data/categories.json`), тобто в
+проді воно є завжди, поки є образ; порожній снімок означав би зламану збірку.
+Але якщо це станеться, підйом по `parent_id` дасть «ні» для всіх марок, і звіт
+повернеться до `not_a_vehicle` — рівно до тієї поведінки, яку ця правка й
+лікує. Помиляємось у бік «не показали зайвого», а не «показали чуже».
+
 🔴 **Аукціонний блок читається звідси ж, але його порожнеча — найслабша з
 усіх.** `auction_lots` наповнюється поштучно й вручну (див. модель), а не
 знімком джерела: відсутність лоту за VIN не означає ні «авто не з аукціону»,
@@ -50,6 +68,7 @@ from app.models.stolen_vehicle import StolenVehicle
 from app.models.vehicle_oper_code import VehicleOperCode
 from app.models.vehicle_registration import VehicleRegistration
 from app.models.vehicle_registry_import import VehicleRegistryImport
+from app.olx import is_passenger_car_category
 from app.olx.models import parse_vin, raw_vin
 from app.schemas.vehicle_report import AuctionStatus, VehicleReportStatus, WantedVerdict
 from app.services.listings import listing_is_visible
@@ -69,9 +88,6 @@ __all__ = [
 #: константою, бо це єдиний код, який ми називаємо поіменно: для покупця він
 #: означає, що авто офіційно списане, і ховати його в списку дій не можна.
 SCRAPPED_OPER_CODE: Final = 540
-
-#: Категорія OLX «Легкові автомобілі» — єдина, де VIN узагалі може бути.
-VEHICLE_CATEGORY_ID: Final = 108
 
 #: Ключі `params[]` з атрибутами авто, як їх пише продавець. ⚠️ Без префіксів
 #: `filter_enum_`/`filter_float_` — ті належать простору імен фільтрів пошуку,
@@ -246,7 +262,15 @@ class VehicleReportService:
         # VIN донорського авто — і звіт про нього був би звітом не про той
         # предмет: ланцюжок чужих власників, а в найгіршому разі й
         # «авто в розшуку» на оголошенні про двері.
-        if listing.category_id is not None and listing.category_id != VEHICLE_CATEGORY_ID:
+        #
+        # 🔴 **По гілці, а не рівністю 108.** Оголошення живуть у листках-марках
+        # (Kia — 1037, BMW — 973; під 108 їх 96), а в самій 108 не лежить жодне.
+        # Рівність кореню відкидала б як «не авто» практично кожне справжнє
+        # автооголошення, і звіт для них не малювався б ніколи (задача #1041).
+        # Питання про гілку ставимо тим самим помічником, що й полінг
+        # (`app/tasks/polling.py`, `_autoria_suits_filter`), — другого читача
+        # `categories.json` у проєкті бути не повинно.
+        if listing.category_id is not None and not is_passenger_car_category(listing.category_id):
             return VehicleReport(
                 status=VehicleReportStatus.NOT_A_VEHICLE,
                 listing=None if claimed.is_empty() else claimed,
