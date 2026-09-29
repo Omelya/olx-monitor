@@ -74,7 +74,14 @@ _VISIBILITY_NOTE = (
         "не віддається ніколи.\n\n"
         "Поле `scope` показує, наскільки широко довелося брати зріз: `city` → "
         "`region` → `country`. Відповідь по країні й відповідь по місту — різні за "
-        "вагою твердження, і клієнт має бачити, яке з них отримав." + _VISIBILITY_NOTE
+        "вагою твердження, і клієнт має бачити, яке з них отримав.\n\n"
+        "Поле `precision` — **другий, незалежний вимір**: наскільки точним був сам "
+        "ключ сегмента. `exact` — саме ця модель і рік випуску, `model` — модель "
+        "без року, `category` — уся категорія (так само для категорій, у яких "
+        "підсегментів немає). Сегмент звужується спершу ключем і лише потім гео, "
+        "бо точний ключ по країні точніший за розмитий у місті, тож `scope: "
+        '"country"` з `precision: "exact"` — штатна й **хороша** відповідь, а не '
+        "ознака нестачі даних." + _VISIBILITY_NOTE
     ),
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
@@ -96,6 +103,7 @@ async def read_listing_price_benchmark(
         median_high=result.median_high,
         listings=result.listings,
         scope=result.scope,
+        precision=result.precision,
         window_days=result.window_days,
     )
 

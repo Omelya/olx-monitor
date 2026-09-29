@@ -723,6 +723,8 @@ export interface paths {
      *
      *     Поле `scope` показує, наскільки широко довелося брати зріз: `city` → `region` → `country`. Відповідь по країні й відповідь по місту — різні за вагою твердження, і клієнт має бачити, яке з них отримав.
      *
+     *     Поле `precision` — **другий, незалежний вимір**: наскільки точним був сам ключ сегмента. `exact` — саме ця модель і рік випуску, `model` — модель без року, `category` — уся категорія (так само для категорій, у яких підсегментів немає). Сегмент звужується спершу ключем і лише потім гео, бо точний ключ по країні точніший за розмитий у місті, тож `scope: "country"` з `precision: "exact"` — штатна й **хороша** відповідь, а не ознака нестачі даних.
+     *
      *     Видно лише **свої** оголошення — ті, що знайшов один із фільтрів людини або за якими вона стежить. Чуже чи неіснуюче оголошення однаково дає `404`.
      */
     get: operations["read_listing_price_benchmark"];
@@ -2353,6 +2355,21 @@ export interface components {
      * @enum {string}
      */
     AuctionStatus: "no_vin" | "no_data" | "found";
+    /**
+     * BenchmarkPrecision
+     * @description Наскільки точним був **ключ** сегмента — окремо від того, наскільки широке гео.
+     *
+     *     🔴 Це другий вимір відповіді, а не варіант `scope`. `scope` каже, де
+     *     шукали (місто / область / країна), `precision` — **що саме** порівнювали:
+     *     «медіана саме твого Ceed 2015» і «медіана всіх Kia» — різні за довірою
+     *     твердження, і без цього поля інтерфейс друкував би їх з однаковою
+     *     впевненістю.
+     *
+     *     Порядок значень — від точного до грубого, у тому ж напрямку, у якому їх
+     *     пробує `_segments()`.
+     * @enum {string}
+     */
+    BenchmarkPrecision: "exact" | "model" | "category";
     /**
      * BenchmarkVerdict
      * @description Де стоїть ціна оголошення відносно кошика, у якому лежить медіана.
@@ -5348,9 +5365,21 @@ export interface components {
      *       "listings": 214,
      *       "median_high": 31622.78,
      *       "median_low": 23713.74,
+     *       "precision": "exact",
      *       "price": "18000.00",
      *       "scope": "city",
      *       "verdict": "below",
+     *       "window_days": 30
+     *     }
+     * @example {
+     *       "currency": "UAH",
+     *       "listings": 41,
+     *       "median_high": 23624.55,
+     *       "median_low": 17763.57,
+     *       "precision": "model",
+     *       "price": "18000.00",
+     *       "scope": "country",
+     *       "verdict": "within",
      *       "window_days": 30
      *     }
      * @example {
@@ -5402,6 +5431,11 @@ export interface components {
        * @example city
        */
       scope?: components["schemas"]["SegmentScope"] | null;
+      /**
+       * @description Наскільки точним був **ключ** сегмента — вимір, незалежний від `scope`: `exact` — саме ця модель і рік, `model` — модель без року, `category` — уся категорія (і так само для категорій без підсегментів). `null` — коли жоден зріз не набрав даних.
+       * @example exact
+       */
+      precision?: components["schemas"]["BenchmarkPrecision"] | null;
       /**
        * Window Days
        * @description Скільки останніх днів увійшло в розподіл.

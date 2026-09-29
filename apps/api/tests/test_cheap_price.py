@@ -166,6 +166,7 @@ async def test_unknown_verdict_never_becomes_cheap(db_session: AsyncSession) -> 
         median_high=None,
         listings=0,
         scope=None,
+        precision=None,
         window_days=30,
     )
 

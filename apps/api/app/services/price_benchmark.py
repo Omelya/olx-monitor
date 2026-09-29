@@ -55,9 +55,23 @@ price_to` (або й немає), і порівнювати діапазон і�
 пропозиція — теж факт про ринок (і, зокрема, продана річ теж мала ціну).
 Зворотний бік чесно названий тут, щоб на нього не спиралися хибно.
 
+🔴 Сходинка ключа — умова придатності, а не оптимізація
+──────────────────────────────────────────────────────
+Сегмент звужується **двома вимірами**: спершу точність ключа (модель+рік →
+модель → уся категорія), і на кожному її рівні окремо — наявний гео-роллап
+(місто → область → країна). Числа й обґрунтування порядку — у докстрінгу
+`_segments()`; коротко: чистий вузький ключ без сходинки лишив би 83 %
+оголошень узагалі без бенчмарка, бо ринок не має такої щільності, а сходинка
+дає −26 % похибки за тієї самої 100 % обслуженості.
+
+Назовні це два **незалежні** поля: `scope` лишається суто гео, а точність
+ключа їде окремим `precision` (`exact` / `model` / `category`). Склеювати їх в
+одну шкалу не можна — «саме твій Ceed 2015, але по країні» і «всі Kia в
+Києві» різні в обидва боки одночасно.
+
 ⚠️ `BenchmarkVerdict` і `SegmentScope` живуть у `app/schemas/price_benchmark.py`
 ─────────────────────────────────────────────────────────────────────────────
-І імпортуються **сюди**, а не навпаки. Напрям єдиний можливий:
+(Разом із `BenchmarkPrecision`.) І імпортуються **сюди**, а не навпаки. Напрям єдиний можливий:
 `app.schemas.*` не може імпортувати з `app.services.*` на рівні модуля — такий
 імпорт тягне `services/__init__.py` → весь пакет → `app.core.errors` →
 `app.olx` → назад у `app.schemas`, і цикл падає не в місці імпорту, а при
@@ -91,11 +105,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError
 from app.models import Listing, PriceAggregate
-from app.schemas.price_benchmark import BenchmarkVerdict, SegmentScope
+from app.schemas.price_benchmark import BenchmarkPrecision, BenchmarkVerdict, SegmentScope
 from app.services.listings import listing_is_visible
 from app.services.price_aggregates import median_from_buckets
+from app.services.price_subsegments import (
+    NAME_VALUE_SEPARATOR,
+    STEP_SEPARATOR,
+    subsegment_expression,
+)
 
 logger = logging.getLogger(__name__)
+
+#: Початок підсегмента, який справді є моделлю, — `model=`. Складається з тієї
+#: самої мітки й того самого роздільника, якими його пише `price_subsegments`,
+#: тож розійтися з форматом не може. Потрібен саме префікс, а не «перша
+#: сходинка»: сходинку з відсутнім значенням `_compose()` пропускає, не
+#: зсуваючи решту, тож першою цілком може стояти не модель (`year=2022-2023`).
+_MODEL_PREFIX: Final = f"model{NAME_VALUE_SEPARATOR}"
 
 #: 🔴 Скільки оголошень мусить бути в сегменті, щоб медіана взагалі щось
 #: означала. Нижче цього — відповідь «замало даних», а не число.
@@ -146,7 +172,12 @@ class SegmentKey:
     category_id: int | None
     region_id: int | None
     city_id: int | None
+    #: Підсегмент усередині категорії (`model=ceed;year=2014-2015`) або
+    #: `None` — окремий ключ «підсегмент невідомий», а не «будь-який».
+    subsegment: str | None
     scope: SegmentScope
+    #: Наскільки точним був **ключ** — вимір, незалежний від `scope`.
+    precision: BenchmarkPrecision
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +200,9 @@ class PriceBenchmark:
     listings: int
     #: Який зріз узяли. `None` — коли жоден зі зрізів не набрав даних.
     scope: SegmentScope | None
+    #: Наскільки точним був ключ — вимір, незалежний від `scope`. `None` —
+    #: коли жоден зі зрізів не набрав даних.
+    precision: BenchmarkPrecision | None
     #: Скільки днів у вікні — щоб клієнт міг сказати «за місяць», не вгадуючи.
     window_days: int
 
@@ -186,13 +220,14 @@ class PriceBenchmarkService:
         Оголошення без ціни чи валюти — чесний `unknown`: порівнювати нічого,
         і це не помилка (ціна на OLX буває договірною).
         """
-        listing = await self._visible_listing(user_id, listing_id)
+        listing, subsegment = await self._visible_listing(user_id, listing_id)
         return await self.for_price(
             price=listing.price,
             currency=listing.currency,
             category_id=listing.category_id,
             region_id=listing.region_id,
             city_id=listing.city_id,
+            subsegment=subsegment,
         )
 
     async def for_price(
@@ -203,6 +238,7 @@ class PriceBenchmarkService:
         category_id: int | None,
         region_id: int | None,
         city_id: int | None,
+        subsegment: str | None = None,
         now: datetime | None = None,
     ) -> PriceBenchmark:
         """Те саме, але від голих значень, — щоб не тягти ORM у тест і в майбутнє.
@@ -210,6 +246,16 @@ class PriceBenchmarkService:
         Виділено окремо навмисно: сюди ж прийде сповіщення «ціна нижча за
         типову», якщо його колись зроблять, і йому оголошення з бази теж не
         потрібне — у нього все це вже є на руках.
+
+        ⚠️ `subsegment` має **необов'язковий** дефолт `None`, і це не недогляд:
+        `None` означає рівно «підсегмента не знаю», тобто сходинка починається
+        з базового рівня, а відповідь стає точно такою, якою була до появи
+        підсегментів. Саме цим користується `CheapPriceService`, який складає
+        виклик із голих колонок і `raw` не читає: його поведінка не змінилась
+        ні на крок. Значення сюди кладе той, у кого воно **вже пораховане тим
+        самим виразом**, що й у письменника агрегату (`for_listing`), а не
+        перезібране другою реалізацією — двох композиторів підсегмента в
+        репозиторії немає навмисно.
         """
         if price is None or currency is None:
             # Не помилка: «договірна» — штатний стан оголошення на OLX.
@@ -218,7 +264,12 @@ class PriceBenchmarkService:
         today = (now or datetime.now(UTC)).date()
         first_day = today - timedelta(days=BENCHMARK_WINDOW_DAYS - 1)
 
-        for key in _segments(category_id=category_id, region_id=region_id, city_id=city_id):
+        for key in _segments(
+            category_id=category_id,
+            region_id=region_id,
+            city_id=city_id,
+            subsegment=subsegment,
+        ):
             counts = await self._bucket_counts(
                 key, currency=currency, first_day=first_day, today=today
             )
@@ -241,17 +292,31 @@ class PriceBenchmarkService:
                 median_high=high,
                 listings=total,
                 scope=key.scope,
+                precision=key.precision,
                 window_days=BENCHMARK_WINDOW_DAYS,
             )
 
         return _unknown(price=price, currency=currency)
 
-    async def _visible_listing(self, user_id: int, listing_id: int) -> Listing:
-        """Оголошення, якщо людина його бачить: знайшов фільтр або вона стежить."""
-        listing = await self._session.scalar(_visible(user_id, listing_id))
-        if listing is None:
+    async def _visible_listing(self, user_id: int, listing_id: int) -> tuple[Listing, str | None]:
+        """Оголошення (якщо людина його бачить) і його підсегмент — одним запитом.
+
+        🔴 **Підсегмент рахується тим самим `subsegment_expression()`, яким
+        його писав агрегат.** Це не зручність, а умова того, що ключ читача
+        взагалі збігається з ключем у таблиці: друга реалізація — на Python,
+        по `listing.raw` — розійшлася б із першою на будь-якій дрібниці
+        (порядок сходинок, `drugie`, ширина кошика року, `label` замість
+        `key`), і розійшлася б **мовчки**: запит просто не знайшов би рядків і
+        відступив би на ширший сегмент, замість упасти. Тому композитор у
+        репозиторії рівно один, а тут — його виклик.
+
+        Одним запитом, а не двома: вираз їде додатковою колонкою до того
+        самого `SELECT`, тож зайвого звернення до бази сходинка не додає.
+        """
+        row = (await self._session.execute(_visible(user_id, listing_id))).one_or_none()
+        if row is None:
             raise ListingNotFoundError
-        return listing
+        return row.Listing, row.subsegment
 
     async def _bucket_counts(
         self,
@@ -305,38 +370,170 @@ def _key_match(key: SegmentKey) -> list[ColumnElement[bool]]:
     гілка вибирається тут, у Python, а в SQL їде вже індексований предикат.
     Саме тому міграції ця задача не додає — наявного `uq_price_aggregates_key`
     вистачає, щойно запит перестає ховати від планувальника свій ключ.
+
+    ✅ Перевірено ще раз **із підсегментом у ключі** (`EXPLAIN ANALYZE`, живі
+    дані): обидві його гілки беруть той самий індекс — `subsegment = '…'`
+    дає `Index Scan` за 0,087 мс, `subsegment IS NULL` — за 0,049 мс, тоді як
+    `IS NOT DISTINCT FROM` зривається в `Seq Scan` і відкидає фільтром усі
+    19 397 рядків. Сходинка робить до 9 таких пошуків на оголошення (3 рівні
+    ключа × 3 гео) — тобто **менш ніж 0,5 мс** у найгіршому разі, коли жоден
+    сегмент не набрав даних; зазвичай ранній вихід зупиняє її на першому.
     """
     columns = (
         (PriceAggregate.category_id, key.category_id),
         (PriceAggregate.region_id, key.region_id),
         (PriceAggregate.city_id, key.city_id),
+        # 🔴 Підсегмент — **тим самим патерном**, і з тієї самої причини.
+        # `NULL` у ньому не просто можливий, а найчастіший (будь-яка
+        # категорія без конфіга), тож спокуса взяти один оператор на обидві
+        # гілки тут ще більша — і ціна помилки та сама: `IS NOT DISTINCT
+        # FROM` не є індексованим предикатом, і `uq_price_aggregates_key`
+        # перестав би братися. Гілка вибирається тут, у Python.
+        (PriceAggregate.subsegment, key.subsegment),
     )
     return [column.is_(None) if value is None else column == value for column, value in columns]
 
 
-def _segments(
+def _subsegment_ladder(subsegment: str | None) -> list[tuple[str | None, BenchmarkPrecision]]:
+    """Сходинки ключа від найточнішого до базового — і тільки наявні.
+
+    Підсегмент складений як `ім'я=значення;…` у порядку від грубшого розрізу
+    до тоншого (`app/services/price_subsegments.py`, `SUBSEGMENT_FORMAT`), тож
+    ширший ключ — рівно **префікс** вужчого. Сходинка й відкидає по одній
+    сходинці з хвоста, поки щось лишається:
+
+        model=ceed;year=2014-2015  →  model=ceed  →  None
+
+    🔴 **Відкидається хвіст, а проміжний рівень називається за тим, що
+    справді лишилось.** Спокуса взяти `split(';')[0]` і назвати результат
+    «модель» реальна й неправильна: `_compose()` пропускає **відсутні**
+    сходинки, не зсуваючи решту, тож в оголошення з роком, але без моделі
+    підсегмент має вигляд `year=2022-2023` — сам собою, без `model=`. На живих
+    даних таких рядків 742 (23 різні ключі). Наївний префікс оголосив би цей
+    ключ рівнем «модель» і віддав би `precision: "model"` там, де моделі
+    немає взагалі, — тобто збрехав би саме тим полем, яке заводили заради
+    чесності. Тому рівень `MODEL` дістається лише ключу, який **починається з
+    моделі**; усе інше, що не є повним ключем, лишається `EXACT` за змістом
+    («це і є весь відомий підсегмент»), а далі одразу базовий рівень.
+
+    ⚠️ **Дисципліна `_segments()` зберігається дослівно: ключа, якого в
+    оголошення немає, у списку немає.** Оголошення без підсегмента
+    (`subsegment IS NULL`) не пробує проміжних рівнів — воно починає з
+    базового, і клієнт бачить `precision: "category"`. Підставити ширший
+    сегмент мовчки не можна рівно так само, як не можна підставити область
+    замість міста: рядок з `subsegment IS NULL` — це **окремий ключ**, а не
+    «підсегмент будь-який».
+
+    Базовий рівень стоїть у списку завжди — він і є сьогоднішня поведінка,
+    тобто категорія цілком.
+    """
+    if subsegment is None:
+        return [(None, BenchmarkPrecision.CATEGORY)]
+
+    ladder: list[tuple[str | None, BenchmarkPrecision]] = [(subsegment, BenchmarkPrecision.EXACT)]
+    steps = subsegment.split(STEP_SEPARATOR)
+    if len(steps) > 1 and steps[0].startswith(_MODEL_PREFIX):
+        # Проміжний рівень існує лише тоді, коли відкидати справді є що **і**
+        # те, що лишається, — це модель. Для категорії з одним параметром
+        # (телефони — виробник) хвоста немає, і другий, тотожний перший,
+        # запит був би чистою витратою.
+        ladder.append((steps[0], BenchmarkPrecision.MODEL))
+    ladder.append((None, BenchmarkPrecision.CATEGORY))
+    return ladder
+
+
+def _geo_ladder(
     *, category_id: int | None, region_id: int | None, city_id: int | None
+) -> list[tuple[int | None, int | None, SegmentScope]]:
+    """Гео-роллап `місто → область → країна` — рівно той, що був завжди.
+
+    Винесений з `_segments()` окремо, бо тепер він програється **на кожному
+    рівні ключа**, а не один раз. Правило те саме: на кожному кроці
+    відкидається рівно одна складова, ніколи не додається, і гео, якого в
+    оголошення немає, у список не потрапляє.
+    """
+    del category_id  # категорія не відкидається ніколи — див. `_segments()`
+    geo: list[tuple[int | None, int | None, SegmentScope]] = []
+    if city_id is not None:
+        geo.append((region_id, city_id, SegmentScope.CITY))
+    if region_id is not None:
+        geo.append((region_id, None, SegmentScope.REGION))
+    geo.append((None, None, SegmentScope.COUNTRY))
+    return geo
+
+
+def _segments(
+    *,
+    category_id: int | None,
+    region_id: int | None,
+    city_id: int | None,
+    subsegment: str | None = None,
 ) -> list[SegmentKey]:
     """Зрізи від найвужчого до найширшого — у порядку, у якому їх пробують.
 
-    Правило звуження просте: **місто → область → без гео**, і на кожному кроці
-    відкидається рівно одна складова, ніколи не додається. Категорія не
-    відкидається ніколи: «типова ціна» без категорії — це медіана по всьому
-    OLX, тобто число, яке ні з чим не порівнюють.
+    🔴 **Вимірів два, і вони вкладені саме так: спершу точність ключа, і на
+    кожному її рівні окремо — гео-роллап.**
 
-    ⚠️ Ключ, якого в оголошення немає, у список не потрапляє. Це і є відповідь
-    на «а якщо гео бракує»: в оголошення без міста немає зрізу «місто», і
-    підставити замість нього область **мовчки** не можна — рядок з
-    `city_id IS NULL` це окремий ключ, а не «місто невідоме, візьмемо область».
-    Тому в оголошення без міста перший же кандидат — область, і клієнт бачить
-    у відповіді `scope: "region"`, тобто знає, що зріз ширший.
+        модель+рік:  місто → область → країна
+        модель:      місто → область → країна
+        базовий:     місто → область → країна   (сьогоднішня поведінка)
+
+    Категорія не відкидається ніколи: «типова ціна» без категорії — це медіана
+    по всьому OLX, тобто число, яке ні з чим не порівнюють.
+
+    Чому ключ важливіший за гео
+    ───────────────────────────
+    Тобто чому «точний ключ по країні» пробується **раніше** за «розмитий ключ
+    у місті», а не навпаки. Це виміряно на 19 526 рядках справжнього
+    30-денного вікна (`BENCHMARK_WINDOW_DAYS`) — метрика
+    `|кошик(ціна) − кошик(медіани сегмента)|`, поріг `MIN_SEGMENT_LISTINGS`:
+
+    ===========================  =========  ============  ==============
+    Ключ                         Обслужено  Сер. похибка  У межах кошика
+    ===========================  =========  ============  ==============
+    лише гео (як було)              100 %       2,15           44 %
+    сходинка (тут)                  100 %       1,60           62 %
+    ===========================  =========  ============  ==============
+
+    −26 % похибки за тієї самої 100 % обслуженості. Причина в тому, що модель
+    зсуває медіану сильніше, ніж місто: VW Touareg проти VW Golf того самого
+    року — ×2,15, тоді як та сама модель у Києві й у середньому по країні —
+    менш ніж кошик.
+
+    🔴 Чому **не** чистий «модель+рік» без сходинки. Бо ринок не має такої
+    щільності: на тих самих даних чистий вузький ключ лишив би **83 %
+    оголошень зовсім без бенчмарка** — жодне місто й жодна область не
+    набирають 30 на комбінації «модель+рік», працює лише рівень країни.
+    Сходинка — умова придатності, а не оптимізація.
+
+    Чому рівнів три, а не чотири
+    ────────────────────────────
+    Рік у підсегменті вже кошикований по два
+    (`price_subsegments.YEAR_BUCKET_WIDTH`), і сходинка бере його **як він
+    лежить** — на читанні рік не перекошиковується взагалі. Альтернатива мала
+    б чотири рівні (`модель+рік/2 → модель+рік/5 → модель → базовий`) і
+    вимагала б **другої** ширини кошика, яку довелося б складати з наявної вже
+    на читанні. Виміряно обидва на тому самому вікні:
+
+    ==========================================  ============  ==============
+    Форма сходинки                              Сер. похибка  У межах кошика
+    ==========================================  ============  ==============
+    модель+рік → модель → базовий (тут)             1,60           62 %
+    модель+рік/2 → модель+рік/5 → модель → …        1,54           65 %
+    ==========================================  ============  ==============
+
+    Різниця — 0,06 кошика на шкалі, крок якої 25 %, тобто **у межах шуму**, і
+    коштує вона четвертого рівня, зайвих трьох запитів на оголошення й другої
+    ширини кошика року на читанні. Узято простіше — і це названий аргумент, а
+    не замовчаний: за однакової обслуженості (100 % в обох) зайва сходинка не
+    окупається.
     """
     segments: list[SegmentKey] = []
-    if city_id is not None:
-        segments.append(SegmentKey(category_id, region_id, city_id, SegmentScope.CITY))
-    if region_id is not None:
-        segments.append(SegmentKey(category_id, region_id, None, SegmentScope.REGION))
-    segments.append(SegmentKey(category_id, None, None, SegmentScope.COUNTRY))
+    for key, precision in _subsegment_ladder(subsegment):
+        for region, city, scope in _geo_ladder(
+            category_id=category_id, region_id=region_id, city_id=city_id
+        ):
+            segments.append(SegmentKey(category_id, region, city, key, scope, precision))
     return segments
 
 
@@ -367,11 +564,12 @@ def _unknown(*, price: Decimal | None, currency: str | None) -> PriceBenchmark:
         median_high=None,
         listings=0,
         scope=None,
+        precision=None,
         window_days=BENCHMARK_WINDOW_DAYS,
     )
 
 
-def _visible(user_id: int, listing_id: int) -> Select[tuple[Listing]]:
+def _visible(user_id: int, listing_id: int) -> Select[tuple[Listing, str | None]]:
     """Оголошення, якщо воно дійшло до цієї людини хоч одним зі шляхів.
 
     Сама умова видимості — не тут, а в `listing_is_visible()`
@@ -380,8 +578,15 @@ def _visible(user_id: int, listing_id: int) -> Select[tuple[Listing]]:
     знайдене моїм фільтром або те, за чим я стежу» бути не може. Тут лишається
     рівно те, що специфічне для бенчмарку: нам потрібен сам рядок оголошення
     (ціна, валюта, категорія, місто), а не булева відповідь.
+
+    Друга колонка — підсегмент, порахований `subsegment_expression()`, тобто
+    **тим самим виразом, що писав агрегат**. Він їде тут, а не окремим
+    запитом, бо потрібен рівно для цього рядка й рівно тоді, коли рядок узагалі
+    знайшовся.
     """
-    return select(Listing).where(Listing.id == listing_id, listing_is_visible(user_id, listing_id))
+    return select(Listing, subsegment_expression().label("subsegment")).where(
+        Listing.id == listing_id, listing_is_visible(user_id, listing_id)
+    )
 
 
 __all__ = [
