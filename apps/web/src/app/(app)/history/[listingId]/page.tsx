@@ -4,13 +4,14 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { ApiErrorState } from "@/components/api-error-state";
+import { MileageSeries } from "@/components/history/mileage-series";
 import { NotificationEventCard } from "@/components/history/notification-card";
 import { PriceBenchmark } from "@/components/history/price-benchmark";
 import { RetentionNotice } from "@/components/history/retention-notice";
 import { VehicleReport } from "@/components/history/vehicle-report";
 import { Badge } from "@/components/ui/badge";
 import { pageTitle } from "@/lib/brand";
-import { formatMoney, plural } from "@/lib/format";
+import { formatDate, formatMoney, plural } from "@/lib/format";
 import { readListingPriceBenchmark, readListingVehicleReport } from "@/lib/listings/data";
 import { listingStatusLabel } from "@/lib/listings/status";
 import { listListingNotifications } from "@/lib/notifications/data";
@@ -142,6 +143,25 @@ export default async function ListingHistoryPage({
           сама єдина умова: відповідь малюємо, збій — ні.
         */}
         {vehicle.ok ? <VehicleReport report={vehicle.data} /> : null}
+
+        {/*
+          Ряд пробігу збирається з тих самих зліпків, що вже приїхали в подіях,
+          — жодного додаткового запиту тут немає й не треба.
+
+          ⚠️ Беремо **обидва** кінці кожної події (`version` і `previous`):
+          `previous` найстарішої події — це версія, якої немає в жодному
+          `version`, і без неї ряд мовчки втрачав би найпершу точку, тобто те
+          саме «з чого починали». Дублікати й прогалини прибирає
+          `buildMileageSeries`.
+
+          Умови «чи показувати» тут немає навмисно — вона в
+          `shouldRenderMileage`, і компонент сам віддає `null` там, де пробігу
+          немає (квартири, телефони — переважна більшість категорій).
+        */}
+        <MileageSeries
+          versions={items.flatMap((item) => [item.previous, item.version])}
+          formatDate={(iso) => formatDate(iso)}
+        />
 
         {/*
           «0 подій — найновіші згори» читалося б як збій. Порожня історія — це

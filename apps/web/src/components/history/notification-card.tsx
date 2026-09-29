@@ -36,6 +36,7 @@ import type {
   NotificationVersion,
 } from "@/lib/api/types";
 import { formatMoney, plural, priceDirection } from "@/lib/format";
+import { mileageChangeText, mileageChangeTone, mileageDirection } from "@/lib/listings/mileage";
 import { listingStatusLabel } from "@/lib/listings/status";
 import { cheapPriceText } from "@/lib/notifications/cheap-price";
 import { eventBadgeText, type EventBadgeTone } from "@/lib/notifications/event-badge";
@@ -284,6 +285,8 @@ function EventBody({ item, favorite = false }: { item: HistoryItem; favorite?: b
 
         <DescriptionChange item={item} previous={previous} version={version} />
 
+        <MileageChange previous={previous} version={version} />
+
         {/*
             Те саме, що поїхало в усі три канали: без цього рядка «знято»
             читається як «сервіс за ним більше не стежить». Тривалість —
@@ -502,6 +505,54 @@ function VersionPrice({
     <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span className="text-muted-foreground text-sm line-through">{was ?? "ціни не було"}</span>
       <span className="text-base font-semibold">{now ?? "ціну прибрано"}</span>
+    </p>
+  );
+}
+
+/**
+ * Пробіг до правки й після неї.
+ *
+ * 🔴 **Падіння підсвічується, але не називається шахрайством.** Заради цього
+ * випадку ряд пробігу й існує — скручений одометр видно саме як «було 258 тис.,
+ * стало 216 тис.», — але висновок лишається людині: продавець міг виправити
+ * друкарську помилку, переплутати милі з кілометрами або вказати пробіг іншого
+ * авто зі свого гаража. Показуємо факт і привертаємо до нього увагу; слова
+ * «скручено» тут немає й бути не може. Та сама засада, що в панелі «Дані про
+ * авто» (задача #1055).
+ *
+ * ⚠️ **Рядок з'являється лише тоді, коли обидві версії мають число.** `null` з
+ * будь-якого боку — це «пробігу тоді не було» (не-авто, нове авто, прибране
+ * поле), а не нуль: намалювати з цього «стало 0» означало б звинуватити
+ * продавця на підставі відсутніх даних. Зростання теж показуємо — це нормальний
+ * плин життя авто, — але приглушено, інакше підсвітка знеціниться саме там, де
+ * вона потрібна.
+ */
+function MileageChange({
+  previous,
+  version,
+}: {
+  previous: NotificationVersion | null;
+  version: NotificationVersion | null;
+}) {
+  const was = previous?.mileage_thou;
+  const now = version?.mileage_thou;
+  // `typeof`, а не `??`: нуль — законне значення пробігу (нове авто), і
+  // перевірка «на правдивість» мовчки викинула б саме його.
+  if (typeof was !== "number" || typeof now !== "number" || was === now) return null;
+
+  const tone = mileageChangeTone(was, now);
+  const Icon = mileageDirection(was, now) === "down" ? TrendingDownIcon : TrendingUpIcon;
+
+  return (
+    <p
+      className={
+        tone === "warning"
+          ? "text-warning flex flex-wrap items-baseline gap-x-1.5 text-sm font-medium"
+          : "text-muted-foreground flex flex-wrap items-baseline gap-x-1.5 text-sm"
+      }
+    >
+      <Icon aria-hidden data-icon="inline-start" />
+      {mileageChangeText(was, now)}
     </p>
   );
 }

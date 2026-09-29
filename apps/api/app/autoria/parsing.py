@@ -115,7 +115,14 @@ from zoneinfo import ZoneInfo
 
 from app.autoria.errors import AutoRiaParseError
 from app.core.vin import normalize_vin
-from app.olx.models import VIN_PARAM_KEY, Offer, OfferLocation, OfferPhoto, OfferPrice
+from app.olx.models import (
+    MILEAGE_PARAM_KEY,
+    VIN_PARAM_KEY,
+    Offer,
+    OfferLocation,
+    OfferPhoto,
+    OfferPrice,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -179,11 +186,11 @@ _VIN_RE: Final = re.compile(r'<span\s+class="[^"]*\bvin-code\b[^"]*">\s*([^<]+?)
 #: Переплутати їх означає мовчки не знайти рік ніколи.
 YEAR_PARAM_KEY: Final = "motor_year"
 
-#: Те саме для пробігу. ⚠️ **`_thou` в імені — це не окраса: значення в
-#: тисячах кілометрів.** І в OLX («116 тис.км.»), і в картці AUTO.RIA
-#: («258 тис. км»). Порівняти тисячі з кілометрами означає помилитися в тисячу
-#: разів і пропустити все або не пропустити нічого.
-MILEAGE_PARAM_KEY: Final = "motor_mileage_thou"
+#: Те саме для пробігу — ⚠️ **значення в тисячах кілометрів** (див. сам ключ у
+#: `app/olx/models.py`). Ім'я реекспортується звідси, бо ним користуються і
+#: `app/autoria/matching.py`, і тести цього модуля, а **визначене** воно в
+#: діалекті OLX: той самий ключ читає зліпок оголошення (`parse_mileage_thou`),
+#: і двох джерел істини для одного рядка бути не має.
 
 #: Префікс ключа, під яким у `params[]` лежить та сама ціна в іншій валюті:
 #: `price_UAH`, `price_USD`. Значення — число, як і в решти ключів тут.

@@ -31,6 +31,7 @@ item OLX. Разом з ним осідали `user` (ім'я, uuid, `last_seen`
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
@@ -56,6 +57,20 @@ STATE_PARAM_KEY: Final = "state"
 #: а в тілі самого оголошення той самий VIN приїжджає коротким ключем
 #: `vin_number`. Переплутати їх — значить мовчки не знайти VIN ніколи.
 VIN_PARAM_KEY: Final = "vin_number"
+#: Ключ у `params[]`, під яким лежить пробіг авто.
+#:
+#: ⚠️ **Значення — у тисячах кілометрів**, і суфікс `_thou` у ключі саме про
+#: це. Так його тримають обидва джерела: OLX пише прозою («116 тис.км.»),
+#: AUTO.RIA кладе сюди число (`app/autoria/parsing.py`), але одиниця в обох
+#: одна. Порівняти тисячі з кілометрами означає помилитися в тисячу разів.
+#:
+#: ⚠️ Не `filter_float_motor_mileage_thou` — та сама пастка, що з
+#: `VIN_PARAM_KEY`: довгий `filter_*` належить простору **фільтрів пошуку**, а
+#: в тілі оголошення ключ короткий.
+MILEAGE_PARAM_KEY: Final = "motor_mileage_thou"
+#: Перше ціле число рядка пробігу — одиниця в ньому завжди суфікс («116
+#: тис.км.»), тож множити чи ділити те, що знайшли, не треба.
+_MILEAGE_DIGITS_RE: Final = re.compile(r"\d+")
 #: Розмір фото за замовчуванням для `OfferPhoto.url()`. 1000×1000 — рекомендація
 #: розвідки для Telegram (§8.4); `link` приймає будь-які значення.
 DEFAULT_PHOTO_SIZE: Final = 1000
@@ -540,6 +555,71 @@ def raw_vin(params: Any) -> str | None:
         value = value.get("key") or value.get("label")
     text = _as_str(value)
     return text or None
+
+
+def parse_mileage_thou(params: Any) -> int | None:
+    """Пробіг авто з `params[]` — у **тисячах кілометрів** — або `None`.
+
+    Публічна з тієї самої причини, що `parse_price` і `parse_vin`: та сама
+    структура лежить у `listings.raw`, і читає її звідти і зліпок
+    (`app/services/listings.py`), і відсів другого джерела. Знання про діалект
+    OLX має жити в одному модулі, а не розповзтися трьома розборами того
+    самого рядка.
+
+    🔴 **`None` — це «пробігу в оголошенні немає», і воно ніколи не `0`.**
+    Різниця тут не педантизм: нуль означав би виміряний нульовий пробіг, тобто
+    нове авто з салону. Підставивши його замість «не вказано», ми б намалювали
+    в історії падіння з 258 тис. до нуля на оголошенні, де продавець просто
+    прибрав поле. Те саме рішення вже ухвалене в `_MILEAGE_RE`
+    (`app/autoria/parsing.py`), де форма «без пробігу» числа не містить
+    **навмисно**.
+
+    ⚠️ **Форм значення три, і всі три реальні:**
+
+    * число — так пише картку AUTO.RIA (`{"key": …, "value": 258}`);
+    * голий рядок із одиницею — так пише OLX («116 тис.км.», а в сусідньому
+      `motor_year` трапляється й «2007 » із хвостовим пробілом);
+    * `{"key"|"label": …}` — форма `select`, яку поле типу `input` теж може
+      прийняти (див. `parse_vin`: у зразках розвідки вона не зафіксована, тож
+      дешевше прийняти обидві, ніж дізнатися про помилку здогадки з порожніх
+      рядів у проді).
+
+    Беремо **перше ціле число** рядка, бо одиниця в ньому завжди суфікс, а не
+    множник: «116 тис.км.» → 116. Дробові («1.5 тис.») OLX у цьому полі не
+    друкує, а якби друкував — округлення вниз тут чесніше за вигадане
+    значення.
+
+    >>> parse_mileage_thou([{"key": "motor_mileage_thou", "value": 258}])
+    258
+    >>> parse_mileage_thou([{"key": "motor_mileage_thou", "value": "116 тис.км."}])
+    116
+    >>> parse_mileage_thou([{"key": "motor_mileage_thou", "value": {"label": "370"}}])
+    370
+    >>> parse_mileage_thou([{"key": "car_body", "value": "Седан"}]) is None
+    True
+    """
+    param = _find_param(params, MILEAGE_PARAM_KEY)
+    if param is None:
+        return None
+    value = param.get("value")
+    if isinstance(value, Mapping):
+        value = value.get("key") or value.get("label")
+    # `bool` — підклас `int` у Python, і `int(True)` дало б одиницю замість
+    # чесного «це не пробіг».
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    text = _as_str(value)
+    if text is None:
+        return None
+    digits = _MILEAGE_DIGITS_RE.search(text.replace("\xa0", "").replace(" ", ""))
+    if digits is None:
+        return None
+    try:
+        return int(digits.group())
+    except ValueError:  # pragma: no cover — регулярка пропускає лише цифри
+        return None
 
 
 def _parse_state(params: Any) -> str | None:

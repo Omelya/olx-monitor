@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -61,6 +61,7 @@ from app.models import (
     ListingWatch,
 )
 from app.olx import Offer
+from app.olx.models import parse_mileage_thou
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,11 @@ class _Snapshot:
     price: Decimal | None
     currency: str | None
     status: ListingStatus
+    #: Пробіг у тисячах кілометрів — не з колонки `listings`, а з
+    #: `listings.raw->'params'`: власної колонки в оголошення під нього немає,
+    #: і заводити її заради порівняння не треба. `None` — «пробігу в
+    #: оголошенні немає», і це не те саме, що нуль.
+    mileage_thou: int | None = None
 
 
 class ListingStore:
@@ -147,11 +153,12 @@ class ListingStore:
         if listing_id is None:  # pragma: no cover — RETURNING завжди дає рядок
             raise RuntimeError(f"upsert оголошення {offer.id} не повернув id")
 
+        mileage_thou = parse_mileage_thou(_raw_params(values.get("raw")))
         created = previous is None
-        changed = previous is not None and _content_changed(previous, values)
+        changed = previous is not None and _content_changed(previous, values, mileage_thou)
         # Перший зліпок пишеться разом із оголошенням, далі — лише на зміну.
         if created or changed:
-            self._session.add(_snapshot_row(listing_id, values))
+            self._session.add(_snapshot_row(listing_id, values, mileage_thou))
         await self._sync_photos(listing_id, offer)
 
         return StoredListing(
@@ -211,6 +218,11 @@ class ListingStore:
                     "description": current.description,
                     "status": status,
                 },
+                # Пробіг переноситься з останнього відомого стану, а не
+                # зчитується наново: тіла оголошення тут немає (410/404 його не
+                # повертають), і `None` означав би «пробіг прибрали» — подію,
+                # якої не було.
+                current.mileage_thou,
             )
         )
         return True
@@ -234,6 +246,7 @@ class ListingStore:
                 Listing.price,
                 Listing.currency,
                 Listing.status,
+                Listing.raw,
             ).where(Listing.source == self._source, Listing.olx_id.in_(ids))
         )
         return {
@@ -244,6 +257,7 @@ class ListingStore:
                 price=row.price,
                 currency=row.currency,
                 status=row.status,
+                mileage_thou=parse_mileage_thou(_raw_params(row.raw)),
             )
             for row in rows
         }
@@ -259,6 +273,7 @@ class ListingStore:
                     Listing.price,
                     Listing.currency,
                     Listing.status,
+                    Listing.raw,
                 ).where(Listing.id == listing_id)
             )
         ).first()
@@ -271,6 +286,7 @@ class ListingStore:
             price=row.price,
             currency=row.currency,
             status=row.status,
+            mileage_thou=parse_mileage_thou(_raw_params(row.raw)),
         )
 
     async def _sync_photos(self, listing_id: int, offer: Offer) -> None:
@@ -405,7 +421,18 @@ def _listing_values(offer: Offer, source: ListingSource) -> dict[str, Any]:
     }
 
 
-def _snapshot_row(listing_id: int, values: dict[str, Any]) -> ListingSnapshot:
+def _snapshot_row(
+    listing_id: int, values: dict[str, Any], mileage_thou: int | None
+) -> ListingSnapshot:
+    """Рядок історії з того, що йде в `listings`.
+
+    ⚠️ **Пробіг приходить окремим аргументом, а не ключем `values`.** Той
+    словник — дослівно колонки `listings` (він їде у
+    `pg_insert(Listing).values(**values)`), а власної колонки під пробіг в
+    оголошення немає: він живе в `raw->'params'`. Зайвий ключ там упав би
+    невідомою колонкою, а мовчазне `values.get("mileage_thou")` затерло б
+    пробіг на `mark_status`, який складає свій словник без `raw`.
+    """
     return ListingSnapshot(
         listing_id=listing_id,
         price=values["price"],
@@ -413,15 +440,45 @@ def _snapshot_row(listing_id: int, values: dict[str, Any]) -> ListingSnapshot:
         title=values["title"],
         description=values["description"],
         status=values["status"],
+        mileage_thou=mileage_thou,
     )
 
 
-def _content_changed(previous: _Snapshot, values: dict[str, Any]) -> bool:
+def _content_changed(previous: _Snapshot, values: dict[str, Any], mileage_thou: int | None) -> bool:
     """Чи змінилося те, заради чого ведеться історія.
 
     Порівнюються лише поля зліпка. `last_refresh_time` сюди не входить
     навмисно: підняття оголошення — не зміна його змісту, а якби входило,
     зліпок писався б мало не на кожну перевірку.
+
+    🔴 **Пробіг сюди входить — тобто зміна самого лише пробігу породжує новий
+    зліпок.** Рішення свідоме, і ось його ціна проти користі.
+
+    Проти `last_refresh_time` воно не суперечить, а спирається на ту саму
+    засаду: критерій не «чи це часто міняється», а **«чи це зміст»**. Підняття
+    оголошення змісту не міняє й трапляється щопроходу; правка пробігу міняє
+    саме зміст і трапляється рідко — пробіг це твердження про річ, а не важіль
+    торгу, як ціна. Продавець називає його раз, а виправляє хіба що коли
+    помилився або коли авто наїздило за час продажу.
+
+    ⚠️ **Ціна рішення — зайві рядки, і вона обмежена.** Кожен зліпок тягне за
+    собою повні `title` й `description`, тож дірчастий ряд справді був би
+    дешевшим. Але таблиця не росте безмежно: `listing_snapshots` зникає
+    каскадом разом з оголошенням (`app/services/lifecycle.py`,
+    `listing_archive_after_days` + `listing_delete_after_days` — 14 + 90 днів),
+    тож стеля — це число правок пробігу за час життя оголошення, а не за час
+    життя сервісу.
+
+    🔴 **Чому дірчастий ряд тут не годиться взагалі.** Записувати пробіг лише
+    попутно зі зміною ціни означало б втратити рівно ті спостереження, заради
+    яких фіча й існує: скручений одометр — це випадок, коли міняється
+    **самий лише** пробіг. Ряд, який мовчить саме там, де має сказати головне,
+    не дешевший — він просто неправдивий.
+
+    ⚠️ **`None != 0`, і тут це працює саме так.** Пробіг, що зник з оголошення
+    (продавець прибрав поле), — це зміна, і зліпок про неї пишеться; але в
+    ньому лежатиме `NULL`, а не нуль, і ряд покаже розрив, а не падіння до
+    нуля (`parse_mileage_thou`, `app/olx/models.py`).
     """
     return (
         previous.title != values["title"]
@@ -430,7 +487,22 @@ def _content_changed(previous: _Snapshot, values: dict[str, Any]) -> bool:
         or previous.price != values["price"]
         or previous.currency != values["currency"]
         or previous.status is not values["status"]
+        or previous.mileage_thou != mileage_thou
     )
+
+
+def _raw_params(raw: Any) -> Any:
+    """`listings.raw` → його `params[]`, або `None`.
+
+    Окрема функція, бо `raw` приходить із трьох різних місць (свіжий `Offer`,
+    рядок бази, архівне оголошення з витертим тілом) і в жодному з них не
+    гарантований: у не-OLX джерел він буває порожнім, а архівування
+    (`app/services/lifecycle.py`, §12.1) стирає його навмисно. Перевірку типу
+    тримаємо тут одну на всіх, а не повторюємо на кожному виклику.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    return raw.get("params")
 
 
 def _clip(value: str | None, limit: int) -> str | None:
