@@ -145,3 +145,72 @@ def test_cycle_in_the_tree_does_not_hang(monkeypatch: pytest.MonkeyPatch) -> Non
         "app.olx.taxonomy.load_categories", lambda: Snapshot(looped, generated_at=None)
     )
     assert not is_passenger_car_category(700)
+
+
+# ───────────── та сама межа, але набором: `category_branch` ─────────────
+
+
+def test_branch_holds_the_root_and_its_brands() -> None:
+    """Гілка 108 — це вона сама плюс усі марки під нею, одним набором.
+
+    Форма потрібна там, де питання ставить **SQL**: ціновий агрегат рахує
+    підсегмент одним `GROUP BY` і не може кликати предикат на рядок, йому
+    потрібен готовий список для `IN (...)` (`app/services/price_subsegments.py`).
+    """
+    branch = taxonomy.category_branch(PASSENGER_CARS_CATEGORY_ID)
+
+    assert PASSENGER_CARS_CATEGORY_ID in branch
+    assert 973 in branch, "BMW випав із гілки легкових авто"
+    assert 1037 in branch, "Kia випала з гілки легкових авто"
+    # Близька сестра з тієї ж «Авто» (1532), але не легковик — і не в гілці.
+    assert 1532 not in branch
+    assert 85 not in branch, "смартфони не мають бути в гілці авто"
+
+
+def test_branch_agrees_with_the_one_by_one_answer() -> None:
+    """Набір і предикат — два виводи одного факту, тож і розходитись не можуть.
+
+    Дублювати правило в двох реалізаціях можна лише під таким тестом: інакше
+    SQL і Python починають проводити межу по-різному, і розходження побачить
+    не людина, а вже зіпсований агрегат.
+    """
+    branch = taxonomy.category_branch(PASSENGER_CARS_CATEGORY_ID)
+
+    for category_id in (108, 973, 1037, 1109, 1532, 85, 1, 222, 2357):
+        assert (category_id in branch) is is_passenger_car_category(category_id), (
+            f"категорія {category_id}: набір і предикат розійшлися"
+        )
+
+
+def test_leaf_branch_is_just_itself() -> None:
+    """Категорія без дітей — набір з одного елемента, а не порожній."""
+    assert taxonomy.category_branch(85) == frozenset({85})
+
+
+def test_unreadable_snapshot_gives_an_empty_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """🔴 Дерева немає — набір **порожній**, а не «усі категорії».
+
+    Напрямок безпечного дефолту той самий, що в `is_within_category`, і для
+    агрегату він означає `subsegment IS NULL` на всьому — тобто поведінку до
+    появи підсегментів, а не підсегмент, приписаний навмання.
+    """
+    monkeypatch.setattr("app.olx.taxonomy.load_categories", lambda: None)
+
+    assert taxonomy.category_branch(PASSENGER_CARS_CATEGORY_ID) == frozenset()
+
+
+def test_cycle_in_the_tree_does_not_hang_the_descent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Петля в `parent_id` не підвішує й обхід **униз**, а не лише підйом.
+
+    Той самий чужий HTML, та сама петля; при обході вниз від неї боронить не
+    межа глибини, а `seen`.
+    """
+    looped = (
+        OlxCategory(id=700, name="петля A", parentId=701),
+        OlxCategory(id=701, name="петля B", parentId=700),
+    )
+    monkeypatch.setattr(
+        "app.olx.taxonomy.load_categories", lambda: Snapshot(looped, generated_at=None)
+    )
+
+    assert taxonomy.category_branch(700) == frozenset({700, 701})
