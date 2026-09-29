@@ -337,7 +337,9 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
             seed.status ?? "active",
             // `!== undefined`, а не `??`: нуль — законний пробіг, і `??`
             // мовчки підмінив би його наступним значенням.
-            previous.mileage !== undefined ? previous.mileage : (seed.mileageAtNotification ?? null),
+            previous.mileage !== undefined
+              ? previous.mileage
+              : (seed.mileageAtNotification ?? null),
           ],
         );
       }
