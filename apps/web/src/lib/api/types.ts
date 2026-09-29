@@ -37,6 +37,7 @@ export type ListingStatus = components["schemas"]["ListingStatus"];
 export type PriceBenchmarkRead = components["schemas"]["PriceBenchmarkRead"];
 export type BenchmarkVerdict = components["schemas"]["BenchmarkVerdict"];
 export type SegmentScope = components["schemas"]["SegmentScope"];
+export type BenchmarkPrecision = components["schemas"]["BenchmarkPrecision"];
 export type VehicleReportRead = components["schemas"]["VehicleReportRead"];
 export type VehicleReportStatus = components["schemas"]["VehicleReportStatus"];
 export type VehicleAttributes = components["schemas"]["VehicleAttributes"];

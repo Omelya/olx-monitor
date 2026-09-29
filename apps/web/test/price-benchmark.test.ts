@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { PriceBenchmarkRead, SegmentScope } from "@/lib/api/types";
+import type { BenchmarkPrecision, PriceBenchmarkRead, SegmentScope } from "@/lib/api/types";
 import {
   benchmarkText,
   formatBenchmarkBasis,
@@ -33,6 +33,7 @@ function benchmark(overrides: Partial<PriceBenchmarkRead> = {}): PriceBenchmarkR
     median_high: 31622.78,
     listings: 214,
     scope: "city",
+    precision: "exact",
     window_days: 30,
     ...overrides,
   };
@@ -168,6 +169,99 @@ describe("зріз (scope) видно в тексті", () => {
     for (const phrase of phrases) {
       assert.doesNotMatch(phrase!, /city|region|country/);
     }
+  });
+});
+
+describe("точність ключа (precision) видно в тексті", () => {
+  /**
+   * 🔴 Ці сторожі писані кирилицею навмисно: `\w` у JS не ловить кирилиці,
+   * тож `assert.doesNotMatch(phrase, /\w/)` був би вічно зеленим і не
+   * перевіряв би нічого (відома пастка цього репозиторію).
+   */
+  const CYRILLIC = /[а-яіїєґ]/i;
+
+  const phrase = (precision: BenchmarkPrecision | null) =>
+    benchmarkText(benchmark({ precision })).range!;
+
+  test("усі три точності сформульовані по-різному", () => {
+    // ⚠️ «Медіана саме твого Ceed 2015» і «медіана всіх Kia» — різні за
+    // довірою твердження. Однаковий текст був би тим самим введенням в
+    // оману, від якого лікує саме поле.
+    const phrases = (["exact", "model", "category"] as const).map(phrase);
+    assert.equal(new Set(phrases).size, 3);
+    for (const value of phrases) {
+      assert.match(value, CYRILLIC);
+      assert.doesNotMatch(value, /exact|model|category|precision|subsegment|підсегмент/i);
+    }
+  });
+
+  test("exact — про цю саму модель і рік, а не про категорію", () => {
+    const exact = phrase("exact");
+    assert.match(exact, /цього ж року/);
+    assert.match(exact, /модел/);
+    // 🔴 Головний сторож задачі: коли ключ точний, речення не має права
+    // казати «у цій категорії» — це і є те розмиття впевненості, яке
+    // прибирали. Поверни старий текст без precision — і цей тест упаде.
+    assert.doesNotMatch(exact, /у цій категорії/);
+  });
+
+  test("model — про цю модель, але без року", () => {
+    const model = phrase("model");
+    assert.match(model, /модел/);
+    assert.doesNotMatch(model, /цього ж року/);
+    assert.doesNotMatch(model, /у цій категорії/);
+  });
+
+  test("category — нейтральне «уся категорія», без відтінку помилки", () => {
+    const category = phrase("category");
+    assert.match(category, /у цій категорії/);
+    // Меблі й одяг — категорії без підсегментів — дадуть `category` завжди.
+    // Це більшість OLX, і текст для них не має виглядати зламаним чи
+    // вибачливим.
+    assert.doesNotMatch(category, /на жаль|лише|тільки|не вдалося|немає даних|приблизн/i);
+  });
+
+  test("🔴 precision === null — поведінка рівно така, як до задачі", () => {
+    // Поле не в `required`, `CheapPriceService` його не віддає — це штатний
+    // стан. Тоді уточнення про ключ просто немає.
+    const absent = plain(phrase(null));
+    assert.equal(absent, plain(phrase("category")));
+    assert.doesNotMatch(absent, /undefined|null|\(\)|\[\]/);
+    assert.match(absent, /у цій категорії в цьому місті/);
+  });
+
+  test("виміри незалежні: country + exact передається коректно", () => {
+    // Рідкісна модель, що набрала 30 оголошень лише по країні, — штатна й
+    // хороша відповідь, а не ознака нестачі даних.
+    const text = plain(benchmarkText(benchmark({ scope: "country", precision: "exact" })).range!);
+    assert.match(text, /цього ж року/);
+    assert.match(text, /по всій Україні/);
+    assert.doesNotMatch(text, /у цій категорії/);
+    assert.doesNotMatch(text, /в цьому місті/);
+  });
+
+  test("виміри незалежні: city + category — теж окрема комбінація", () => {
+    const cityCategory = plain(
+      benchmarkText(benchmark({ scope: "city", precision: "category" })).range!,
+    );
+    const countryExact = plain(
+      benchmarkText(benchmark({ scope: "country", precision: "exact" })).range!,
+    );
+    // Якби текст друкував лише один із двох вимірів, ці дві відповіді
+    // злилися б в одну або відрізнялися б не тим вимірем.
+    assert.match(cityCategory, /у цій категорії в цьому місті/);
+    assert.notEqual(cityCategory, countryExact);
+  });
+
+  test("усі 12 комбінацій scope × precision дають різні речення", () => {
+    const scopes: (SegmentScope | null)[] = ["city", "region", "country", null];
+    const precisions: (BenchmarkPrecision | null)[] = ["exact", "model", "category"];
+    const sentences = scopes.flatMap((scope) =>
+      precisions.map((precision) => benchmarkText(benchmark({ scope, precision })).range!),
+    );
+    // 12 пар, але `precision: null` свідомо дублює `category`, тому в набір
+    // його не беремо — тут перевіряється, що жодна пара не губиться.
+    assert.equal(new Set(sentences).size, sentences.length);
   });
 });
 
