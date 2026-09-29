@@ -1,5 +1,5 @@
 /**
- * Скріншоти панелі «Дані про авто» — чотири названі стани у двох темах.
+ * Скріншоти панелі «Дані про авто» — названі стани у двох темах.
  *
  * Ганяється разово в контейнері e2e (там уже є Chromium і доступ до `web` та
  * `postgres` по іменах сервісів):
@@ -18,6 +18,15 @@
  *
  * ⚠️ Скрипт **пише в базу** (оголошення, реєстри й мітку знімка розшуку) і не
  * прибирає за собою: це разовий прогін у dev-стеку, а не тест.
+ *
+ * ⚠️ Із задачі #1055 у `found` вміст складений за замовчуванням, тому кадри йдуть
+ * **парами**: `-collapsed` (як людина бачить панель одразу) і `-expanded` (після
+ * кліку). Судити, чи згорнутий заголовок дає зрозуміти, чи варто клацати, можна
+ * лише оком — а це і є та єдина причина, заради якої цей скрипт існує.
+ *
+ * ⚠️ `not_a_vehicle` кадру не має й мати не може: з тієї ж задачі панелі в цьому
+ * стані немає взагалі, тож знімати нема чого. Що вона справді зникла — перевіряє
+ * `tests/vehicle-report.spec.ts`, а не картинка.
  */
 
 import { chromium } from "@playwright/test";
@@ -378,6 +387,20 @@ try {
       // Кадр самої панелі, а не всієї сторінки: предмет розмови — вона.
       await panel.screenshot({ path: `${outDir}vehicle-report-${name}-${theme}.png` });
       console.log(`знято: vehicle-report-${name}-${theme}`);
+
+      /*
+        ⚠️ Другий кадр — після кліку по `<summary>` (задача #1055). Клікаємо, а
+        не ставимо `details.open` з JS: другий спосіб зняв би стан, до якого в
+        браузері немає дороги. Згорнуті стани (`no-vin`, `not-found`) `<details>`
+        не мають узагалі — для них `count()` дасть 0, і пари не буде.
+      */
+      const details = panel.locator("[data-testid='vehicle-report-details']");
+      if ((await details.count()) > 0) {
+        await details.locator("summary").click();
+        await page.waitForTimeout(400);
+        await panel.screenshot({ path: `${outDir}vehicle-report-${name}-expanded-${theme}.png` });
+        console.log(`знято: vehicle-report-${name}-expanded-${theme}`);
+      }
     }
 
     // `unknown` — після решти, бо знімає мітку знімка розшуку на всю базу.
@@ -388,6 +411,12 @@ try {
     await page.waitForTimeout(400);
     await panel.screenshot({ path: `${outDir}vehicle-report-unknown-${theme}.png` });
     console.log(`знято: vehicle-report-unknown-${theme}`);
+    // ⚠️ `unknown` не пришпилений — рядок про нього під згортанням, тож без
+    // другого кадру цей стан на картинках не побачити взагалі.
+    await panel.locator("[data-testid='vehicle-report-details'] summary").click();
+    await page.waitForTimeout(400);
+    await panel.screenshot({ path: `${outDir}vehicle-report-unknown-expanded-${theme}.png` });
+    console.log(`знято: vehicle-report-unknown-expanded-${theme}`);
     // Повертаємо мітку — інакше друга тема зняла б інші кадри, ніж перша.
     await pool.query(
       `INSERT INTO registry_imports (dataset, imported_at, rows, skipped)
