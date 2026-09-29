@@ -24,6 +24,7 @@ export function listNotifications(
           filter_id: query.filterId ?? undefined,
           type: query.type ?? undefined,
           listing_status: query.listingStatus ?? undefined,
+          listing_type: query.listingType ?? undefined,
           changed: query.changed ?? undefined,
           delivery_status: query.deliveryStatus ?? undefined,
           limit: PAGE_SIZE,
