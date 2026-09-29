@@ -77,9 +77,15 @@ def test_price_bounds_are_inclusive(feed_html: str) -> None:
 
 
 def test_open_upper_bound_works(feed_html: str) -> None:
-    """Задана лише нижня межа — верхньої немає, і це не «немає фільтра»."""
+    """Задана лише нижня межа — верхньої немає, і це не «немає фільтра».
+
+    JCB тут теж проходить, і це правильно: його картка сама надрукована й у
+    доларах — «66 476 $» поряд із 57 000 €, — а 66 476 ≥ 50 000. Жодного
+    перерахунку ми при цьому не робимо, лише читаємо друге число картки
+    (задача #1057, `_offer_prices`).
+    """
     params = FilterParams(category_id=CARS, price_from=50_000, currency="USD")
-    assert _ids(apply_filter(_feed(feed_html), params)) == {TOUAREG}
+    assert _ids(apply_filter(_feed(feed_html), params)) == {TOUAREG, JCB}
 
 
 # ─────────────────── 🔴 валюта: числа різних валют не порівнюються ───────────────────
@@ -112,15 +118,62 @@ def test_matching_currency_lets_the_same_number_through(feed_html: str) -> None:
     assert _ids(apply_filter(_feed(feed_html), params)) == {JCB}
 
 
-def test_price_filter_without_currency_matches_nothing(feed_html: str) -> None:
-    """Межа є, а валюти у фільтрі немає — порівнювати нема з чим, тобто не збіг.
+def test_price_filter_without_currency_means_any_currency(feed_html: str) -> None:
+    """🔴 Межа є, валюти немає — це «будь-яка валюта», а не «не можу порівняти».
 
-    ⚠️ Саме не збіг, а не «будь-яка валюта»: «до 60 000» без валюти — це три
-    різні умови для трьох валют картки, і вгадувати, яку з них мала на увазі
-    людина, значно гірше, ніж не надіслати сповіщення.
+    **Тест перевернуто задачею #1057, і ось чому.** Раніше тут стояло
+    `== []`, тобто «жодної картки». Але «валюта не задана» — це не брак
+    відомостей: у формі фільтра це пункт **«будь-яка»**, він стоїть першим і
+    типовим, а порожнє значення взагалі прибирається з `params`
+    (`apps/web/src/lib/filters/params.ts`). Тобто найчастіший фільтр із ціною
+    відсівав геть усе.
+
+    Вимір на живій стрічці (70 карток, 3 сторінки, 29.09.2026) давав 0/70 за
+    будь-якої межі — і за `price_to=1 000 000` теж, де правильна відповідь
+    «усі 70». Саме це й була причина «увімкнув AUTO.RIA і не отримав нічого»:
+    перше джерело валюту ігнорує (`app/olx/params.py`), тож той самий фільтр
+    в OLX працював, а тут мовчав.
     """
     params = FilterParams(category_id=CARS, price_to=100_000)
-    assert apply_filter(_feed(feed_html), params) == []
+    assert _ids(apply_filter(_feed(feed_html), params)) == {IVECO, JCB, TOUAREG}
+
+
+def test_any_currency_uses_the_cheapest_denomination_available(feed_html: str) -> None:
+    """«Будь-яка» — це «підходить хоч в одній із валют картки», не «в головній».
+
+    Межа 60 000 у гривні не проходить нікого (там мільйони), у доларах —
+    лише Iveco за 23 500. Але JCB має ще й цінник у євро (57 000), і саме
+    через нього він і лишається. Без перебору всіх валют картки цей тест
+    віддав би тільки Iveco.
+    """
+    params = FilterParams(category_id=CARS, price_to=60_000)
+    assert _ids(apply_filter(_feed(feed_html), params)) == {IVECO, JCB}
+
+
+def test_price_in_a_currency_the_card_does_not_name_is_not_invented(feed_html: str) -> None:
+    """🔴 Межа у валюті, якої в картці немає, — не збіг. Курсу ми не заводимо.
+
+    Iveco і Touareg надруковані лише в доларах і гривні; фільтр у євро їх не
+    бачить. Це та сама заборона на конвертацію, що й була, — вона нікуди не
+    поділася: читати друге число картки можна, вигадувати третє — ні.
+    """
+    params = FilterParams(category_id=CARS, price_to=10_000_000, currency="EUR")
+    assert _ids(apply_filter(_feed(feed_html), params)) == {JCB}
+
+
+def test_hryvnia_filter_reads_the_hryvnia_price_printed_on_the_card(feed_html: str) -> None:
+    """Фільтр у гривні працює, бо гривневу ціну друкує саме джерело.
+
+    Це найдорожчий випадок задачі #1057: у стрічці **всі** картки основною
+    валютою мають USD (70 із 70 у вимірі), тож фільтр «до 300 000 грн» проти
+    `data-main-currency` не збігався б ніколи. Але поряд у блоці ціни стоїть
+    «… грн», і беремо ми саме її.
+    """
+    assert _ids(
+        apply_filter(
+            _feed(feed_html), FilterParams(category_id=CARS, price_to=1_500_000, currency="UAH")
+        )
+    ) == {IVECO}
 
 
 # ─────────────────────────── рік ───────────────────────────

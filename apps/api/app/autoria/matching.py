@@ -47,20 +47,32 @@ AUTO.RIA немає».
 позбавляє, і саме та скарга, з якої почалась ця задача. Тож із двох способів
 помилитися обираємо той, що дешевший, і обираємо його однаково всюди.
 
-⚠️ **Валюти не конвертуються.** `OfferPrice` несе `currency`, стрічка дає
-`data-main-currency`, і в тій самій стрічці поряд лежать USD, EUR і UAH.
-Порівнювати 57000 EUR із межею 60000 USD як числа не можна — це не «приблизно
-те саме», це інша відповідь. Курсу в клієнта немає й заводити його тут не
-можна: курс — це зовнішні дані з власним часом життя, а не константа. Тому
-різні валюти — **не збіг**, за тим самим правилом напрямку помилки.
+⚠️ **Валюти не конвертуються — і це лишилось правдою.** Порівнювати 57000 EUR
+із межею 60000 USD як числа не можна; курсу в клієнта немає й заводити його тут
+не можна: курс — це зовнішні дані з власним часом життя, а не константа.
+Зіставляються лише **однойменні** числа.
+
+📌 **Але саме джерело оцінює картку двічі, і це не курс.** У блоці ціни
+AUTO.RIA друкує ту саму суму у валюті продавця й у гривні
+(«52 900 $ • 2 379 442 грн»); обидві доїжджають у `raw["params"]` під
+`price_<КОД>` (`app/autoria/parsing.py`). Тому фільтр у гривні питає картку про
+її гривневу ціну — це читання надрукованого, а не наш перерахунок. Немає в
+картці потрібної валюти — не збіг, як і було.
+
+🔴 **Валюта «будь-яка» у фільтрі — це намір, а не брак відомостей** (задача
+#1057). У формі це типовий і найчастіший стан, і читати його як «не можу
+порівняти» означало відсівати геть усе: вимір на живій стрічці давав 0/70 за
+будь-якої межі, зокрема й за завідомо нескінченної. Тепер це «підходить, якщо
+сума вкладається хоч в одній із валют, у яких картка сама себе оцінила».
 
 ──────────────────── що зіставляється, а що ні ────────────────────
 
 Зіставляється рівно те, що є **і** в `FilterParams`, **і** в картці, без
 вгадування посередині:
 
-* `price_from` / `price_to` + `currency` ← `data-main-price` і
-  `data-main-currency` картки, тобто `Offer.price`;
+* `price_from` / `price_to` + `currency` ← `data-main-price` /
+  `data-main-currency` (тобто `Offer.price`) **і** ціни в інших валютах із
+  того самого блока (`raw["params"]`, `price_<КОД>`);
 * `filter_float_motor_year:from` / `:to` ← `data-year`, тобто
   `raw["params"]` під ключем `motor_year`;
 * `filter_float_motor_mileage_thou:from` / `:to` ← рядок характеристик
@@ -93,7 +105,7 @@ from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
-from app.autoria.parsing import MILEAGE_PARAM_KEY, YEAR_PARAM_KEY
+from app.autoria.parsing import ALT_PRICE_PARAM_PREFIX, MILEAGE_PARAM_KEY, YEAR_PARAM_KEY
 from app.olx.models import Offer
 from app.schemas.filter import FilterParams
 from app.services.listings import normalize_text
@@ -159,22 +171,77 @@ def _price_matches(offer: Offer, params: FilterParams) -> bool:
     * валюта картки не та, що у фільтрі, — конвертації тут немає й не буде
       (докстрінг модуля).
 
-    ⚠️ Валюта фільтра, якої немає (`currency=None`), — це **не** «будь-яка».
-    Але й вимагати її, коли межі не задані, безглуздо: без `price_from`/
-    `price_to` порівнювати нічого, тож і валюта ні до чого. Тому валюта
-    звіряється рівно тоді, коли є хоч одна межа, і тоді її відсутність у
-    фільтрі означає «не можу порівняти» → не збіг.
+    ⚠️ Валюта фільтра, якої немає, — це **«будь-яка», а не «не можу
+    порівняти»**, і це виправлення задачі #1057. У формі фільтра валюта — це
+    список, у якому **першим і типовим** стоїть пункт «будь-яка», а порожнє
+    значення форма з `params` просто прибирає (`apps/web/src/lib/filters/
+    params.ts`, `formFieldsToParams`). Тобто «немає валюти» — це не брак
+    відомостей, а **прямо висловлений намір людини**, і найчастіший стан
+    фільтра взагалі.
+
+    Попередня редакція читала цей стан як «не можу порівняти» й відсівала
+    **всі** картки до одної: вимір на живій стрічці (70 карток, 3 сторінки)
+    давав 0/70 за будь-якої межі — навіть за `price_to=1 000 000`, де
+    правильна відповідь «усі 70». Це й було причиною «джерело ввімкнене, а
+    оголошень немає»: перше джерело валюту ігнорує (`app/olx/params.py`), тож
+    той самий фільтр в OLX працював, а в AUTO.RIA мовчав.
+
+    🔴 **Конвертації тут як не було, так і немає.** Коли валюта у фільтрі
+    задана, а в картці інша, ми не перераховуємо — ми питаємо картку про ціну
+    **саме в цій валюті**: AUTO.RIA друкує суму і в валюті продавця, і в
+    гривні, і обидві доїжджають у `raw["params"]`
+    (`ALT_PRICE_PARAM_PREFIX`). Немає там потрібної валюти — не збіг, як і
+    раніше.
     """
     low, high = params.price_from, params.price_to
     if low is None and high is None:
         return True
 
+    bounds = (_as_decimal(low), _as_decimal(high))
+    wanted = str(params.currency).upper() if params.currency else None
+
+    if wanted is None:
+        # «Будь-яка»: збіг, якщо сума підходить хоч в одній із валют, у яких
+        # картка сама себе оцінила. Порівнюємо лише однойменні числа — саме
+        # тому це не конвертація.
+        return any(_range_matches(value, bounds) for value in _offer_prices(offer).values())
+
+    value = _offer_prices(offer).get(wanted)
+    return _range_matches(value, bounds) if value is not None else False
+
+
+def _offer_prices(offer: Offer) -> dict[str, Decimal]:
+    """Усі ціни картки за валютами: `{"USD": …, "UAH": …}`.
+
+    Дві криниці, і обидві — з самої картки, без жодного перерахунку з нашого
+    боку: основна ціна (`Offer.price`, тобто `data-main-*`) і ті самі гроші в
+    інших валютах, надруковані поряд і розібрані в `raw["params"]` під
+    `price_<КОД>` (`app/autoria/parsing.py`).
+
+    Основна має перевагу при збігу кодів: вона й є те число, яке джерело
+    вважає ціною.
+
+    Порожній словник — картка без ціни («договірна»). Для фільтра з межею це
+    «не збіг», за напрямком помилки з докстрінга модуля.
+    """
+    prices: dict[str, Decimal] = {}
+
+    params = offer.raw.get("params")
+    if isinstance(params, Sequence) and not isinstance(params, (str, bytes)):
+        for param in params:
+            if not isinstance(param, dict):
+                continue
+            key = param.get("key")
+            if not isinstance(key, str) or not key.startswith(ALT_PRICE_PARAM_PREFIX):
+                continue
+            value = _as_decimal(param.get("value"))
+            if value is not None:
+                prices[key[len(ALT_PRICE_PARAM_PREFIX) :].upper()] = value
+
     price = offer.price
-    if price is None or price.value is None or not price.currency:
-        return False
-    if not params.currency or price.currency.upper() != str(params.currency).upper():
-        return False
-    return _range_matches(price.value, (_as_decimal(low), _as_decimal(high)))
+    if price is not None and price.value is not None and price.currency:
+        prices[price.currency.upper()] = price.value
+    return prices
 
 
 def _query_matches(offer: Offer, query: str | None) -> bool:
