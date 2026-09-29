@@ -109,6 +109,50 @@ def _parents() -> dict[int, int]:
     }
 
 
+@lru_cache(maxsize=8)
+def category_branch(root_id: int) -> frozenset[int]:
+    """`root_id` і всі його нащадки — той самий факт, що й `is_within_category`,
+    але набором, а не по одному.
+
+    Потрібен там, де питання про гілку ставить **SQL, а не Python**: ціновий
+    агрегат (`app/services/price_aggregates.py`) визначає підсегмент одним
+    `GROUP BY` по всій таблиці, тож викликати предикат на рядок не може — йому
+    потрібен готовий список id для `IN (...)`. Підйом по `parent_id` для
+    кожного з мільйона рядків це б і був виклик на рядок.
+
+    🔴 **Порожній снімок — порожній набір, а не «усе».** Той самий напрямок
+    безпечного дефолту, що в `is_within_category`: при недоступній таксономії
+    жодна категорія до гілки не належить. Для агрегату це означає
+    `subsegment IS NULL` на всьому — тобто рівно сьогоднішню поведінку, а не
+    підсегмент, приписаний навмання.
+
+    Кешується поруч із самим деревом: викликається на кожному проході
+    агрегації, а `_parents()` і так уже в пам'яті процесу. `invalidate()`
+    скидає обидва кеші разом.
+    """
+    parents = _parents()
+    if not parents:
+        return frozenset()
+
+    children: dict[int, list[int]] = {}
+    for child, parent in parents.items():
+        children.setdefault(parent, []).append(child)
+
+    # Обхід униз, а не підйом: `seen` тут і від повторів, і від циклу в
+    # `parent_id` — тієї самої петлі, від якої в `is_within_category` стоїть
+    # `_MAX_DEPTH`.
+    seen = {root_id}
+    queue = [root_id]
+    while queue:
+        node = queue.pop()
+        for child in children.get(node, ()):
+            if child not in seen:
+                seen.add(child)
+                queue.append(child)
+    return frozenset(seen)
+
+
 def invalidate() -> None:
     """Забути закешоване дерево. Потрібно тестам, у проді не викликається."""
     _parents.cache_clear()
+    category_branch.cache_clear()

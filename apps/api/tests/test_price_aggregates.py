@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models import Listing, ListingStatus, PriceAggregate
+from app.services import price_aggregates
 from app.services.lifecycle import archive_removed_listings, delete_archived_listings
 from app.services.price_aggregates import (
     BUCKET_MAX_INDEX,
@@ -283,6 +284,35 @@ async def test_topping_up_a_day_makes_the_number_fuller_not_bigger(
 
 
 # ──────────────── §4: агрегат переживає чистку оголошень ────────────────
+
+
+async def test_a_pass_bigger_than_one_insert_chunk_still_adds_up(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Прохід, що не влазить в одну вставку, записує всі рядки й не двоїть їх.
+
+    🔴 Межа не наша, а протоколу PostgreSQL: не більше 32767 параметрів на
+    запит, тобто ~4000 рядків агрегату по вісім колонок. На живих обсягах один
+    `GROUP BY` дає десятки тисяч рядків, тож прохід **зобов'язаний** різатися
+    на пачки — інакше `InterfaceError` і жодного запису взагалі.
+
+    Пачка тут зменшена до трьох, щоб не сіяти тисячі оголошень: перевіряється
+    сам факт розрізання й склеювання, а він від розміру не залежить. Друге
+    проходження тим самим шляхом доводить, що пачки не зламали ідемпотентність:
+    межа пачки не збігається з межею ключа, і рядок на стику не має подвоїтись.
+    """
+    monkeypatch.setattr(price_aggregates, "_INSERT_CHUNK_ROWS", 3)
+    prices = [100, 200, 400, 800, 1600, 3200, 6400]
+    for olx_id, price in enumerate(prices, start=1):
+        await seed(db_session, olx_id, price=price)
+
+    written = await build_price_aggregates(db_session, days=1, now=NOW)
+    await build_price_aggregates(db_session, days=1, now=NOW)
+
+    assert written == len(prices), "частина рядків загубилася між пачками"
+    rows = (await db_session.scalars(select(PriceAggregate))).all()
+    assert len(rows) == len(prices), "рядок на межі пачки подвоївся"
+    assert sum(row.listings for row in rows) == len(prices)
 
 
 async def test_aggregate_survives_the_listing_cleanup(db_session: AsyncSession) -> None:

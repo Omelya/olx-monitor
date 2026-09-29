@@ -36,6 +36,13 @@
 перепост — це та сама ціна, порахована двічі, і саме в тих категоріях, де
 перепостять найактивніше, медіана поїхала б найсильніше.
 
+⚠️ **Ключ тонший за категорію.** Крім категорії й гео в ключ входить
+`subsegment` — модель авто й дворічний кошик року, прочитані з
+`listings.raw->'params'` (`app/services/price_subsegments.py`). До цього ціну
+Kia Ceed порівнювали з ціною Kia Sportage: `category_id` для авто — це
+**марка**, і моделі всередині неї змішувалися в один сегмент. Категорії, для
+яких підсегмент не налаштований, дають `NULL` і поводяться рівно як раніше.
+
 🔴 **Валюти НЕ зводяться між собою — і не зведуться.** `currency` входить у
 ключ агрегату, тобто UAH, USD і EUR лежать трьома окремими розподілами.
 Рішення свідоме, і ось чому воно саме таке.
@@ -62,10 +69,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from math import floor, log10
+from typing import Any, Final
 
 from sqlalchemy import ColumnElement, Date, Float, case, cast, delete, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
@@ -73,6 +82,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models import Listing, PriceAggregate
+from app.services.price_subsegments import subsegment_expression
 
 logger = logging.getLogger(__name__)
 
@@ -229,12 +239,21 @@ async def build_price_aggregates(
         ),
     )
 
+    # Підсегмент усередині категорії (модель авто + дворічний кошик року) —
+    # `app/services/price_subsegments.py`. Читається тут, на етапі агрегації,
+    # а не на прийомі: `raw->'params'` уже містить усе потрібне
+    # (`RAW_KEPT_KEYS`), тож гаряча дорога `services/listings.py` не
+    # змінюється, а перебудова старих днів можлива без повторного набору з
+    # OLX. Категорія без конфіга дає `NULL` — тобто поведінку до цієї задачі.
+    subsegment = subsegment_expression(now).label("subsegment")
+
     rows = (
         await session.execute(
             select(
                 Listing.category_id,
                 Listing.region_id,
                 Listing.city_id,
+                subsegment,
                 Listing.currency,
                 day,
                 bucket.label("bucket"),
@@ -267,6 +286,10 @@ async def build_price_aggregates(
                 Listing.category_id,
                 Listing.region_id,
                 Listing.city_id,
+                # Групувати треба по самому виразу, а не по його мітці: мітка
+                # в `GROUP BY` — розширення Postgres, яке мовчки перестало б
+                # працювати, якби вираз колись обгорнули.
+                subsegment.element,
                 Listing.currency,
                 day,
                 bucket,
@@ -282,6 +305,7 @@ async def build_price_aggregates(
             "category_id": row.category_id,
             "region_id": row.region_id,
             "city_id": row.city_id,
+            "subsegment": row.subsegment,
             "currency": row.currency,
             "day": row.day,
             "bucket": int(row.bucket),
@@ -290,19 +314,43 @@ async def build_price_aggregates(
         for row in rows
     ]
 
-    statement = insert(PriceAggregate).values(values)
-    await session.execute(
-        statement.on_conflict_do_update(
-            constraint="uq_price_aggregates_key",
-            # ⚠️ Присвоєння, а не `listings + excluded.listings`: прохід щоразу
-            # рахує ключ ЦІЛКОМ, з нуля, тож додавання подвоїло б числа на
-            # другому ж проході. Саме тут і живе ідемпотентність.
-            set_={"listings": statement.excluded.listings},
+    for chunk in _chunks(values):
+        statement = insert(PriceAggregate).values(chunk)
+        await session.execute(
+            statement.on_conflict_do_update(
+                constraint="uq_price_aggregates_key",
+                # ⚠️ Присвоєння, а не `listings + excluded.listings`: прохід щоразу
+                # рахує ключ ЦІЛКОМ, з нуля, тож додавання подвоїло б числа на
+                # другому ж проході. Саме тут і живе ідемпотентність.
+                set_={"listings": statement.excluded.listings},
+            )
         )
-    )
+    # 🔴 Один `commit` на весь прохід, а не на пачку. Пачки — це межа протоколу
+    # (див. `_chunks`), а не одиниця сенсу: день, записаний наполовину, бачив
+    # би бенчмарк як день із половиною ринку.
     await session.commit()
     logger.info("Перебудовано цінових агрегатів: %s рядків за %s днів", len(values), window)
     return len(values)
+
+
+#: Скільки рядків вставляти однією командою.
+#:
+#: 🔴 Межа не наша, а протоколу: розширений протокол PostgreSQL дозволяє не
+#: більше **32767 параметрів** на запит, а рядок агрегату — це вісім колонок,
+#: тобто вісім параметрів. 4000 × 8 = 32000, із запасом під зміну складу
+#: колонок.
+#:
+#: ⚠️ Це не оптимізація, а умова працездатності на бойових обсягах. На 37 тис.
+#: живих оголошень один `GROUP BY` дає ~35 тис. рядків агрегату — тобто 280
+#: тис. параметрів, і одна вставка падала б із `InterfaceError` **ще до** появи
+#: `subsegment`. Тонший ключ лише робить цю межу ближчою, бо рядків стає більше.
+_INSERT_CHUNK_ROWS: Final = 4000
+
+
+def _chunks(values: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    """Розрізати рядки на пачки, які влазять в один запит."""
+    for start in range(0, len(values), _INSERT_CHUNK_ROWS):
+        yield values[start : start + _INSERT_CHUNK_ROWS]
 
 
 async def purge_expired_aggregates(session: AsyncSession, *, now: datetime | None = None) -> int:
