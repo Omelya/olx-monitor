@@ -52,6 +52,7 @@ export type AuctionStatus = components["schemas"]["AuctionStatus"];
 /** Одиниця пробігу з аукціону. Без неї число показувати не можна. */
 export type OdometerUnit = components["schemas"]["OdometerUnit"];
 export type ListingChange = components["schemas"]["ListingChange"];
+export type ListingType = components["schemas"]["ListingType"];
 export type ChannelType = components["schemas"]["ChannelType"];
 export type DeliveryStatus = components["schemas"]["DeliveryStatus"];
 export type DeliveryFailure = components["schemas"]["DeliveryFailure"];

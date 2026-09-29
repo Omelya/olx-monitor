@@ -2,6 +2,7 @@ import type {
   DeliveryStatus,
   ListingChange,
   ListingStatus,
+  ListingType,
   NotificationType,
 } from "@/lib/api/types";
 import { HISTORY_ROUTE } from "@/lib/routes";
@@ -35,6 +36,8 @@ export interface HistoryQuery {
   /** Тип **події**, а не стан оголошення: «про що ми написали». */
   type: NotificationType | null;
   listingStatus: ListingStatus | null;
+  /** Про що **товар**, а не що з ним сталося: авто, квартира чи решта. */
+  listingType: ListingType | null;
   changed: ListingChange | null;
   deliveryStatus: DeliveryStatus | null;
   offset: number;
@@ -77,12 +80,14 @@ const LISTING_STATUSES = allOf<ListingStatus>({
   unknown: true,
 });
 const CHANGES = allOf<ListingChange>({ any: true, price: true, description: true });
+const LISTING_TYPES = allOf<ListingType>({ car: true, apartment: true, other: true });
 const DELIVERY_STATUSES = allOf<DeliveryStatus>({ pending: true, sent: true, failed: true });
 
 export const EMPTY_QUERY: HistoryQuery = {
   filterId: null,
   type: null,
   listingStatus: null,
+  listingType: null,
   changed: null,
   deliveryStatus: null,
   offset: 0,
@@ -114,6 +119,7 @@ export function parseHistoryQuery(params: SearchParams): HistoryQuery {
     filterId: positiveInt(params.filter_id),
     type: oneOf(params.type, TYPES),
     listingStatus: oneOf(params.listing_status, LISTING_STATUSES),
+    listingType: oneOf(params.listing_type, LISTING_TYPES),
     changed: oneOf(params.changed, CHANGES),
     deliveryStatus: oneOf(params.delivery_status, DELIVERY_STATUSES),
     // Зсув округлюємо донизу до цілої сторінки: інакше «наступна» з кривого
@@ -132,6 +138,9 @@ export function historyHref(query: HistoryQuery): string {
   }
   if (query.listingStatus !== null) {
     params.set("listing_status", query.listingStatus);
+  }
+  if (query.listingType !== null) {
+    params.set("listing_type", query.listingType);
   }
   if (query.changed !== null) {
     params.set("changed", query.changed);
@@ -152,6 +161,7 @@ export function isNarrowed(query: HistoryQuery): boolean {
     query.filterId !== null ||
     query.type !== null ||
     query.listingStatus !== null ||
+    query.listingType !== null ||
     query.changed !== null ||
     query.deliveryStatus !== null
   );
@@ -308,16 +318,82 @@ export function activeViewId(query: HistoryQuery): string | null {
   return view?.id ?? null;
 }
 
-/** Посилання на чипс: змінює тільки свій зріз, фільтр лишає, сторінку скидає. */
+/**
+ * Посилання на чипс: змінює тільки свій зріз, фільтр і вкладку лишає, сторінку
+ * скидає.
+ *
+ * ⚠️ **`listingType` тут переноситься, а не скидається** — і саме тому поля
+ * перелічені поіменно, а не зібрані `...query`: чипс задає всю четвірку
+ * `Narrowing` (зокрема й `null`-ями), тож розсипати над ним запит було б
+ * помилкою. Але все, що не `Narrowing`, — чуже, і чипс його не чіпає: вкладка
+ * «Авто» мусить пережити клік по «Ціна впала», інакше звузити авто до
+ * подешевшалих неможливо.
+ */
 export function viewHref(query: HistoryQuery, view: HistoryView): string {
   return historyHref({
     filterId: query.filterId,
+    listingType: query.listingType,
     type: view.type,
     listingStatus: view.listingStatus,
     changed: view.changed,
     deliveryStatus: view.deliveryStatus,
     offset: 0,
   });
+}
+
+/**
+ * Вкладки по **типу оголошення** — окремий ряд над смужкою чипсів.
+ *
+ * 🔴 **Це інша вісь, ніж `HISTORY_VIEWS`, і склеювати їх не можна.** Чипси —
+ * це зрізи **подій** («Ціна впала», «В архіві»), а тут — про **товар**. «Ціна
+ * впала» й «Авто» не альтернативи: «авто, у яких упала ціна» — цілком
+ * законний запит, і дві осі мусять поєднуватись. Один спільний ряд дав би
+ * комбінаторний вибух і втратив би зміст.
+ *
+ * Саме тому `listingType` **не входить** у `Narrowing`: `viewHref()` скидає
+ * усі поля звідти, тож вкладка злітала б від кліку на будь-який чипс. Тут той
+ * самий прийом, що у `filterHref()` — міняємо своє, чуже лишаємо.
+ *
+ * Вкладок рівно чотири, і більше плодити не варто: на телефоні це смужка, а
+ * не каталог. Власник продукту назвав три типи, «Усі» — типовий зріз.
+ *
+ * 📌 **Підписи лежать у `Record<ListingType, …>`, а не в масиві об'єктів** — з
+ * тієї ж причини, що й `allOf()` вище: новий член `ListingType` має ламати
+ * `pnpm typecheck` тут-таки, а не тихо зникати з інтерфейсу. Масив літералів
+ * не зламався б ніколи — рівно так звідси колись випав `archived`.
+ */
+export interface ListingTypeTab {
+  id: string;
+  label: string;
+  listingType: ListingType | null;
+}
+
+const LISTING_TYPE_LABELS: Record<ListingType, string> = {
+  car: "Авто",
+  apartment: "Квартири",
+  other: "Інше",
+};
+
+export const LISTING_TYPE_TABS: readonly ListingTypeTab[] = [
+  { id: "all", label: "Усі", listingType: null },
+  ...LISTING_TYPES.map((listingType) => ({
+    id: listingType,
+    label: LISTING_TYPE_LABELS[listingType],
+    listingType,
+  })),
+];
+
+/** Яку вкладку підсвітити. Без параметра — «Усі». */
+export function activeListingTypeId(query: HistoryQuery): string {
+  return query.listingType ?? "all";
+}
+
+/**
+ * Посилання на вкладку: міняє тільки тип, зріз і фільтр лишає, сторінку
+ * скидає. Дзеркало `filterHref()` — і з тієї самої причини: вісь своя.
+ */
+export function listingTypeHref(query: HistoryQuery, listingType: ListingType | null): string {
+  return historyHref({ ...query, listingType, offset: 0 });
 }
 
 /** Посилання на вибір фільтра: зріз лишається, сторінка скидається. */

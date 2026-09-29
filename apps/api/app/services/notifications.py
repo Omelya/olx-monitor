@@ -149,10 +149,16 @@ from app.models import (
 )
 from app.notifications import PriceShift, event_detail
 from app.olx import render_photo_url
+from app.olx.taxonomy import (
+    APARTMENTS_CATEGORY_ID,
+    PASSENGER_CARS_CATEGORY_ID,
+    category_branch,
+)
 from app.schemas.notification import (
     CARD_PHOTO_SIZE,
     DEFAULT_PAGE_SIZE,
     ListingChange,
+    ListingType,
     NotificationCheapPrice,
     NotificationDeliveryRead,
     NotificationListing,
@@ -196,6 +202,7 @@ class NotificationService:
         filter_id: int | None = None,
         event_type: NotificationType | None = None,
         listing_status: ListingStatus | None = None,
+        listing_type: ListingType | None = None,
         changed: ListingChange | None = None,
         delivery_status: DeliveryStatus | None = None,
         limit: int = DEFAULT_PAGE_SIZE,
@@ -232,10 +239,17 @@ class NotificationService:
         рядок, у якому «остання зміна» може бути не найсвіжішою подією
         оголошення; без фільтрів за подією ця різниця не існує взагалі.
 
-        Два фільтри, що лишилися, до цього вибору байдужі: `filter_id` —
+        Три фільтри, що лишилися, до цього вибору байдужі: `filter_id` —
         теж про подію, але оголошення в межах одного фільтра має рівно ту саму
-        історію; `listing_status` — про саме оголошення, і відсікає його
-        цілком.
+        історію; `listing_status` і `listing_type` — про саме оголошення, і
+        відсікають його цілком.
+
+        `listing_type` при цьому — **вісь, перпендикулярна до решти**: ті
+        питають, що сталося, а він — про що оголошення (авто, квартира,
+        решта). Тому він з ними поєднується: «авто, у яких упала ціна» — це
+        `listing_type=car&type=price_drop`. Відбір іде **в SQL**, а не
+        відсівом сторінки після вибірки: інакше сторінки виходили б різної
+        довжини, а `total` брехав би.
 
         Чужий (як і неіснуючий) `filter_id` — `FilterNotFoundError`: мовчазна
         порожня сторінка на друкарську помилку в id виглядала б як «історія
@@ -251,6 +265,7 @@ class NotificationService:
             filter_id=filter_id,
             event_type=event_type,
             listing_status=listing_status,
+            listing_type=listing_type,
             changed=changed,
             delivery_status=delivery_status,
         )
@@ -616,6 +631,50 @@ def _price_changed_here(
     )
 
 
+def _listing_type_condition(listing_type: ListingType) -> ColumnElement[bool]:
+    """Предикат вкладки по типу оголошення — набором id, а не одним `category_id`.
+
+    🔴 **`category_id` для авто — це марка.** 973 — BMW, 1037 — Kia; сам 108
+    у колонці не трапляється практично ніколи (на живій базі — жодного разу
+    з 37 037 оголошень). Тому порівнювати з коренем не можна: гілка спершу
+    розгортається `category_branch()` у повний набір нащадків, і вже він іде
+    в `IN (...)`.
+
+    Розгортання робиться в Python, бо дерево живе в снімку-файлі
+    (`app/olx/taxonomy.py`), а не таблицею в БД, — рекурсивного CTE по
+    `parent_id` тут написати нема по чому.
+
+    ⚠️ **`OTHER` — це заперечення двох гілок, і `NULL` до нього належить.**
+    `category_id NOT IN (...)` у SQL на `NULL` дає `NULL`, тобто оголошення
+    без категорії випало б з усіх трьох вкладок одразу й не зійшлося б з
+    «Усі». Звідси явний `IS NULL` в `OR`.
+
+    🔴 **Порожній снімок таксономії.** `category_branch()` при недоступному
+    дереві віддає порожній набір (його безпечний дефолт), і тоді «Авто» й
+    «Квартири» чесно порожні, а «Інше» дорівнює «Усім». Протилежний дефолт
+    тут заборонений: вкладка «Авто», наповнена квартирами, гірша за порожню.
+
+    Ховати вкладки на цей випадок ми **свідомо не стали**.
+    `app/olx/data/categories.json` лежить у git і їде в кожному образі, тож
+    порожній снімок означає не «таксономія тимчасово недоступна», а зламаний
+    деплой — стан, у якому історія й так не найбільша проблема. Окремий
+    маршрут «чи живе дерево» й умовний рендер вкладок були б механікою під
+    неможливу за коректного деплою ситуацію.
+    """
+    cars = category_branch(PASSENGER_CARS_CATEGORY_ID)
+    apartments = category_branch(APARTMENTS_CATEGORY_ID)
+    match listing_type:
+        case ListingType.CAR:
+            return Listing.category_id.in_(cars)
+        case ListingType.APARTMENT:
+            return Listing.category_id.in_(apartments)
+        case ListingType.OTHER:
+            return or_(
+                Listing.category_id.is_(None),
+                Listing.category_id.notin_(cars | apartments),
+            )
+
+
 def _conditions(
     snapshot: LateralFromClause,
     *,
@@ -623,11 +682,14 @@ def _conditions(
     filter_id: int | None,
     event_type: NotificationType | None,
     listing_status: ListingStatus | None,
+    listing_type: ListingType | None,
     changed: ListingChange | None,
     delivery_status: DeliveryStatus | None,
 ) -> list[ColumnElement[bool]]:
     """Умови вибірки — одні й ті самі для сторінки й для лічильника."""
     conditions: list[ColumnElement[bool]] = [Notification.user_id == user_id]
+    if listing_type is not None:
+        conditions.append(_listing_type_condition(listing_type))
     if filter_id is not None:
         conditions.append(Notification.filter_id == filter_id)
     if event_type is not None:

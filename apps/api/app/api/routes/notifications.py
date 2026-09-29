@@ -28,6 +28,7 @@ from app.schemas.notification import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
     ListingChange,
+    ListingType,
     NotificationListingPage,
     NotificationPage,
 )
@@ -70,6 +71,23 @@ ListingStatusQuery = Query(
         "не вдалося."
     ),
     examples=[ListingStatus.REMOVED],
+)
+ListingTypeQuery = Query(
+    default=None,
+    description=(
+        "Про що саме оголошення: `car` — легкові автомобілі, `apartment` — квартири "
+        "(і продаж, і довгострокова оренда), `other` — усе решта, разом з оголошеннями "
+        "без категорії.\n\n"
+        "⚠️ Це **гілка** дерева категорій, а не `category_id`. В авто-оголошеннях у цій "
+        "колонці лежить **марка** (973 — BMW, 1037 — Kia), а не «Легкові автомобілі», тож "
+        "`car` віддає всю гілку 108 цілком, з усіма ~95 марками.\n\n"
+        "⚠️ Вісь, незалежна від `type` і `changed`: ті про **подію**, цей про **товар**. "
+        "Вони поєднуються — `listing_type=car&changed=price` це «авто, що подешевшали "
+        "після сповіщення».\n\n"
+        "Три значення не перетинаються й разом покривають усе: сума їхніх `total` "
+        "дорівнює `total` без цього параметра."
+    ),
+    examples=[ListingType.CAR],
 )
 ChangedQuery = Query(
     default=None,
@@ -142,6 +160,10 @@ ListingIdPath = Path(
         "підхожі, тобто збігається з `total` повної історії цього оголошення. Так "
         "`type=price_drop` віддає все, що колись дешевшало, навіть якщо потім оголошення "
         "зняли.\n\n"
+        "⚠️ **`listing_type` — інша вісь, ніж усе перелічене вище.** Ті фільтри про "
+        "подію, цей — про **товар** (авто, квартира, решта), і він з ними поєднується, а "
+        "не змагається. Відбирає він оголошення цілком, як `listing_status`, тож на "
+        "вибір показаної події не впливає.\n\n"
         "Ціна «на момент сповіщення» береться з найсвіжішого зліпка "
         "(`listing_snapshots`) не пізніше за `created_at`. Якщо зліпків до того моменту "
         "немає, вона `null`, а обидва прапорці — `false`: ознаки зміни не вигадуються.\n\n"
@@ -162,6 +184,7 @@ async def list_notifications(
     filter_id: int | None = FilterIdQuery,
     event_type: NotificationType | None = TypeQuery,
     listing_status: ListingStatus | None = ListingStatusQuery,
+    listing_type: ListingType | None = ListingTypeQuery,
     changed: ListingChange | None = ChangedQuery,
     delivery_status: DeliveryStatus | None = DeliveryStatusQuery,
     limit: int = LimitQuery,
@@ -172,6 +195,7 @@ async def list_notifications(
         filter_id=filter_id,
         event_type=event_type,
         listing_status=listing_status,
+        listing_type=listing_type,
         changed=changed,
         delivery_status=delivery_status,
         limit=limit,

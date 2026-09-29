@@ -108,7 +108,12 @@ test.describe("Історія: чипси й пагінація", () => {
     const cheaper = items.filter({ has: page.getByRole("link", { name: "Подешевшало" }) });
     await expect(cheaper.getByText("Ціна змінилася відтоді")).toBeVisible();
 
-    await page.getByRole("link", { name: "Усі", exact: true }).click();
+    // ⚠️ Чипс «Усі» шукається **всередині своєї смужки**: відколи над нею стоїть
+    // ряд вкладок по типу оголошення, підпис «Усі» носять два різні посилання
+    // (скинути зріз події й скинути тип), і пошук по документу впав би на
+    // strict mode.
+    const views = page.getByRole("navigation", { name: "Зрізи історії" });
+    await views.getByRole("link", { name: "Усі", exact: true }).click();
     await expect(page).toHaveURL(/\/history$/);
     await expect(items).toHaveCount(3);
   });
@@ -686,5 +691,175 @@ test.describe("Історія: версії оголошення", () => {
     // А старіша — «Нікон з6» → «Nikon Z6»: інша пара, а не та сама двічі.
     await expect(rows.nth(1).getByRole("link", { name: "Nikon Z6", exact: true })).toBeVisible();
     await expect(rows.nth(1).getByText("Нікон з6")).toBeVisible();
+  });
+});
+
+/**
+ * Вкладки по типу оголошення — друга вісь над чипсами.
+ *
+ * 🔴 Головне тут — **авто сіються під маркою** (973 — BMW, 1037 — Kia), як їх
+ * і кладе OLX. Оголошення з `category_id = 108` у живій базі не буває майже
+ * ніколи, тож тест, який сіяв би 108, був би зелений і при реалізації, що
+ * порівнює категорію з коренем гілки замість усієї гілки.
+ */
+test.describe("Історія: вкладки по типу оголошення", () => {
+  /** Три оголошення різних типів під одним фільтром. */
+  async function seedThreeTypes(account: { id: number }, filterId: number) {
+    await seedNotification({
+      userId: account.id,
+      filterId,
+      title: "BMW 320d 2019",
+      price: 20000,
+      currency: "USD",
+      categoryId: 973,
+      ageSeconds: 180,
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId,
+      title: "2к квартира на Подолі",
+      price: 85000,
+      currency: "USD",
+      categoryId: 1758,
+      ageSeconds: 120,
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId,
+      title: "Монітор Dell U2723QE",
+      price: 12000,
+      currency: "UAH",
+      categoryId: 83,
+      ageSeconds: 60,
+    });
+  }
+
+  test("вкладка «Авто» збирає оголошення, що лежать під маркою", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const filter = await createFilter(account, "Усе підряд");
+    await seedThreeTypes(account, filter.id);
+
+    await page.goto("/history");
+    const tabs = page.getByRole("navigation", { name: "Типи оголошень" });
+    await expect(tabs.getByRole("link", { name: "Усі" })).toBeVisible();
+
+    await tabs.getByRole("link", { name: "Авто" }).click();
+
+    await expect(page).toHaveURL(/listing_type=car/);
+    await expect(page.getByRole("link", { name: "BMW 320d 2019" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "2к квартира на Подолі" })).toBeHidden();
+    await expect(page.getByRole("link", { name: "Монітор Dell U2723QE" })).toBeHidden();
+  });
+
+  test("«Квартири» беруть і продаж, і оренду", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Нерухомість");
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Продам 1к квартиру",
+      price: 50000,
+      currency: "USD",
+      categoryId: 1758,
+      ageSeconds: 120,
+    });
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Оренда 2к квартири",
+      price: 18000,
+      currency: "UAH",
+      // Довгострокова оренда — інша підгілка 1757, ніж продаж.
+      categoryId: 1760,
+      ageSeconds: 60,
+    });
+
+    await page.goto("/history?listing_type=apartment");
+
+    await expect(page.getByRole("link", { name: "Продам 1к квартиру" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Оренда 2к квартири" })).toBeVisible();
+  });
+
+  test("«Інше» лишає те, що не авто й не квартира", async ({ signedIn: page, account }) => {
+    const filter = await createFilter(account, "Решта");
+    await seedThreeTypes(account, filter.id);
+
+    await page.goto("/history?listing_type=other");
+
+    await expect(page.getByRole("link", { name: "Монітор Dell U2723QE" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "BMW 320d 2019" })).toBeHidden();
+    await expect(page.getByRole("link", { name: "2к квартира на Подолі" })).toBeHidden();
+  });
+
+  test("🔴 вкладка й чипс поєднуються, а не скидають одне одного", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const filter = await createFilter(account, "Дві осі");
+    // Авто, яке подешевшало, — має лишитися під обома звуженнями.
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Kia Ceed 2020",
+      price: 14000,
+      currency: "USD",
+      categoryId: 1037,
+      type: "price_drop",
+      eventKey: "kia:drop",
+      ageSeconds: 120,
+    });
+    // Авто без падіння ціни — його має відсіяти чипс.
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "BMW X5 2018",
+      price: 30000,
+      currency: "USD",
+      categoryId: 973,
+      ageSeconds: 90,
+    });
+    // Квартира, що подешевшала, — її має відсіяти вкладка.
+    await seedNotification({
+      userId: account.id,
+      filterId: filter.id,
+      title: "Квартира зі знижкою",
+      price: 70000,
+      currency: "USD",
+      categoryId: 1758,
+      type: "price_drop",
+      eventKey: "flat:drop",
+      ageSeconds: 60,
+    });
+
+    await page.goto("/history?listing_type=car");
+    // Клік по чипсу не має збити вкладку: інакше звузити авто до подешевшалих
+    // неможливо, і саме це ламалося б мовчки.
+    await page
+      .getByRole("navigation", { name: "Зрізи історії" })
+      .getByRole("link", {
+        name: "Ціна впала",
+      })
+      .click();
+
+    await expect(page).toHaveURL(/listing_type=car/);
+    await expect(page).toHaveURL(/type=price_drop/);
+    await expect(page.getByRole("link", { name: "Kia Ceed 2020" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "BMW X5 2018" })).toBeHidden();
+    await expect(page.getByRole("link", { name: "Квартира зі знижкою" })).toBeHidden();
+  });
+
+  test("сміття в параметрі дає повну історію, а не помилку", async ({
+    signedIn: page,
+    account,
+  }) => {
+    const filter = await createFilter(account, "Сміття в URL");
+    await seedThreeTypes(account, filter.id);
+
+    await page.goto("/history?listing_type=%3B+drop+table");
+
+    await expect(page.getByRole("link", { name: "BMW 320d 2019" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "2к квартира на Подолі" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Монітор Dell U2723QE" })).toBeVisible();
   });
 });

@@ -1102,6 +1102,153 @@ async def test_filter_by_delivery_status(
     assert olx_ids(sent) == [600]
 
 
+# ───────────────────────── вкладки по типу оголошення ─────────────────────────
+#
+# 🔴 Тут пиниться головне: **`category_id` авто-оголошення — це марка, а не
+# «Легкові автомобілі»**. У живій базі з 37 037 авто-оголошень жодне не лежало
+# під самим 108 — усі під марками (973 — BMW, 1037 — Kia). Реалізація, що
+# порівнює `category_id` з коренем гілки, віддала б порожню вкладку «Авто» на
+# повній базі, і тест без марки в даних був би зелений і при ній.
+
+
+@pytest.fixture
+async def by_type(client: AsyncClient, db_session: AsyncSession, owner: Actor) -> None:
+    """Авто під **маркою**, квартира під продажем, оренда квартири і «решта»."""
+    catalogue = await make_filter(db_session, owner.user, name="усе підряд")
+
+    # BMW (973) — не 108. Саме цей рядок і ламає наївну реалізацію.
+    bmw = await make_listing(db_session, 700, category_id=973, title="BMW 320d")
+    await make_notification(db_session, owner.user, catalogue, bmw, created_at=NOW)
+
+    # Kia (1037) — друга марка, щоб «авто» не виглядало збігом з однією.
+    kia = await make_listing(db_session, 701, category_id=1037, title="Kia Ceed")
+    await make_notification(
+        db_session, owner.user, catalogue, kia, created_at=NOW + timedelta(minutes=1)
+    )
+
+    # Продаж квартир (1758) — те, що вживає e2e-фікстура.
+    flat = await make_listing(db_session, 702, category_id=1758, title="2к квартира")
+    await make_notification(
+        db_session, owner.user, catalogue, flat, created_at=NOW + timedelta(minutes=2)
+    )
+
+    # Довгострокова оренда квартир (1760): інша підгілка того самого 1757, і
+    # вкладка «Квартири» мусить брати обидві — інакше половина квартир зникає.
+    rented = await make_listing(db_session, 703, category_id=1760, title="Оренда 1к")
+    await make_notification(
+        db_session, owner.user, catalogue, rented, created_at=NOW + timedelta(minutes=3)
+    )
+
+    # Монітори (83, гілка «Електроніка») — ні авто, ні квартира. Категорія
+    # навмисно справжня зі снімка: неіснуючий id потрапив би в «Інше» й тоді,
+    # коли гілки рахуються неправильно, і тест був би зелений задарма.
+    laptop = await make_listing(db_session, 704, category_id=83, title="Монітор Dell")
+    await make_notification(
+        db_session, owner.user, catalogue, laptop, created_at=NOW + timedelta(minutes=4)
+    )
+
+    # Без категорії взагалі — має потрапити в «Інше», а не зникнути з усіх вкладок.
+    nowhere = await make_listing(db_session, 705, category_id=None, title="Без категорії")
+    await make_notification(
+        db_session, owner.user, catalogue, nowhere, created_at=NOW + timedelta(minutes=5)
+    )
+
+
+async def test_car_tab_takes_listings_filed_under_a_brand(
+    client: AsyncClient, owner: Actor, by_type: None
+) -> None:
+    """🔴 Серце задачі: авто лежать під марками, і вкладка мусить їх зібрати.
+
+    `WHERE category_id = 108` віддав би тут порожньо, бо 108 у колонці немає
+    ні в кого — є 973 і 1037.
+    """
+    page = await history(client, owner, listing_type="car")
+
+    assert olx_ids(page) == [701, 700]
+    assert page["total"] == 2
+
+
+async def test_apartment_tab_covers_both_sale_and_rent(
+    client: AsyncClient, owner: Actor, by_type: None
+) -> None:
+    """1757 цілком, а не лише 1758: оренда квартири — теж квартира."""
+    page = await history(client, owner, listing_type="apartment")
+
+    assert olx_ids(page) == [703, 702]
+    assert page["total"] == 2
+
+
+async def test_other_tab_keeps_listings_without_a_category(
+    client: AsyncClient, owner: Actor, by_type: None
+) -> None:
+    """`NOT IN` на `NULL` дає `NULL` — без явного `IS NULL` рядок 705 зник би.
+
+    А зник би він з **усіх** вкладок одразу, тобто історія мовчки губила б
+    оголошення, яких у жодному зрізі не видно.
+    """
+    page = await history(client, owner, listing_type="other")
+
+    assert olx_ids(page) == [705, 704]
+    assert page["total"] == 2
+
+
+async def test_type_tabs_partition_the_history(
+    client: AsyncClient, owner: Actor, by_type: None
+) -> None:
+    """Три вкладки не перетинаються й разом дають рівно «Усі».
+
+    Саме це робить їх вкладками, а не трьома незалежними фільтрами: сума
+    їхніх `total` мусить збігатися з повною історією, інакше десь є рядок,
+    якого не видно ніде.
+    """
+    everything = await history(client, owner)
+    pages = {
+        kind: await history(client, owner, listing_type=kind)
+        for kind in ("car", "apartment", "other")
+    }
+
+    assert sum(page["total"] for page in pages.values()) == everything["total"]
+    seen = [olx_id for page in pages.values() for olx_id in olx_ids(page)]
+    assert sorted(seen) == sorted(olx_ids(everything))
+
+
+async def test_listing_type_combines_with_event_filters(
+    client: AsyncClient, db_session: AsyncSession, owner: Actor, by_type: None
+) -> None:
+    """Вісь товару й вісь події перемножуються, а не заміщають одна одну.
+
+    «Авто, у яких упала ціна» — законний запит, і саме на ньому видно, що
+    `listing_type` не склеїли з чипсами подій в один параметр.
+    """
+    catalogue = await make_filter(db_session, owner.user, name="ще один")
+    dropped = await make_listing(db_session, 706, category_id=973, title="BMW X5")
+    await make_notification(
+        db_session,
+        owner.user,
+        catalogue,
+        dropped,
+        created_at=NOW + timedelta(minutes=6),
+        type=NotificationType.PRICE_DROP,
+        event_key="706:price_drop",
+    )
+
+    page = await history(client, owner, listing_type="car", type="price_drop")
+
+    assert olx_ids(page) == [706]
+    assert page["total"] == 1
+
+
+async def test_unknown_listing_type_is_rejected(
+    client: AsyncClient, owner: Actor, by_type: None
+) -> None:
+    """Значення поза переліком — 422, а веб такого й не надішле: він звіряє сам."""
+    response = await client.get(
+        "/notifications", params={"listing_type": "; drop table"}, headers=owner.headers
+    )
+
+    assert response.status_code == 422
+
+
 async def test_filters_combine(client: AsyncClient, owner: Actor, mixed: dict[str, Any]) -> None:
     """Фільтри звужують один одного, а не заміщають."""
     page = await history(client, owner, filter_id=mixed["phones"], delivery_status="failed")

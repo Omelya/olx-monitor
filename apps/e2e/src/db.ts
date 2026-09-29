@@ -113,6 +113,15 @@ export interface SeedNotification {
   currency?: string | null;
   description?: string | null;
   status?: ListingStatus;
+  /**
+   * Категорія оголошення — потрібна вкладкам по типу («Авто», «Квартири»).
+   *
+   * ⚠️ Кладіть сюди те, що кладе OLX: для авто це **марка** (973 — BMW), а не
+   * «Легкові автомобілі» (108). Вкладка «Авто» рахується по гілці таксономії,
+   * тож 973 у неї потрапляє, а сіяти 108 означало б перевіряти випадок, якого
+   * в живих даних не буває.
+   */
+  categoryId?: number;
   deliveryStatus?: DeliveryStatus;
   /**
    * Канал, у який «доставляли». Не задано — `NULL`, як і було: справжній канал
@@ -262,8 +271,10 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
       // саме від нього рахується строк видалення (`app/services/lifecycle.py`).
       const listing = await client.query<{ id: string }>(
         `INSERT INTO listings (olx_id, url, title, description, price, currency, status,
+                               category_id,
                                first_seen_at, last_seen_at, removed_at, archived_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $8::timestamptz, $8::timestamptz,
+         VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $9::int,
+                 $8::timestamptz, $8::timestamptz,
                  CASE WHEN $7::listing_status IN ('removed', 'archived')
                       THEN $8::timestamptz ELSE NULL END,
                  CASE WHEN $7::listing_status = 'archived'
@@ -278,6 +289,7 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
           seed.currency ?? null,
           seed.status ?? "active",
           createdAt,
+          seed.categoryId ?? null,
         ],
       );
       listingId = listing.rows[0]!.id;
