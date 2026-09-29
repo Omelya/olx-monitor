@@ -39,6 +39,7 @@ HTML із фікстур задачі #816 і підставним трансп�
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from typing import Any, Final
@@ -333,6 +334,49 @@ async def test_second_source_leaves_no_row_in_poll_runs(
     await _run_poll(instance.id)
 
     assert await count(db_session, PollRun) == 1
+
+
+async def test_summary_line_tells_an_empty_feed_from_a_filtered_out_one(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    task_env: Callable[[FakeOlx], None],
+    used_cars_feed: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """🔴 «Карток у стрічці» — єдиний спосіб відрізнити злам від «не збіглось».
+
+    Людина, яка ввімкнула джерело й нічого не отримала, до задачі #1057 не
+    мала жодного способу зрозуміти, що сталось: усі числа підсумкового рядка
+    рахуються **після** відсіву на нашому боці, тож і 403, і «у верхівці
+    стрічки не було жодної Skoda» читалися однаково як нулі. У телеметрії
+    другого джерела немає взагалі (див. тест вище), тож цей рядок у логах —
+    єдине місце, де така різниця взагалі може бути видимою.
+
+    Тут фільтр просить марку, якої у фікстурі немає (її там немає навмисно —
+    див. докстрінг `tests/autoria/test_matching.py`). Правильна відповідь —
+    «оголошень=0», але **при непорожній стрічці**.
+    """
+    instance, olx = await _olx_filter(db_session, "seen@example.com")
+    instance.params = {**instance.params, "query": "skoda"}
+    await db_session.commit()
+
+    task_env(olx)
+    monkeypatch.setattr("app.tasks.polling.AutoRiaClient", _autoria_serving(used_cars_feed))
+    monkeypatch.setattr("app.tasks.polling.settings.autoria_enabled", True)
+
+    with caplog.at_level(logging.INFO, logger="app.tasks.polling"):
+        await _run_poll(instance.id)
+
+    summary = next(m for m in caplog.messages if "друге джерело (AUTO.RIA): статус=" in m)
+    assert "карток у стрічці=3" in summary
+    assert "оголошень=0" in summary
+
+    # Жодна картка не доїхала — саме через відсів, а не через порожню стрічку.
+    assert not list(
+        await db_session.scalars(
+            select(Listing.source).where(Listing.source == ListingSource.AUTO_RIA)
+        )
+    )
 
 
 # ────────────────── 3. друге впало — перше цілісіньке ──────────────────

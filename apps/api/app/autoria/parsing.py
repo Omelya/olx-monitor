@@ -136,6 +136,19 @@ _UPDATE_DATE_RE: Final = re.compile(r'data-update-date="([^"]*)"')
 _LINK_RE: Final = re.compile(r'<a\s+class="m-link-ticket"\s+href="([^"]+)"')
 _TITLE_RE: Final = re.compile(r'<a\b[^>]*\bclass="address"[^>]*\btitle="([^"]*)"')
 _PRICE_RE: Final = re.compile(r'data-main-currency="([^"]*)"\s+data-main-price="([^"]*)"')
+#: Ціна картки **в інших валютах** — та сама сума, перерахована самим
+#: AUTO.RIA і надрукована поряд у блоці ціни («52 900 $ • 2 379 442 грн»).
+#:
+#: 🔴 **Це не курс і не наша конвертація.** `data-main-currency` — лише та
+#: валюта, яку обрав продавець; у виміряній стрічці це USD у 70 карток із 70,
+#: тоді як `data-currency="UAH"` стоїть теж у всіх 70. Тобто гривнева сума вже
+#: є в розмітці, і брати її — це читання, а не перерахунок. Саме тому заборона
+#: з докстрінга `matching.py` («курсу в клієнта немає й заводити його тут не
+#: можна») цим **не** порушується: зовнішніх даних із власним часом життя ми не
+#: заводимо, а беремо число, яке джерело надрукувало само.
+#:
+#: ⚠️ Роздільник тисяч — нерозривний пробіл (`\xa0`), а не звичайний.
+_ALT_PRICE_RE: Final = re.compile(r'data-currency="([A-Z]{3})"[^>]*>\s*([\d\s ]+?)\s*<')
 _SELLER_RE: Final = re.compile(r'data-user-id="(\d+)"')
 _LOCATION_RE: Final = re.compile(
     r'<li class="item-char view-location js-location">.*?</i>\s*([^<]+?)\s*<', re.DOTALL
@@ -171,6 +184,14 @@ YEAR_PARAM_KEY: Final = "motor_year"
 #: («258 тис. км»). Порівняти тисячі з кілометрами означає помилитися в тисячу
 #: разів і пропустити все або не пропустити нічого.
 MILEAGE_PARAM_KEY: Final = "motor_mileage_thou"
+
+#: Префікс ключа, під яким у `params[]` лежить та сама ціна в іншій валюті:
+#: `price_UAH`, `price_USD`. Значення — число, як і в решти ключів тут.
+#:
+#: Навіщо окремий ключ, а не поле в `OfferPrice`: `Offer` — словник контракту,
+#: спільний з OLX, і друга ціна є властивістю **цього** джерела. Той самий
+#: аргумент, що для року й пробігу (див. `_raw`).
+ALT_PRICE_PARAM_PREFIX: Final = "price_"
 
 #: Рік випуску. Лежить окремим атрибутом у службовому `<div class="hide">`
 #: картки — звідти, а не з назви: у назві він стоїть після міста й марки
@@ -359,6 +380,9 @@ def _raw(offer_id: int, card: str) -> dict[str, object]:
     if mileage is not None:
         params.append({"key": MILEAGE_PARAM_KEY, "value": mileage})
 
+    for currency, amount in _alt_prices(card).items():
+        params.append({"key": f"{ALT_PRICE_PARAM_PREFIX}{currency}", "value": amount})
+
     if params:
         raw["params"] = params
     return raw
@@ -414,6 +438,39 @@ def _absolute(href: str | None) -> str | None:
 def _text(html: str) -> str:
     """Обрізаний опис із картки → плаский текст."""
     return unescape(_TAG_RE.sub(" ", html)).strip()
+
+
+def _alt_prices(card: str) -> dict[str, int]:
+    """Ціни картки в усіх валютах, які джерело надрукувало само: `{"UAH": …}`.
+
+    Блок ціни AUTO.RIA показує одну й ту саму суму двічі — у валюті продавця й
+    у гривні («52 900 $ • 2 379 442 грн»), кожну у своєму
+    `<span data-currency="…">`. Беремо всі, включно з основною: так відсіву не
+    треба знати, яка з них «головна», — він просто питає про потрібну йому.
+
+    ⚠️ Числа у розмітці розділені **нерозривним** пробілом, тому чистимо і
+    його, і звичайний. Нечислове значення пропускаємо мовчки: друга ціна —
+    зручність, а не контракт, і картку через неї втрачати не можна.
+
+    📌 При повторі валюти лишається **перше** входження: воно й стоїть у
+    видимому блоці ціни, а далі в картці трапляються службові повтори.
+
+    ⚠️ **`int`, а не `Decimal`** — як рік і пробіг поруч. Ці числа їдуть у
+    `listings.raw`, тобто в JSONB, а `Decimal` туди не серіалізується
+    (`TypeError: Object of type Decimal is not JSON serializable`). Копійок у
+    цінниках стрічки немає — вони цілі до гривні.
+    """
+    prices: dict[str, int] = {}
+    for match in _ALT_PRICE_RE.finditer(card):
+        currency = match.group(1).upper()
+        if currency in prices:
+            continue
+        digits = match.group(2).replace("\xa0", "").replace(" ", "")
+        try:
+            prices[currency] = int(digits)
+        except ValueError:
+            continue
+    return prices
 
 
 def _price(*, currency: str, amount: str) -> OfferPrice | None:

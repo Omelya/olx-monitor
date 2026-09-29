@@ -169,6 +169,7 @@ class AutoRiaClient:
         self._requests = 0
         self._blocked = 0
         self._retries = 0
+        self._cards_seen = 0
 
         self._client = httpx.AsyncClient(
             base_url=base_url or settings.autoria_base_url,
@@ -216,6 +217,24 @@ class AutoRiaClient:
             requests=self._requests, blocked=self._blocked, retries=self._retries
         )
 
+    @property
+    def cards_seen(self) -> int:
+        """Скільки карток стрічка віддала за вік екземпляра — **до** відсіву.
+
+        🔴 Заради однієї відповіді: «джерело зламалось» чи «працює, але нічого
+        не збіглось». Ззовні вони й досі нерозрізненні — підсумковий рядок
+        проходу (`app/tasks/polling.py`, `_run_second_source`) показує лише те,
+        що лишилось **після** відсіву, тобто нуль в обох випадках. Пара
+        «карток у стрічці=60, оголошень=0» читається однозначно, а
+        «карток у стрічці=0» — це вже розмова про 403 чи розмітку.
+
+        Поза контрактом `OlxSearcher` навмисно: `OlxRequestStats` їде в
+        `poll_runs`, а там немає ані колонки джерела, ані цього поняття — у
+        OLX відсіву на нашому боці немає взагалі. Тому це властивість
+        **клієнта AUTO.RIA**, яку читає той, хто його створив.
+        """
+        return self._cards_seen
+
     async def search(self, params: FilterParams, *, page: int = 1) -> SearchPage:
         """Одна сторінка стрічки — відфільтрована умовами `params` на нашому боці.
 
@@ -239,6 +258,7 @@ class AutoRiaClient:
         """
         html = await self._get_text(FEED_PATH, _query(page=page))
         offers, has_next = parse_feed(html)
+        self._cards_seen += len(offers)
         return _as_page(apply_filter(offers, params), has_next=has_next, page=page)
 
     async def iter_search(

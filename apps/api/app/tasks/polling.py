@@ -334,22 +334,32 @@ async def _run_second_source(filter_id: int) -> None:
     📌 **Рядка в `poll_runs` цей прохід не лишає** (`record_runs=False`) — у
     таблиці немає колонки джерела, і рядок звідси псував би вимір першого
     джерела. Розгорнуто — у конструкторі `FilterPoller`.
+
+    📌 **`карток у стрічці` в підсумковому рядку — єдиний спосіб відрізнити
+    «зламалось» від «не збіглось»** (задача #1057). Решта чисел рядка — уже
+    **після** відсіву на нашому боці (`app/autoria/matching.py`), тож при
+    порожньому результаті всі вони нулі однаково — і коли стрічка віддала
+    403, і коли вона віддала шістдесят карток чужих марок. Оскільки в
+    телеметрії другого джерела немає взагалі (див. вище), цей рядок у логах
+    воркера — єдине місце, де така різниця взагалі видима.
     """
     try:
         async with AutoRiaClient() as autoria, session_factory() as session:
             result = await FilterPoller(
                 session, autoria, ListingSource.AUTO_RIA, record_runs=False
             ).poll(filter_id)
+            cards_seen = autoria.cards_seen
     except Exception:
         logger.exception(
             "Фільтр %s: друге джерело (AUTO.RIA) впало — прохід у OLX не чіпаю", filter_id
         )
         return
     logger.info(
-        "Фільтр %s, друге джерело (AUTO.RIA): статус=%s, оголошень=%s, нових у базі=%s, "
-        "нових для фільтра=%s, сповіщень=%s",
+        "Фільтр %s, друге джерело (AUTO.RIA): статус=%s, карток у стрічці=%s, оголошень=%s, "
+        "нових у базі=%s, нових для фільтра=%s, сповіщень=%s",
         filter_id,
         result.status.value,
+        cards_seen,
         result.offers,
         result.listings_created,
         result.matches,
