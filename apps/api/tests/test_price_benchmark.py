@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -32,7 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Filter, FilterMatch, Listing, ListingWatch, PriceAggregate, User
-from app.schemas.price_benchmark import BenchmarkVerdict, SegmentScope
+from app.schemas.price_benchmark import BenchmarkPrecision, BenchmarkVerdict, SegmentScope
 from app.services.price_aggregates import bucket_bounds, bucket_index, build_price_aggregates
 from app.services.price_benchmark import (
     BENCHMARK_WINDOW_DAYS,
@@ -48,6 +49,14 @@ NOW = datetime.combine(TODAY, time(12, 0), tzinfo=UTC)
 CATEGORY = 85
 REGION = 25
 CITY = 268
+
+#: Марка з гілки «Легкові автомобілі» (108) — саме такий id лежить у живих
+#: авто-оголошеннях, і саме на ньому спрацьовує конфіг підсегментів; сама 108
+#: в оголошенні не буває. Той самий id, що у `tests/test_price_subsegments.py`.
+KIA = 1037
+#: Категорія поза будь-яким конфігом підсегментів: її поведінка не сміє
+#: змінитись. 1 — «Нерухомість», корінь власної гілки.
+UNCONFIGURED_CATEGORY = 1
 
 
 def _at(day: date) -> datetime:
@@ -65,11 +74,16 @@ async def put_bucket(
     category_id: int | None = CATEGORY,
     region_id: int | None = REGION,
     city_id: int | None = CITY,
+    subsegment: str | None = None,
 ) -> int:
     """Покласти в сховище `listings` оголошень із ціною десь коло `price`.
 
     Кошик рахує та сама `bucket_index`, що й письменник: тест не має права
     знати номери напам'ять — інакше він розійшовся б зі шкалою мовчки.
+
+    `subsegment` за замовчуванням `None` — тобто базовий сегмент категорії,
+    рівно те, що було до появи підсегментів. Тести, які про підсегмент нічого
+    не кажуть, і далі описують ту саму поведінку.
     """
     index = bucket_index(price)
     session.add(
@@ -77,6 +91,7 @@ async def put_bucket(
             category_id=category_id,
             region_id=region_id,
             city_id=city_id,
+            subsegment=subsegment,
             currency=currency,
             day=day,
             bucket=index,
@@ -700,6 +715,367 @@ async def test_end_to_end_from_listings_through_aggregates(db_session: AsyncSess
     assert result.scope is SegmentScope.CITY
     assert result.listings == MIN_SEGMENT_LISTINGS
     assert result.median_low is not None
+
+
+# ─────────────────── сходинка точності ключа (`precision`) ───────────────────
+#
+# 🔴 Постановка власника дослівно: Ceed і Sportage — та сама марка, той самий
+# рік, різні цінові рівні — мусять дати **різні** медіани, кожен проти своєї
+# моделі. До появи підсегмента в ключі читача вони давали одну медіану на
+# двох, бо `category_id` для авто — це марка, а не модель.
+
+
+def _car_params(model: str, year: str) -> list[dict[str, Any]]:
+    """`params[]` тієї форми, у якій його віддає OLX і зберігає `raw`.
+
+    Та сама форма, що у фікстурі `tests/test_price_subsegments.py`: рік
+    приходить із `type="input"` (перевірено на 37 037 живих рядках), решта —
+    `select`. Тест спирається саме на форму значення, а не на заявлений тип.
+    """
+    return [
+        {
+            "key": "model",
+            "name": "Модель",
+            "type": "select",
+            "value": {"key": model, "label": model.upper()},
+        },
+        {
+            "key": "motor_year",
+            "name": "Рік випуску",
+            "type": "input",
+            "value": {"key": year, "label": year},
+        },
+    ]
+
+
+async def _car(
+    session: AsyncSession,
+    olx_id: int,
+    *,
+    price: float,
+    model: str | None = "ceed",
+    year: str = "2015",
+    category_id: int | None = KIA,
+) -> Listing:
+    """Авто-оголошення з моделлю й роком у `raw->'params'`, видиме його власнику.
+
+    Видимість тут дає стеження — найкоротший із двох шляхів; сам вибір шляху
+    перевірено окремо в блоці «видимість».
+    """
+    listing = await seed_listing(
+        session, olx_id, price=price, category_id=category_id, city_id=CITY, region_id=REGION
+    )
+    listing.raw = {"id": olx_id, "params": [] if model is None else _car_params(model, year)}
+    await session.flush()
+    return listing
+
+
+async def _watch(session: AsyncSession, user_id: int, listing: Listing) -> None:
+    session.add(ListingWatch(user_id=user_id, listing_id=listing.id))
+    await session.flush()
+
+
+async def test_two_models_of_one_make_get_their_own_medians(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """🔴 Ceed і Sportage тієї самої марки й року — **різні** медіани.
+
+    Головний тест задачі, і він навмисно йде через `for_listing()`, а не через
+    `for_price()`: підсегмент має бути **прочитаний з оголошення** тим самим
+    виразом, яким його писав агрегат. На старому коді (ключ без підсегмента)
+    обидва оголошення отримали б медіану марки, тобто одну на двох, — тест
+    падав би саме на цьому `!=`.
+    """
+    email = "two-models@example.com"
+    await create_user_with_tokens(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    # Два сегменти однієї марки, рознесені по ціні: Ceed дешевший, Sportage
+    # дорожчий — так вони й стоять на ринку.
+    await put_bucket(
+        db_session,
+        price=12000,
+        listings=MIN_SEGMENT_LISTINGS,
+        category_id=KIA,
+        subsegment="model=ceed;year=2014-2015",
+    )
+    await put_bucket(
+        db_session,
+        price=40000,
+        listings=MIN_SEGMENT_LISTINGS,
+        category_id=KIA,
+        subsegment="model=sportage;year=2014-2015",
+    )
+    # І «уся марка» теж набирає даних — саме цей рядок обидва брали раніше.
+    await put_bucket(db_session, price=25000, listings=MIN_SEGMENT_LISTINGS, category_id=KIA)
+
+    ceed = await _car(db_session, 5101, price=12000, model="ceed")
+    sportage = await _car(db_session, 5102, price=40000, model="sportage")
+    await _watch(db_session, user_id, ceed)
+    await _watch(db_session, user_id, sportage)
+    await db_session.commit()
+
+    benchmark = service(db_session)
+    ceed_result = await benchmark.for_listing(user_id, ceed.id)
+    sportage_result = await benchmark.for_listing(user_id, sportage.id)
+
+    # Головне твердження: медіани різні, і кожна — проти своєї моделі.
+    assert ceed_result.median_low != sportage_result.median_low
+    assert ceed_result.median_low == bucket_bounds(bucket_index(12000))[0]
+    assert sportage_result.median_low == bucket_bounds(bucket_index(40000))[0]
+    # Обидва — проти власного точного ключа, і обидва це кажуть.
+    assert ceed_result.precision is BenchmarkPrecision.EXACT
+    assert sportage_result.precision is BenchmarkPrecision.EXACT
+    # Кожен стоїть у межах типової **для своєї** моделі — а не «дешевий» і
+    # «дорогий» проти спільної медіани марки, як було до задачі.
+    assert ceed_result.verdict is BenchmarkVerdict.WITHIN
+    assert sportage_result.verdict is BenchmarkVerdict.WITHIN
+
+
+async def test_rare_model_falls_back_to_model_level(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """«Модель+рік» не набрала — відповідь із рівня «модель», і `precision` це каже."""
+    email = "rare-model@example.com"
+    await create_user_with_tokens(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    # Рік — на один рядок менше за поріг, сама модель — рівно поріг.
+    await put_bucket(
+        db_session,
+        price=12000,
+        listings=MIN_SEGMENT_LISTINGS - 1,
+        category_id=KIA,
+        subsegment="model=ceed;year=2014-2015",
+    )
+    await put_bucket(
+        db_session,
+        price=30000,
+        listings=MIN_SEGMENT_LISTINGS,
+        category_id=KIA,
+        subsegment="model=ceed",
+    )
+
+    listing = await _car(db_session, 5103, price=12000, model="ceed")
+    await _watch(db_session, user_id, listing)
+    await db_session.commit()
+
+    result = await service(db_session).for_listing(user_id, listing.id)
+
+    assert result.precision is BenchmarkPrecision.MODEL
+    assert result.median_low == bucket_bounds(bucket_index(30000))[0]
+    assert result.listings == MIN_SEGMENT_LISTINGS
+    # Вужчий рівень не «долився» ширшим: зрізи не складаються.
+    assert result.listings != MIN_SEGMENT_LISTINGS * 2 - 1
+
+
+async def test_listing_without_model_starts_at_category(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """🔴 Моделі в оголошення немає — сходинка починається з базового рівня.
+
+    І жодного мовчазного підставляння: рядок «модель невідома» — це **окремий
+    ключ**, а не «будь-яка модель». Тому сегмент `model=ceed`, навіть маючи
+    вдосталь даних, цьому оголошенню не дістається.
+    """
+    email = "no-model@example.com"
+    await create_user_with_tokens(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    # Чужий сегмент із надлишком даних — саме той, якого брати не можна.
+    await put_bucket(
+        db_session,
+        price=99000,
+        listings=MIN_SEGMENT_LISTINGS * 3,
+        category_id=KIA,
+        subsegment="model=ceed",
+    )
+    # Свій, базовий.
+    await put_bucket(db_session, price=25000, listings=MIN_SEGMENT_LISTINGS, category_id=KIA)
+
+    listing = await _car(db_session, 5104, price=25000, model=None)
+    await _watch(db_session, user_id, listing)
+    await db_session.commit()
+
+    result = await service(db_session).for_listing(user_id, listing.id)
+
+    assert result.precision is BenchmarkPrecision.CATEGORY
+    assert result.median_low == bucket_bounds(bucket_index(25000))[0]
+    assert result.listings == MIN_SEGMENT_LISTINGS
+
+
+async def test_category_without_subsegments_behaves_as_before(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Категорія без списку параметрів — поведінка **рівно як зараз**.
+
+    Це і є сумісність: жодна категорія не змінює відповіді, поки її гілку не
+    внесли в `SUBSEGMENTS` явно. Відповідь та сама, що була, плюс чесне
+    `precision: category`.
+    """
+    email = "no-config@example.com"
+    await create_user_with_tokens(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    await put_bucket(
+        db_session, price=25000, listings=MIN_SEGMENT_LISTINGS, category_id=UNCONFIGURED_CATEGORY
+    )
+    listing = await _car(
+        db_session, 5105, price=25000, model="ceed", category_id=UNCONFIGURED_CATEGORY
+    )
+    await _watch(db_session, user_id, listing)
+    await db_session.commit()
+
+    result = await service(db_session).for_listing(user_id, listing.id)
+
+    # Модель у `params` є, але категорія поза конфігом — підсегмент не
+    # рахується взагалі, і ключ лишається тим самим, що до задачі.
+    assert result.precision is BenchmarkPrecision.CATEGORY
+    assert result.scope is SegmentScope.CITY
+    assert result.median_low == bucket_bounds(bucket_index(25000))[0]
+
+
+async def test_geo_rollup_runs_inside_each_precision_level(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Гео-роллап програється **на кожному рівні ключа окремо**.
+
+    Тут точний ключ є лише по країні, а розмитий — у самому місті. Береться
+    точний по країні: тонший ключ важливіший за вужче гео (вимір — у
+    докстрінгу `_segments()`). `scope` при цьому лишається чесно гео.
+    """
+    email = "geo-per-level@example.com"
+    await create_user_with_tokens(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    # Точний ключ — лише на рівні країни (без гео).
+    await put_bucket(
+        db_session,
+        price=12000,
+        listings=MIN_SEGMENT_LISTINGS,
+        category_id=KIA,
+        subsegment="model=ceed;year=2014-2015",
+        region_id=None,
+        city_id=None,
+    )
+    # Базовий ключ — у самому місті, тобто найвужче гео, яке буває.
+    await put_bucket(db_session, price=90000, listings=MIN_SEGMENT_LISTINGS, category_id=KIA)
+
+    listing = await _car(db_session, 5106, price=12000, model="ceed")
+    await _watch(db_session, user_id, listing)
+    await db_session.commit()
+
+    result = await service(db_session).for_listing(user_id, listing.id)
+
+    # Два виміри незалежні: ключ точний, гео — найширше.
+    assert result.precision is BenchmarkPrecision.EXACT
+    assert result.scope is SegmentScope.COUNTRY
+    assert result.median_low == bucket_bounds(bucket_index(12000))[0]
+
+
+async def test_precision_reaches_the_endpoint(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """`precision` доїжджає в тіло відповіді — перевірка контракту, не логіки."""
+    email = "precision-http@example.com"
+    tokens = await create_user_with_tokens(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    await put_bucket(
+        db_session,
+        price=12000,
+        listings=MIN_SEGMENT_LISTINGS,
+        category_id=KIA,
+        subsegment="model=ceed;year=2014-2015",
+    )
+    listing = await _car(db_session, 5107, price=12000, model="ceed")
+    await _watch(db_session, user_id, listing)
+    await db_session.commit()
+
+    response = await client.get(
+        f"/listings/{listing.id}/price-benchmark",
+        headers=auth_headers(tokens["access_token"]),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["precision"] == "exact"
+    # `scope` лишається суто гео — наявні клієнти не ламаються.
+    assert body["scope"] == "city"
+
+
+async def test_year_without_model_never_claims_model_precision(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """🔴 Рік без моделі — це не рівень «модель», і `precision` так не каже.
+
+    `_compose()` пропускає **відсутні** сходинки, не зсуваючи решту, тож в
+    оголошення з роком, але без моделі підсегмент має вигляд `year=2022-2023`
+    — сам собою. На живих даних таких рядків 742. Наївний «перший шматок до
+    `;`» оголосив би цей ключ рівнем «модель», тобто збрехав би саме тим
+    полем, яке заводили заради чесності.
+    """
+    email = "year-only@example.com"
+    await create_user_with_tokens(client, email)
+    user_id = await db_session.scalar(select(User.id).where(User.email == email))
+    assert user_id is not None
+
+    await put_bucket(
+        db_session,
+        price=12000,
+        listings=MIN_SEGMENT_LISTINGS,
+        category_id=KIA,
+        subsegment="year=2022-2023",
+    )
+
+    listing = await seed_listing(
+        db_session, 5108, price=12000, category_id=KIA, region_id=REGION, city_id=CITY
+    )
+    # Рік у параметрах є, моделі немає — саме та форма, що дає `year=…`.
+    listing.raw = {
+        "id": 5108,
+        "params": [
+            {
+                "key": "motor_year",
+                "name": "Рік випуску",
+                "type": "input",
+                "value": {"key": "2022", "label": "2022"},
+            }
+        ],
+    }
+    await db_session.flush()
+    await _watch(db_session, user_id, listing)
+    await db_session.commit()
+
+    result = await service(db_session).for_listing(user_id, listing.id)
+
+    # Ключ узято повністю — він і є весь відомий підсегмент, і рівня «модель»
+    # тут не виникло ні на мить: саме його приписав би наївний префікс.
+    assert result.precision is BenchmarkPrecision.EXACT
+    assert result.median_low == bucket_bounds(bucket_index(12000))[0]
+
+
+async def test_unknown_carries_no_precision(db_session: AsyncSession) -> None:
+    """Жоден зріз не набрав даних — `precision` теж `None`, як і `scope`."""
+    result = await service(db_session).for_price(
+        price=Decimal("25000"),
+        currency="UAH",
+        category_id=CATEGORY,
+        region_id=REGION,
+        city_id=CITY,
+        subsegment="model=ceed;year=2014-2015",
+        now=NOW,
+    )
+
+    assert result.verdict is BenchmarkVerdict.UNKNOWN
+    assert result.precision is None
+    assert result.scope is None
 
 
 # ─────────────────────────────────── HTTP ───────────────────────────────────
