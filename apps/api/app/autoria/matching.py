@@ -105,8 +105,8 @@ from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
-from app.autoria.parsing import ALT_PRICE_PARAM_PREFIX, MILEAGE_PARAM_KEY, YEAR_PARAM_KEY
-from app.olx.models import Offer
+from app.autoria.parsing import ALT_PRICE_PARAM_PREFIX, YEAR_PARAM_KEY
+from app.olx.models import MILEAGE_PARAM_KEY, Offer
 from app.schemas.filter import FilterParams
 from app.services.listings import normalize_text
 

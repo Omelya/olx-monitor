@@ -51,11 +51,11 @@ from app.autoria.matching import (
 from app.autoria.parsing import (
     BASE_URL,
     KYIV,
-    MILEAGE_PARAM_KEY,
     YEAR_PARAM_KEY,
     parse_feed,
     parse_kyiv_datetime,
 )
+from app.olx.models import MILEAGE_PARAM_KEY
 
 __all__ = [
     "BASE_URL",
