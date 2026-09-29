@@ -84,6 +84,19 @@ const CURRENCY_OPTIONS = [
   ...CURRENCIES.map((currency) => ({ value: currency, label: currency })),
 ];
 
+/**
+ * Той самий перелік без «будь-якої» — для стану, коли задано межу ціни.
+ *
+ * Прибрати варіант, а не лише показати помилку: «будь-яка» разом із межею — це
+ * рівно те, що схема відхилить (`lib/validation/filter.ts`), тож лишати його у
+ * випадайці означало б пропонувати людині шлях у помилку. Та сама доктрина, що
+ * у `checkIntervalOptions`: у списку не має бути варіанта, який буде відхилено.
+ */
+const CURRENCIES_ONLY_OPTIONS = CURRENCIES.map((currency) => ({
+  value: currency,
+  label: currency,
+}));
+
 const STATE_LABELS: Record<(typeof ITEM_STATES)[number], string> = {
   new: "нові",
   used: "вживані",
@@ -367,6 +380,11 @@ export function FilterForm({
     ],
     "будь-яка ціна",
   );
+  // Валюта обов'язкова лише разом із межею ціни (той самий `.refine`, що в
+  // `lib/validation/filter.ts`). Показуємо це під полем ще до «Зберегти»:
+  // випадайка з варіантом «будь-яка» сама по собі виглядає необов'язковою, і
+  // дізнатись інше з помилки після сабміту — найгірший момент для цього.
+  const currencyRequired = Boolean(values.price_from || values.price_to);
   const dropSummary = summarize(
     [
       values.price_drop_min_percent ? `від ${values.price_drop_min_percent} %` : null,
@@ -471,8 +489,9 @@ export function FilterForm({
                 <SelectField
                   name="currency"
                   label="Валюта"
-                  options={CURRENCY_OPTIONS}
-                  placeholder="будь-яка"
+                  options={currencyRequired ? CURRENCIES_ONLY_OPTIONS : CURRENCY_OPTIONS}
+                  placeholder={currencyRequired ? "оберіть валюту" : "будь-яка"}
+                  description={currencyRequired ? "Обов'язкова разом із межею ціни." : undefined}
                 />
               </FieldGroup>
             </AccordionContent>
