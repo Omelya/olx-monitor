@@ -148,6 +148,16 @@ export interface SeedNotification {
    * сьогоднішній стан.
    */
   titleAtNotification?: string;
+  /**
+   * Пробіг у зліпку події — у **тисячах кілометрів**, як його тримають обидва
+   * джерела («258 тис. км»).
+   *
+   * ⚠️ `null` і `0` — різні значення й лишаються різними: `null` означає
+   * «пробігу в оголошенні немає» (не-авто, нове авто), `0` — «вказано нульовий
+   * пробіг». Ряд пробігу на сторінці історії відрізняє їх, тож сідалка теж
+   * мусить.
+   */
+  mileageAtNotification?: number | null;
   /** Зсув назад у часі — щоб керувати порядком у списку й пагінацією. */
   ageSeconds?: number;
   /**
@@ -187,6 +197,8 @@ export interface SeedNotification {
     title?: string;
     description?: string | null;
     price?: number | null;
+    /** Пробіг у попередньому зліпку, у тисячах км, — друга точка ряду. */
+    mileage?: number | null;
   };
 }
 
@@ -289,6 +301,7 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
       seed.priceAtNotification !== undefined ||
       seed.descriptionAtNotification !== undefined ||
       seed.titleAtNotification !== undefined ||
+      seed.mileageAtNotification !== undefined ||
       seed.previousVersion !== undefined;
     if (wantsSnapshot) {
       // Попередня версія лягає ще на хвилину раніше за версію події: сервіс
@@ -298,8 +311,8 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
         const previous = seed.previousVersion;
         await client.query(
           `INSERT INTO listing_snapshots (listing_id, captured_at, price, currency, title,
-                                          description, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status)`,
+                                          description, status, mileage_thou)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $8)`,
           [
             listingId,
             new Date(createdAt.getTime() - 120_000),
@@ -310,13 +323,16 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
               ? previous.description
               : (seed.descriptionAtNotification ?? seed.description ?? null),
             seed.status ?? "active",
+            // `!== undefined`, а не `??`: нуль — законний пробіг, і `??`
+            // мовчки підмінив би його наступним значенням.
+            previous.mileage !== undefined ? previous.mileage : (seed.mileageAtNotification ?? null),
           ],
         );
       }
       await client.query(
         `INSERT INTO listing_snapshots (listing_id, captured_at, price, currency, title,
-                                        description, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status)`,
+                                        description, status, mileage_thou)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::listing_status, $8)`,
         [
           listingId,
           // Строго до сповіщення: сервіс бере найсвіжіший зліпок із
@@ -327,6 +343,7 @@ export async function seedNotificationRow(seed: SeedNotification): Promise<Seede
           seed.titleAtNotification ?? seed.title,
           seed.descriptionAtNotification ?? seed.description ?? null,
           seed.status ?? "active",
+          seed.mileageAtNotification ?? null,
         ],
       );
     }
@@ -668,6 +685,8 @@ export interface ListingVehicleParams {
   fuel?: string;
   /** Об'єм двигуна **в літрах** (`2.0`), а не в см³. */
   engineLitres?: number;
+  /** Пробіг **у тисячах кілометрів** (`258`), а не в кілометрах. */
+  mileageThou?: number;
 }
 
 /** Одна реєстраційна дія в наборі МВС. */
@@ -790,6 +809,7 @@ function vehicleParamRows(params: ListingVehicleParams): { key: string; value: u
   push("car_body", params.body);
   push("fuel_type", params.fuel);
   push("motor_engine_size_litre", params.engineLitres);
+  push("motor_mileage_thou", params.mileageThou);
   return rows;
 }
 

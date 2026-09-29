@@ -32,6 +32,26 @@ const dateTimeWithYearFormatter = new Intl.DateTimeFormat("uk-UA", {
   timeZone: TIME_ZONE,
 });
 
+/**
+ * Дата без часу: «26 вер.», «14 лист. 2025 р.».
+ *
+ * Для рядів, де подія датується днем, а не хвилиною, — пробіг правлять раз на
+ * тижні, і «14:17» у такому рядку створює точність, якої в даних немає.
+ * Рік — за тим самим правилом, що й у форматах із часом (див. вище).
+ */
+const dateFormatter = new Intl.DateTimeFormat("uk-UA", {
+  day: "numeric",
+  month: "short",
+  timeZone: TIME_ZONE,
+});
+
+const dateWithYearFormatter = new Intl.DateTimeFormat("uk-UA", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: TIME_ZONE,
+});
+
 /** Рік у поясі сервісу, а не в поясі середовища: `getFullYear()` тут збрехав би. */
 const yearFormatter = new Intl.DateTimeFormat("uk-UA", {
   year: "numeric",
@@ -51,6 +71,16 @@ export function formatDateTime(iso: string, now: number = Date.now()): string {
   }
   const sameYear = yearFormatter.format(date) === yearFormatter.format(new Date(now));
   return sameYear ? dateTimeFormatter.format(date) : dateTimeWithYearFormatter.format(date);
+}
+
+/** Дата без часу; рік — лише для дат поза поточним роком (як `formatDateTime`). */
+export function formatDate(iso: string, now: number = Date.now()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "—";
+  }
+  const sameYear = yearFormatter.format(date) === yearFormatter.format(new Date(now));
+  return sameYear ? dateFormatter.format(date) : dateWithYearFormatter.format(date);
 }
 
 /** Повна дата з роком завжди — для підказки, де місця вистачає і здогадок бути не має. */

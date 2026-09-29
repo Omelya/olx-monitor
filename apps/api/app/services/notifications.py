@@ -463,6 +463,7 @@ def _snapshot_at_notification() -> LateralFromClause:
             ListingSnapshot.currency.label("currency"),
             ListingSnapshot.title.label("title"),
             ListingSnapshot.description.label("description"),
+            ListingSnapshot.mileage_thou.label("mileage_thou"),
         )
         .where(
             ListingSnapshot.listing_id == Notification.listing_id,
@@ -501,6 +502,7 @@ def _snapshot_before(snapshot: LateralFromClause) -> LateralFromClause:
             ListingSnapshot.currency.label("currency"),
             ListingSnapshot.title.label("title"),
             ListingSnapshot.description.label("description"),
+            ListingSnapshot.mileage_thou.label("mileage_thou"),
         )
         .where(
             ListingSnapshot.listing_id == Notification.listing_id,
@@ -704,12 +706,14 @@ def _rows(
         snapshot.c.description.label("description_then"),
         snapshot.c.price.label("price_then"),
         snapshot.c.currency.label("currency_then"),
+        snapshot.c.mileage_thou.label("mileage_then"),
         before.c.id.label("previous_id"),
         before.c.captured_at.label("previous_captured_at"),
         before.c.title.label("previous_title"),
         before.c.description.label("previous_description"),
         before.c.price.label("previous_price"),
         before.c.currency.label("previous_currency"),
+        before.c.mileage_thou.label("previous_mileage"),
         photo.c.url.label("photo_template"),
         # ⚠️ Не плутати з `watch_id` вище: там — **джерело** події (стеження, яке
         # її породило, і для подій фільтра воно NULL), тут — позначка «це
@@ -948,6 +952,7 @@ def _to_read(row: Row[Any]) -> NotificationRead:
             row.description_then,
             row.price_then,
             row.currency_then,
+            row.mileage_then,
         ),
         previous=_version(
             row.previous_id,
@@ -956,6 +961,7 @@ def _to_read(row: Row[Any]) -> NotificationRead:
             row.previous_description,
             row.previous_price,
             row.previous_currency,
+            row.previous_mileage,
         ),
         price_at_notification=row.price_then,
         currency_at_notification=row.currency_then,
@@ -980,6 +986,7 @@ def _version(
     description: str | None,
     price: Decimal | None,
     currency: str | None,
+    mileage_thou: int | None,
 ) -> NotificationVersion | None:
     """Зліпок у схему — або `None`, коли зліпка немає зовсім.
 
@@ -996,6 +1003,7 @@ def _version(
         description=description,
         price=price,
         currency=currency,
+        mileage_thou=mileage_thou,
     )
 
 
