@@ -176,7 +176,8 @@ services:
     healthcheck:
       test:
         ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-olx} -d ${POSTGRES_DB:-olx_monitor}"]
-      interval: 5s
+      interval: 60s
+      start_interval: 5s
       timeout: 5s
       retries: 10
       start_period: 15s
@@ -191,7 +192,8 @@ services:
       - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
+      interval: 60s
+      start_interval: 5s
       timeout: 3s
       retries: 10
       start_period: 5s
@@ -212,7 +214,8 @@ services:
         - |
           import sys, urllib.request
           sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5).status == 200 else 1)
-      interval: 10s
+      interval: 60s
+      start_interval: 10s
       timeout: 10s
       retries: 6
       start_period: 20s
@@ -343,7 +346,8 @@ services:
         - |
           import sys, urllib.request
           sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8100/health", timeout=5).status == 200 else 1)
-      interval: 10s
+      interval: 60s
+      start_interval: 10s
       timeout: 10s
       retries: 6
       start_period: 20s
@@ -388,7 +392,8 @@ services:
         - |
           import sys, urllib.request
           sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8191/health", timeout=5).status == 200 else 1)
-      interval: 15s
+      interval: 60s
+      start_interval: 15s
       timeout: 10s
       retries: 5
       # ⚠️ Довший за решту стека навмисно: сервіс піднімає браузер, а не процес
