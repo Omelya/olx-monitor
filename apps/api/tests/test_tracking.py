@@ -67,6 +67,7 @@ class FakeOfferApi:
         self.offers: dict[int, dict[str, Any]] = {}
         self.gone: set[int] = set()
         self.broken: set[int] = set()
+        self.blocked: set[int] = set()
         self.asked: list[int] = []
 
     @property
@@ -83,6 +84,10 @@ class FakeOfferApi:
         """Мережа падає саме на цих оголошеннях."""
         self.broken.update(olx_ids)
 
+    def set_blocked(self, *olx_ids: int) -> None:
+        """WAF ріже запити саме до цих оголошень (HTML 403 від CloudFront)."""
+        self.blocked.update(olx_ids)
+
     def client(self) -> OlxClient:
         return OlxClient(
             base_url="https://olx.test",
@@ -98,6 +103,8 @@ class FakeOfferApi:
         self.asked.append(olx_id)
         if olx_id in self.broken:
             raise httpx.ConnectError("з'єднання розірвано", request=request)
+        if olx_id in self.blocked:
+            return httpx.Response(403, text="<html>Request blocked.</html>")
         if olx_id in self.gone:
             # ⚠️ Тіло 410 — порожній масив, а не об'єкт помилки (§7).
             return httpx.Response(410, json=[])
@@ -501,6 +508,36 @@ async def test_cooled_head_of_the_queue_does_not_starve_the_rest(
     assert alive.status is ListingStatus.ACTIVE
     # І кожен 404 витрачено рівно раз: пауза працює, догортування її не обходить.
     assert sorted(olx.asked) == sorted({*olx.asked})
+
+
+async def test_blocked_head_of_the_queue_does_not_hold_it_forever(
+    db_session: AsyncSession, olx: FakeOfferApi, redis: FakeRedis
+) -> None:
+    """403 зупиняє прохід, але не лишає оголошення першим у черзі назавжди.
+
+    Так і було в проді: пауза після 403 не ставилась, тож кожен прохід раз на
+    5 хвилин починався з того самого оголошення й на ньому ж зупинявся — решту
+    не перевіряли тижнями, а збій виглядав як «WAF ріже одне оголошення».
+    """
+    blocked = await seed_listing(db_session, 1001, seen_ago=timedelta(days=5))
+    await seed_listing(db_session, 1002, seen_ago=timedelta(days=4))
+    olx.set_blocked(1001)
+    olx.set_active(1002, offer_payload(1002))
+    cooldown = ListingCheckCooldown(redis)
+
+    async with olx.client() as client:
+        first = await ListingTracker(db_session, client, cooldown=cooldown).run(budget=10)
+        second = await ListingTracker(db_session, client, cooldown=cooldown).run(budget=10)
+
+    assert first.stopped == "blocked"
+    assert first.checked == 1
+    # Другий прохід пішов далі по черзі, а не в ту саму стіну.
+    assert second.stopped is None
+    assert second.active == 1
+    assert olx.asked == [1001, 1002]
+    await db_session.refresh(blocked)
+    # 403 — це не «зникло»: стан не чіпаємо.
+    assert blocked.status is ListingStatus.ACTIVE
 
 
 async def test_pass_stops_when_polling_took_all_slots(

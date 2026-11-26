@@ -320,6 +320,10 @@ class ListingTracker:
             report.checked += 1
             report.errors += 1
             report.stopped = "blocked"
+            # ⚠️ Пауза й тут: без неї оголошення лишалося б головою черги
+            # (`last_seen_at` не зсувається) — і кожен прохід упирався б у той
+            # самий 403, не перевіряючи більше нікого.
+            await self._pause(target)
             return False
         except OlxError as exc:
             # Збій на одному оголошенні не зриває прохід: решта перевіряється
