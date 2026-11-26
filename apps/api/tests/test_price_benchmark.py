@@ -43,7 +43,10 @@ from app.services.price_benchmark import (
 )
 from tests.conftest import auth_headers, create_user_with_tokens, error_code
 
-TODAY = date(2026, 9, 4)
+#: Не фіксована дата: частина тестів (ендпоінт, `CheapPriceNotifier`) рахує
+#: вікно від справжнього «зараз», і зашита дата через `BENCHMARK_WINDOW_DAYS`
+#: днів випадала з нього — так 2026-09-04 поклала 23 тести наприкінці листопада.
+TODAY = datetime.now(UTC).date()
 NOW = datetime.combine(TODAY, time(12, 0), tzinfo=UTC)
 
 CATEGORY = 85

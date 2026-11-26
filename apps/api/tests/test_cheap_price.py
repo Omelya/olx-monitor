@@ -512,8 +512,9 @@ async def test_scope_widens_when_the_city_has_no_data(db_session: AsyncSession) 
 def test_today_is_inside_the_benchmark_window() -> None:
     """🔴 Сторож: агрегати тестів мусять лежати всередині вікна бенчмарку.
 
-    `TODAY` — фіксована дата, а вікно ковзне й закінчується сьогоднішнім днем.
-    Щойно `TODAY` випаде з вікна, кожен тест вище почне отримувати чесний
+    `TODAY` береться з годинника на імпорті, а вікно ковзне й закінчується
+    сьогоднішнім днем. Якщо `TODAY` знову зашиють датою й вона випаде з вікна,
+    кожен тест вище почне отримувати чесний
     `unknown` — і ті, що перевіряють мовчання, лишаться зеленими, **не
     перевіряючи нічого**. Саме таке мовчазне протухання цей сторож і ловить.
     """
@@ -521,5 +522,5 @@ def test_today_is_inside_the_benchmark_window() -> None:
     first_day = today - timedelta(days=BENCHMARK_WINDOW_DAYS - 1)
     assert first_day <= TODAY <= today, (
         f"TODAY={TODAY} випав із вікна [{first_day}, {today}] — "
-        "оновіть його в tests/test_price_benchmark.py"
+        "не зашивайте його датою в tests/test_price_benchmark.py"
     )
