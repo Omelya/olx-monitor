@@ -208,7 +208,8 @@ async def test_active_offer_is_returned(
     offer = await client.get_offer(930202706)
 
     assert offer.id == 930202706
-    assert fake.last_request.url.path == "/api/v1/offers/930202706/"
+    # v2, не v1: картку на v1 WAF ріже 403-ю (див. `_OFFER_DETAIL_PATH`).
+    assert fake.last_request.url.path == "/api/v2/offers/930202706/"
 
 
 async def test_gone_offer_has_a_list_body(make_client: ClientFactory) -> None:

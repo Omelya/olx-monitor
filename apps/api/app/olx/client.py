@@ -99,6 +99,12 @@ MAX_OFFSET: Final = 1000
 DEFAULT_MAX_PAGES: Final = 5
 
 _OFFERS_PATH: Final = "/api/v1/offers/"
+#: Картка одного оголошення — **v2**, не v1. З 05.11.2026 CloudFront WAF ріже
+#: `/api/v1/offers/{id}/` з IP сервера 403-ю (HTML, `X-Cache: Error from
+#: cloudfront` — до бекенда OLX запит не доходить), тоді як пошук на v1 і
+#: картка на v2 з того самого клієнта й IP відповідають. Статуси й тіло на v2
+#: ті самі (§7, §8): 200 `{"data": {...}}`, 410 `[]`, 404 `{"error": ...}`.
+_OFFER_DETAIL_PATH: Final = "/api/v2/offers/{offer_id}/"
 
 #: Предикат пагінації. Асинхронний навмисно: наступна задача вирішуватиме
 #: «чи дочитувати» за станом у БД (§6.4), а це `await`. Синхронна функція
@@ -306,7 +312,9 @@ class OlxClient:
         (404 — id не резолвиться). Це різні події, і хвиля 3 реагуватиме на них
         по-різному, тому вони й не злиті в один виняток.
         """
-        payload = await self._get_json(f"{_OFFERS_PATH}{offer_id}/", None, offer_id=offer_id)
+        payload = await self._get_json(
+            _OFFER_DETAIL_PATH.format(offer_id=offer_id), None, offer_id=offer_id
+        )
         if not isinstance(payload, Mapping):
             # ⚠️ Саме тут ловиться пастка 410-ї відповіді, якщо OLX колись
             # почне віддавати `[]` зі статусом 200: тіло — список, не об'єкт.
