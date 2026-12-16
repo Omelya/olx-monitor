@@ -14,14 +14,16 @@ import httpx
 import pytest
 
 from app.autoria import (
-    FEED_PAGE_SIZE,
-    FEED_PATH,
+    ORDER_BY_UPDATED,
+    PAGE_SIZE,
+    SEARCH_PATH,
     AutoRiaBlockedError,
     AutoRiaClient,
     AutoRiaHTTPError,
     AutoRiaRateLimitError,
     AutoRiaServerError,
     AutoRiaTransportError,
+    AutoRiaUnmappableError,
 )
 from app.schemas.filter import FilterParams
 from app.services.polling import OlxSearcher
@@ -29,11 +31,24 @@ from tests.autoria.conftest import html_response
 
 #: Фільтр за самою категорією легкових авто — **без тексту й без цін**.
 #:
-#: ⚠️ Звужувати його тут не можна. Умови фільтра тепер справді застосовуються
-#: (`app/autoria/matching.py`), тож `query="iveco"` лишив би від фікстури одну
-#: картку з трьох, і тести цього файла — про HTTP, ретраї й пагінацію — мовчки
-#: міряли б відсів. Сам відсів перевіряє `tests/autoria/test_matching.py`.
+#: ⚠️ Звужувати його тут не можна: марка дала б зайвий запит до каталогу, а
+#: умови — відсів, і тести цього файла — про HTTP, ретраї й пагінацію — мовчки
+#: міряли б щось інше. Відсів перевіряє `tests/autoria/test_matching.py`,
+#: каталог — розділ «марка й модель» нижче.
 PARAMS = FilterParams(category_id=108)
+
+#: Справжній фільтр «Audi A3» з продакшну (фільтр 6), без регіону.
+AUDI_A3 = FilterParams.model_validate(
+    {
+        "category_id": 969,
+        "filter_enum_model": ["a3"],
+        "filter_enum_cleared_customs": ["yes"],
+        "filter_float_motor_year:from": 2016,
+        "filter_float_motor_mileage_thou:to": 90,
+        "price_to": 17000.0,
+        "currency": "USD",
+    }
+)
 
 
 # ─────────────────────────── контракт OlxSearcher ───────────────────────────
@@ -92,16 +107,25 @@ async def test_stats_since_gives_the_delta(make_client: Any, feed_html: str) -> 
 # ─────────────────────────────── пошук ───────────────────────────────
 
 
-async def test_search_returns_offers_from_the_feed(make_client: Any, feed_html: str) -> None:
-    """Сторінка стрічки → `SearchPage` з розібраними оголошеннями."""
+async def test_search_returns_offers_from_the_page(make_client: Any, feed_html: str) -> None:
+    """Сторінка пошуку → `SearchPage` з розібраними оголошеннями."""
     client, fake = make_client(html_response(200, feed_html))
     page = await client.search(PARAMS)
 
-    assert len(page.offers) == 3
-    assert page.has_next is True
-    assert page.limit == FEED_PAGE_SIZE
+    assert len(page.offers) == 6
+    assert page.has_next is True  # totalPage=2, а це сторінка 0
+    assert page.limit == PAGE_SIZE
     assert page.offset == 0
-    assert fake.last_request.url.path == FEED_PATH
+    assert fake.last_request.url.path == SEARCH_PATH
+
+
+async def test_last_page_has_no_next(make_client: Any, feed_html: str) -> None:
+    """`has_next` — з `totalPage` самого пошуку; сторінки нумеруються з нуля."""
+    client, fake = make_client(html_response(200, feed_html))
+    page = await client.search(PARAMS, page=1)
+    assert page.has_next is False
+    assert page.offset == PAGE_SIZE
+    assert dict(fake.last_request.url.params)["page"] == "1"
 
 
 async def test_promoted_stays_empty(make_client: Any, feed_html: str) -> None:
@@ -116,21 +140,103 @@ async def test_promoted_stays_empty(make_client: Any, feed_html: str) -> None:
     assert page.promoted_indexes == ()
 
 
-async def test_no_filter_parameters_are_sent(make_client: Any, feed_html: str) -> None:
-    """🔴 У стрічку їде **лише** номер сторінки й розмір — більше нічого.
-
-    Стрічка не приймає жодного фільтра через query: вимір #980 перевірив 12
-    кандидатів на 32 запитах, усі віддали ту саму вибірку, що й базова стрічка.
-    `q` серед них — і саме тому він звідси прибраний: параметр, який нічого не
-    робить, бреше читачеві коду, а «раптом колись запрацює» означало б, що
-    вибірка одного дня зміниться без жодної нашої правки.
-
-    Умови фільтра застосовуються до вже розібраних карток
-    (`app/autoria/matching.py`), і на це є `tests/autoria/test_matching.py`.
-    """
+async def test_search_without_a_brand_sends_only_the_base_query(
+    make_client: Any, feed_html: str
+) -> None:
+    """Фільтр «усі легкові» — без марки, тож і без запиту до каталогу."""
     client, fake = make_client(html_response(200, feed_html))
-    await client.search(FilterParams(query="iveco daily", price_to=9000, currency="USD"), page=2)
-    assert dict(fake.last_request.url.params) == {"page": "2", "size": str(FEED_PAGE_SIZE)}
+    await client.search(PARAMS, page=2)
+    assert fake.calls == 1
+    assert dict(fake.last_request.url.params) == {
+        "search_type": "1",
+        "category": "1",
+        "abroad": "0",
+        "order": str(ORDER_BY_UPDATED),
+        "page": "2",
+        "limit": str(PAGE_SIZE),
+    }
+
+
+# ─────────────────────────────── марка й модель ───────────────────────────────
+
+
+async def test_brand_and_model_go_to_the_search_as_catalog_ids(
+    make_client: Any, catalog_html: str, feed_html: str
+) -> None:
+    """🔴 Головне цієї задачі: «Audi A3» шукається як `brand=6&model=46`.
+
+    Спершу сторінка каталогу `/uk/legkovie/audi/a3/` (звідти id), потім пошук
+    з id, роком, пробігом, ціною в USD і розмитненням — усе, що виміряно діє.
+    """
+    client, fake = make_client([html_response(200, catalog_html), html_response(200, feed_html)])
+    page = await client.search(AUDI_A3)
+
+    catalog_request, search_request = fake.requests
+    assert catalog_request.url.path == "/uk/legkovie/audi/a3/"
+    assert search_request.url.path == SEARCH_PATH
+    assert dict(search_request.url.params) == {
+        "search_type": "1",
+        "category": "1",
+        "abroad": "0",
+        "order": str(ORDER_BY_UPDATED),
+        "page": "0",
+        "limit": str(PAGE_SIZE),
+        "all[0].any[0].brand": "6",
+        "all[0].any[0].any[0].model": "46",
+        "all[0].any[0].year[0]": "2016",
+        "mileage[1]": "90",
+        "price[0]": "1",
+        "price[2]": "17000",
+        "customs_cleared": "1",
+    }
+    assert len(page.offers) == 6
+
+
+async def test_catalog_is_asked_once_per_process(
+    make_client: Any, catalog_html: str, feed_html: str
+) -> None:
+    """id каталогу стабільні — другий прохід того самого фільтра йде одразу в пошук."""
+    client, fake = make_client([html_response(200, catalog_html), html_response(200, feed_html)])
+    await client.search(AUDI_A3)
+    await client.search(AUDI_A3, page=1)
+    assert [request.url.path for request in fake.requests] == [
+        "/uk/legkovie/audi/a3/",
+        SEARCH_PATH,
+        SEARCH_PATH,
+    ]
+
+
+async def test_unknown_model_refuses_instead_of_searching_wider(make_client: Any) -> None:
+    """🔴 Моделі немає в каталозі — відмова, а не пошук без звуження.
+
+    «Ширше» тут означає «чужі авто в сповіщеннях» — рівно та скарга, з якої
+    почалась задача. Невдача кешується: наступний прохід не йде по ту саму 404.
+    """
+    client, fake = make_client(html_response(404, "not found"))
+    for _ in range(2):
+        with pytest.raises(AutoRiaUnmappableError):
+            await client.search(AUDI_A3)
+    assert fake.calls == 1
+
+
+async def test_catalog_page_without_ids_refuses(make_client: Any) -> None:
+    """Сторінка відповіла, але id у ній немає — це теж «не знайшли»."""
+    client, fake = make_client(html_response(200, "<html>інша сторінка</html>"))
+    with pytest.raises(AutoRiaUnmappableError):
+        await client.search(AUDI_A3)
+    assert fake.calls == 1
+
+
+async def test_cards_of_another_brand_are_dropped(
+    make_client: Any, catalog_html: str, other_brand_html: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Друга лінія: якщо пошук колись проігнорує марку, чуже не пройде — і про це скажуть."""
+    client, _ = make_client(
+        [html_response(200, catalog_html), html_response(200, other_brand_html)]
+    )
+    page = await client.search(AUDI_A3)
+    assert page.offers == ()
+    assert "жодна не відповідає марці/моделі" in caplog.text
 
 
 # ─────────────────────────────── пагінація ───────────────────────────────
@@ -149,10 +255,19 @@ async def test_iter_search_respects_max_pages(make_client: Any, feed_html: str) 
     client, fake = make_client(html_response(200, feed_html))
     pages = [
         page
-        async for page in client.iter_search(PARAMS, should_continue=lambda _: True, max_pages=3)
+        async for page in client.iter_search(PARAMS, should_continue=lambda _: True, max_pages=1)
     ]
-    assert len(pages) == 3
-    assert fake.calls == 3
+    assert len(pages) == 1
+    assert pages[0].has_next is True
+    assert fake.calls == 1
+
+
+async def test_iter_search_stops_on_the_last_page(make_client: Any, feed_html: str) -> None:
+    """`totalPage=2` — після сторінки 1 далі не йдемо, хай би що казав предикат."""
+    client, fake = make_client(html_response(200, feed_html))
+    pages = [page async for page in client.iter_search(PARAMS, should_continue=lambda _: True)]
+    assert len(pages) == 2
+    assert [dict(request.url.params)["page"] for request in fake.requests] == ["0", "1"]
 
 
 async def test_iter_search_stops_when_feed_has_no_next(make_client: Any, feed_empty: str) -> None:
@@ -175,20 +290,21 @@ async def test_async_predicate_is_awaited(make_client: Any, feed_html: str) -> N
 
     pages = [page async for page in client.iter_search(PARAMS, should_continue=should_continue)]
     assert len(pages) == 2
-    assert seen == [0, FEED_PAGE_SIZE]
+    # Друга сторінка остання (`totalPage=2`), тож предикат про неї не питають.
+    assert seen == [0]
 
 
 async def test_offset_translates_to_a_page_number(make_client: Any, feed_html: str) -> None:
-    """`offset` у контракті — в елементах; стрічка знає лише номер сторінки."""
+    """`offset` у контракті — в елементах; пошук знає лише номер сторінки (з нуля)."""
     client, fake = make_client(html_response(200, feed_html))
     pages = [
         page
         async for page in client.iter_search(
-            PARAMS, should_continue=lambda _: False, offset=FEED_PAGE_SIZE * 2
+            PARAMS, should_continue=lambda _: False, offset=PAGE_SIZE * 2
         )
     ]
-    assert dict(fake.last_request.url.params)["page"] == "3"
-    assert pages[0].offset == FEED_PAGE_SIZE * 2
+    assert dict(fake.last_request.url.params)["page"] == "2"
+    assert pages[0].offset == PAGE_SIZE * 2
 
 
 # ─────────────────────────── помилки й ретраї ───────────────────────────
@@ -225,7 +341,7 @@ async def test_500_is_retried_then_succeeds(
     """5xx — на боці джерела, повторюємо з бекофом і врешті отримуємо сторінку."""
     client, fake = make_client([html_response(503), html_response(200, feed_html)])
     page = await client.search(PARAMS)
-    assert len(page.offers) == 3
+    assert len(page.offers) == 6
     assert fake.calls == 2
     assert client.stats.retries == 1
 

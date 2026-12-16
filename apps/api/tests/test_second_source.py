@@ -81,7 +81,7 @@ def used_cars_feed() -> str:
     `conftest.py` підпакета видно тільки всередині нього, а цей файл лежить
     рівнем вище.
     """
-    return load_feed("feed-used-cars")
+    return load_feed("search-audi-a3")
 
 
 @pytest.fixture(autouse=True)
@@ -181,14 +181,32 @@ def _autoria_serving(html: str) -> Callable[[], Any]:
     """
     from app.autoria import AutoRiaClient
 
+    catalog = load_feed("catalog-audi-a3")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Фільтр із маркою спершу питає каталог (`app/autoria/catalog.py`).
+        if request.url.path.startswith("/uk/legkovie/"):
+            return httpx.Response(200, text=catalog)
+        return httpx.Response(200, text=html)
+
     def factory(*_: Any, **__: Any) -> AutoRiaClient:
         return AutoRiaClient(
             base_url="https://autoria.test",
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, text=html)),
+            transport=httpx.MockTransport(handler),
             min_request_interval=0,
         )
 
     return factory
+
+
+@pytest.fixture(autouse=True)
+def _forget_autoria_catalog() -> Iterator[None]:
+    """Кеш каталогу AUTO.RIA живе на процес — між тестами його треба скидати."""
+    from app.autoria.catalog import clear_cache
+
+    clear_cache()
+    yield
+    clear_cache()
 
 
 def _autoria_failing(exc: Exception) -> Callable[[], Any]:
@@ -305,7 +323,7 @@ async def test_enabled_flag_adds_the_second_source(
 
     sources = list(await db_session.scalars(select(Listing.source)))
     assert sources.count(ListingSource.OLX) == 1
-    assert sources.count(ListingSource.AUTO_RIA) == 3
+    assert sources.count(ListingSource.AUTO_RIA) == 6
 
 
 async def test_second_source_leaves_no_row_in_poll_runs(
@@ -368,7 +386,7 @@ async def test_summary_line_tells_an_empty_feed_from_a_filtered_out_one(
         await _run_poll(instance.id)
 
     summary = next(m for m in caplog.messages if "друге джерело (AUTO.RIA): статус=" in m)
-    assert "карток у стрічці=3" in summary
+    assert "карток у стрічці=6" in summary
     assert "оголошень=0" in summary
 
     # Жодна картка не доїхала — саме через відсів, а не через порожню стрічку.
@@ -612,7 +630,7 @@ async def test_database_flag_actually_starts_the_second_source(
     await _run_poll(instance.id)
 
     sources = list(await db_session.scalars(select(Listing.source)))
-    assert sources.count(ListingSource.AUTO_RIA) == 3
+    assert sources.count(ListingSource.AUTO_RIA) == 6
 
 
 async def test_unreadable_database_falls_back_to_the_env(
@@ -745,8 +763,9 @@ async def test_non_car_filter_never_builds_the_client(
         # Нащадок: під 108 лежать ~95 марок (`app/olx/data/categories.json`).
         # Ancestry рахується по `parent_id`, тож новий бренд у снімку
         # запрацює сам, без правок у коді.
-        (973, "BMW — марка під 108"),
-        (1009, "Ford — ще одна марка під 108"),
+        # Марка, а не корінь, — тож спершу запит до каталогу. Фікстура — Audi
+        # A3, тому й марка Audi: з чужою марка відсіяла б усі картки.
+        (969, "Audi — марка під 108"),
     ],
 )
 async def test_car_filter_runs_the_second_source(
@@ -776,7 +795,7 @@ async def test_car_filter_runs_the_second_source(
     await _run_poll(instance.id)
 
     sources = list(await db_session.scalars(select(Listing.source)))
-    assert sources.count(ListingSource.AUTO_RIA) == 3, what
+    assert sources.count(ListingSource.AUTO_RIA) == 6, what
 
 
 async def test_unreadable_taxonomy_closes_the_gate(

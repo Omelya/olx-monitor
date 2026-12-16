@@ -1,6 +1,6 @@
 """Обв'язка тестів AUTO.RIA: збережений HTML і підставний транспорт.
 
-**Фікстури — це справжня розмітка стрічки**, збережена один раз під час
+**Фікстури — це справжні сторінки пошуку AUTO.RIA**, збережені один раз під час
 розробки (`fixtures/README.md`: коли, звідки, чим, що вирізано). Не мок
 парсера й не вигаданий об'єкт результату: тест, який годують готовим `Offer`,
 перевіряє сам себе, а нам потрібно перевірити **розбір**.
@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -22,31 +22,52 @@ import httpx
 import pytest
 
 from app.autoria import AutoRiaClient
+from app.autoria.catalog import clear_cache
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def load_feed(name: str) -> str:
-    """Збережена сторінка стрічки за іменем файла (без `.html`)."""
+    """Збережена сторінка за іменем файла (без `.html`)."""
     return (FIXTURES / f"{name}.html").read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="session")
 def feed_html() -> str:
-    """Нормальна стрічка: є картка з `add ≠ update`, є з `add == update`."""
-    return load_feed("feed-used-cars")
+    """Нормальна сторінка пошуку: шість Audi A3 від «День тому» до «14 днів тому»."""
+    return load_feed("search-audi-a3")
 
 
 @pytest.fixture(scope="session")
 def feed_without_dates() -> str:
-    """Той самий редизайн, якого боїться §2.5.2: розмітка є, атрибутів дати немає."""
-    return load_feed("feed-no-dates")
+    """Та сама сторінка без `publishTime` — злам, якого боїться §2.5.2."""
+    return load_feed("search-no-dates")
 
 
 @pytest.fixture(scope="session")
 def feed_empty() -> str:
     """«Нічого не знайдено» — нормальна робоча ситуація, не злам."""
-    return load_feed("feed-empty")
+    return load_feed("search-empty")
+
+
+@pytest.fixture(scope="session")
+def other_brand_html() -> str:
+    """Справжня сторінка пошуку BMW X1 — «чужа марка» для фільтра Audi A3."""
+    return load_feed("search-bmw-x1")
+
+
+@pytest.fixture(scope="session")
+def catalog_html() -> str:
+    """Фрагмент сторінки каталогу `/uk/legkovie/audi/a3/` із `marka_id`/`model_id`."""
+    return load_feed("catalog-audi-a3")
+
+
+@pytest.fixture(autouse=True)
+def _forget_catalog() -> Iterator[None]:
+    """Кеш каталогу живе на процес — між тестами його треба скидати."""
+    clear_cache()
+    yield
+    clear_cache()
 
 
 class FakeAutoRia:
