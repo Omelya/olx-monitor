@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -32,7 +33,8 @@ from app.models import (
     PollRunStatus,
     User,
 )
-from app.olx.models import parse_vin, raw_vin
+from app.olx.models import Offer, parse_vin, raw_vin
+from app.services.listings import ListingStore
 from app.services.polling import FilterPoller, PollStatus
 
 
@@ -52,11 +54,10 @@ async def poller_for(
         instance = Filter(
             user_id=user.id,
             name="Легкові авто",
-            # ⚠️ Фільтр за самою категорією, **без тексту** — і це важливо.
-            # Відсів на нашому боці (`app/autoria/matching.py`) справжній: із
-            # `{"query": "iveco daily"}` сюди дійшла б одна картка з трьох, і
-            # тести цього файла — про ланцюг, а не про відбір — міряли б не те,
-            # що збиралися. Про сам відсів є `tests/autoria/test_matching.py`.
+            # ⚠️ Фільтр за самою категорією, **без марки й тексту** — і це
+            # важливо: марка дала б запит до каталогу, а умови — відсів, і тести
+            # цього файла — про ланцюг, а не про відбір — міряли б не те. Про
+            # відсів є `tests/autoria/test_matching.py`.
             params=params or {"category_id": 108},
             check_interval_seconds=300,
         )
@@ -96,32 +97,61 @@ async def test_offers_land_in_the_database_under_their_own_source(
     result = await poller.poll(instance.id)
 
     assert result.status is PollStatus.OK
-    assert result.offers == 3
+    assert result.offers == 6
     listings = list(await db_session.scalars(select(Listing)))
-    assert len(listings) == 3
+    assert len(listings) == 6
     assert {listing.source for listing in listings} == {ListingSource.AUTO_RIA}
-    assert {listing.olx_id for listing in listings} == {39879481, 40213930, 2075973}
+    assert {listing.olx_id for listing in listings} == {
+        40507397,
+        40445730,
+        40685504,
+        40789309,
+        40666769,
+        40753523,
+    }
 
 
 async def test_publication_time_survives_the_whole_chain(
     db_session: AsyncSession, poller_for: Any, feed_html: str
 ) -> None:
-    """🔴 `data-add-date` доїжджає до `listings.published_at`, а не `refreshed_at`.
+    """🔴 Відносний «День тому» доїжджає до `published_at` як старша межа — дві доби.
 
-    Тест розбору доводить, що парсер кладе дату в те поле; цей — що між
-    парсером і БД її ніхто не переставив. Оголошення у фікстурі додали 13.08
-    і підняли 05.09, тож переплутані поля тут видно неозброєним оком.
+    Тест розбору доводить, що парсер рахує саме так; цей — що між парсером і
+    БД мітку ніхто не підмінив. Окремого часу підняття в новому шаблоні немає,
+    і `refreshed_at` лишається порожнім, а не вигаданим.
     """
     instance, poller, _ = await poller_for("dates@example.com", feed_html)
+    before = datetime.now(UTC)
     await poller.poll(instance.id)
+    after = datetime.now(UTC)
 
-    bumped = await db_session.scalar(select(Listing).where(Listing.olx_id == 39879481))
-    assert bumped is not None
-    assert bumped.published_at is not None and bumped.refreshed_at is not None
-    assert bumped.published_at.year == 2026
-    assert (bumped.published_at.month, bumped.published_at.day) == (8, 13)
-    assert (bumped.refreshed_at.month, bumped.refreshed_at.day) == (9, 5)
-    assert bumped.published_at < bumped.refreshed_at
+    listing = await db_session.scalar(select(Listing).where(Listing.olx_id == 40507397))
+    assert listing is not None
+    assert listing.published_at is not None
+    assert before - timedelta(days=2) <= listing.published_at <= after - timedelta(days=2)
+    assert listing.refreshed_at is None
+
+
+async def test_published_at_keeps_the_oldest_estimate(db_session: AsyncSession) -> None:
+    """🔴 Оцінка відносного часу не «повзе» вперед від проходу до проходу.
+
+    Та сама картка в різні проходи дає різні мітки («5 днів тому» о 10:00 і о
+    10:30). `LEAST` у upsert тримає найстаршу (`app/services/listings.py`), а
+    точний час OLX цим не зачеплено.
+    """
+    store = ListingStore(db_session, source=ListingSource.AUTO_RIA)
+    old = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    newer = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    card = Offer(id=777, url="https://auto.ria.com/uk/auto_audi_a3_777.html", title="Audi A3 2018")
+
+    await store.save_many([card.model_copy(update={"created_time": old})])
+    await store.save_many([card.model_copy(update={"created_time": newer})])
+    await db_session.commit()
+
+    listing = await db_session.scalar(select(Listing).where(Listing.olx_id == 777))
+    assert listing is not None
+    await db_session.refresh(listing)
+    assert listing.published_at == old
 
 
 async def test_stale_offers_do_not_notify(
@@ -166,8 +196,8 @@ async def test_a_feed_without_dates_fails_the_poll(
     assert "часу публікації" in result.error
     # Робота проходу не викидається: оголошення записані, числа справжні —
     # падає лише вердикт про те, чи можна цьому проходу вірити.
-    assert result.offers == 3
-    assert await _count(db_session, Listing) == 3
+    assert result.offers == 6
+    assert await _count(db_session, Listing) == 6
 
     run = (await _poll_runs(db_session))[-1]
     assert run.status is PollRunStatus.FAILED
@@ -229,7 +259,7 @@ async def test_photos_reach_listing_photos(
     instance, poller, _ = await poller_for("photos@example.com", feed_html)
     await poller.poll(instance.id)
 
-    listing = await db_session.scalar(select(Listing).where(Listing.olx_id == 39879481))
+    listing = await db_session.scalar(select(Listing).where(Listing.olx_id == 40507397))
     assert listing is not None
     urls = list(
         await db_session.scalars(
@@ -238,10 +268,7 @@ async def test_photos_reach_listing_photos(
             .order_by(ListingPhoto.position)
         )
     )
-    assert urls == [
-        "https://cdn1.riastatic.com/photosnew/auto/photo/iveco_daily__642660056bx.webp",
-        "https://cdn1.riastatic.com/photosnew/auto/photo/iveco_daily__642660056bx.jpg",
-    ]
+    assert urls == ["https://cdn0.riastatic.com/photosnew/auto/photo/audi_a3__659795819hd.webp"]
 
 
 async def test_stored_photos_are_queued_for_hashing(
@@ -257,32 +284,31 @@ async def test_stored_photos_are_queued_for_hashing(
     await poller.poll(instance.id)
 
     queued = list(await db_session.execute(pending_photos(limit=50)))
-    assert len(queued) == 6  # три картки × два формати
+    assert len(queued) == 6  # шість карток × одне фото в картці списку
     assert all("riastatic.com" in url for _, _, url in queued)
 
 
-async def test_vin_survives_the_whole_chain_into_raw(
+async def test_list_card_carries_no_vin_and_none_is_invented(
     db_session: AsyncSession, poller_for: Any, feed_html: str
 ) -> None:
-    """🔴 VIN доїжджає до `listings.raw` у формі, яку читає звіт про авто.
+    """📌 У картці нового шаблону VIN немає — і в `raw` його немає теж.
 
-    Звіт бере VIN рівно як `parse_vin(listing.raw["params"])`
-    (`app/services/vehicle_report.py`), тож перевіряється саме цей виклик на
-    рядку з БД, а не проміжний `Offer`. `RAW_KEPT_KEYS` при цьому не заважає:
-    `params` у ньому вже є.
+    Звіт про авто читає VIN рівно як `parse_vin(listing.raw["params"])`
+    (`app/services/vehicle_report.py`); відсутній ключ — це «продавець не
+    вказав», і саме так його й має прочитати звіт, а не як «вказано сміття».
+    Рік і пробіг при цьому доїжджають — їх читає відсів.
     """
     instance, poller, _ = await poller_for("vin@example.com", feed_html)
     await poller.poll(instance.id)
 
-    with_vin = await db_session.scalar(select(Listing).where(Listing.olx_id == 39879481))
-    assert with_vin is not None
-    assert parse_vin(with_vin.raw.get("params")) == "ZCFCL35A405461141"
-
-    # Картка з **затертим** VIN лягає без `params` — «не вказано», а не «сміття».
-    masked = await db_session.scalar(select(Listing).where(Listing.olx_id == 2075973))
-    assert masked is not None
-    assert parse_vin(masked.raw.get("params")) is None
-    assert raw_vin(masked.raw.get("params")) is None
+    listing = await db_session.scalar(select(Listing).where(Listing.olx_id == 40507397))
+    assert listing is not None
+    params = listing.raw.get("params")
+    assert isinstance(params, list)
+    assert parse_vin(params) is None
+    assert raw_vin(params) is None
+    assert {"key": "motor_year", "value": 2016} in params
+    assert {"key": "motor_mileage_thou", "value": 88} in params
 
 
 # ─────────────────────── телеметрія ───────────────────────

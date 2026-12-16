@@ -145,9 +145,7 @@ class ListingStore:
             index_elements=[Listing.source, Listing.olx_id],
             # `first_seen_at` не оновлюємо ніколи — це мітка першої зустрічі.
             # Колонки ключа теж: вони й так дорівнюють тому, по чому знайшли рядок.
-            set_={
-                key: insertion.excluded[key] for key in values if key not in ("source", "olx_id")
-            },
+            set_=_upsert_set(insertion, values, self._source),
         ).returning(Listing.id)
         listing_id = await self._session.scalar(upsert)
         if listing_id is None:  # pragma: no cover — RETURNING завжди дає рядок
@@ -419,6 +417,24 @@ def _listing_values(offer: Offer, source: ListingSource) -> dict[str, Any]:
         "description_normalized": normalize_text(offer.description),
         "address_normalized": normalize_text(location.as_text),
     }
+
+
+def _upsert_set(insertion: Any, values: dict[str, Any], source: ListingSource) -> dict[str, Any]:
+    """Що оновлювати в уже відомому оголошенні.
+
+    Колонки ключа не чіпаємо — вони й так дорівнюють тому, по чому знайшли
+    рядок. `first_seen_at` у `values` немає зовсім: це мітка першої зустрічі.
+
+    🔴 **AUTO.RIA: `published_at` — найстаріша з оцінок, а не остання.** Час
+    публікації там відносний («5 днів тому»), і та сама картка в різні проходи
+    дає різні мітки (`app/autoria/parsing.py`). `LEAST` тримає найстаршу — вона
+    ближча до правди, бо парсер бере старшу межу, — і не дає даті «повзти»
+    вперед щопроходу. Для OLX `created_time` точний, і там лишається як було.
+    """
+    update = {key: insertion.excluded[key] for key in values if key not in ("source", "olx_id")}
+    if source == ListingSource.AUTO_RIA:
+        update["published_at"] = func.least(Listing.published_at, insertion.excluded.published_at)
+    return update
 
 
 def _snapshot_row(

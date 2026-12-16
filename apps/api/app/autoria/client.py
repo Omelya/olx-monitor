@@ -1,4 +1,4 @@
-"""HTTP-клієнт до стрічки AUTO.RIA — друга реалізація `OlxSearcher`.
+"""HTTP-клієнт до пошуку AUTO.RIA — друга реалізація `OlxSearcher`.
 
 Крок 6 роадмапу §2.5.2. Точка підключення вже існувала: `FilterPoller` приймає
 не `OlxClient`, а Protocol `OlxSearcher` (`app/services/polling.py`) — будь-що
@@ -45,49 +45,33 @@ headless-браузера, ні проксі, ні логіну (§12.1 `docs/co
 переведення немає, поведінка на 403 лишається без змін, і повертати її «назад у
 403» після появи сервісу — не потрібно: обходу тут не було й не буде.
 
-──────────────────────────── чого клієнт не робить ────────────────────────────
+──────────────────────────── що клієнт робить з фільтром ────────────────────────────
 
-🔴 **Не мапить `FilterParams` у параметри стрічки — бо стрічка їх не приймає.**
-Не «ми не встигли», а **виміряно**: розвідка #980 пройшла 32 запити
-диференційним методом із двома контролями й перевірила 12 кандидатів — ціна
-від/до, рік від/до, пробіг, марка, категорія, сортування. Усі до одного
-віддали **ту саму вибірку**, що й базова стрічка без параметрів. Єдиний
-параметр, який справді щось змінює, — `page` (`size` приймається, але діє «до
-найближчої сходинки», див. `FEED_PAGE_SIZE`).
+🔴 **З 16.12.2026 фільтр передається джерелу — бо джерело тепер його приймає.**
+Попередня версія ходила в «класичну» стрічку `/uk/car/used/`, яка (вимір #980,
+32 запити) не приймала жодного параметра, і відсів жив лише в
+`app/autoria/matching.py`. 14.12.2026 стрічку перевели на новий шаблон без
+точного часу публікації, і перевага, заради якої її обирали, зникла. Пошук
+`/uk/search/` натомість звужується за маркою, моделлю, роком, ціною в USD,
+пробігом і розмитненням — виміряно на Audi A3 (`build_query`).
 
-🔴 **І `q` теж ігнорується — саме той `q`, який цей клієнт слав донедавна.**
-`q=skoda octavia` не повертав жодної Skoda і давав результат, ідентичний
-запиту `q=zzzqqq неіснуючий запит`. Тобто фільтр «Skoda до $5000» отримував із
-другого джерела **загальну стрічку вживаних авто**, і людина діставала
-сповіщення про будь-яке свіже авто будь-якої марки за будь-які гроші.
+Ланцюжок за прохід такий:
 
-**Рішення: `q` більше не шлеться.** З двох варіантів — лишити «раптом колись
-запрацює» чи прибрати — обрано прибрати, і ось чому. Параметр, який нічого не
-робить, не нешкідливий: він **бреше читачеві коду**. Рівно на цій брехні й
-трималася попередня версія цього докстрінга («`query` — єдине поле, чиє
-значення однакове в обох діалектах»), і саме через неї відсів на нашому боці
-не написали одразу. До того ж «раптом запрацює» — найгірший з можливих
-сценаріїв: тихо ввімкнений колись фільтр на боці джерела наклався б на наш
-відсів, і вибірка змінилася б без жодної нашої правки. Якщо AUTO.RIA колись
-навчиться приймати параметри, правильна правка — **новий вимір**, тим самим
-методом, і тоді вже усвідомлено.
+1. марка й модель фільтра OLX → id каталогу AUTO.RIA (`app/autoria/catalog.py`;
+   один запит на пару на процес, далі кеш);
+2. `GET /uk/search/?…&order=7&page=N` — сортування «за датою оновлення,
+   спершу нові», інакше перша сторінка впорядкована за промо;
+3. розбір стану `__PINIA__` (`app/autoria/parsing.py`);
+4. локальний відсів (`app/autoria/matching.py`) — **страховка, а не основний
+   фільтр**: перевіряє марку/модель за посиланням картки і те, чого пошук не
+   приймає (ціна не в USD, текст запиту).
 
-**Замість цього відбір робиться на нашому боці** — `app/autoria/matching.py`,
-по вже розібраних `Offer`, без жодного зайвого запиту. Там же названа й чесна
-ціна такого відбору: це фільтр **по верхівці стрічки**, а не пошук по всій базі
-AUTO.RIA, і напрямок помилки в ньому — «немає ознаки → не збіг».
+⚠️ **Невідома марка чи модель — відмова, а не пошук ширше**
+(`AutoRiaUnmappableError`). Пошук без звуження — це рівно та скарга, з якої
+почалась задача: «на Audi A3 приходять зовсім інші записи».
 
-**Не ходить на сторінку оголошення.** Дати там немає взагалі (§2.5, вимір
-#774), тобто збагачення деталями не дало б головного, заради чого воно
-робиться, а коштувало б N запитів на прохід.
-
-📌 **Фото клієнт віддає** — цей абзац раніше стверджував протилежне («порожній
-список, свідомо»), і це перестало бути правдою ще в задачі #979: `parsing.py`
-бере їх із розмітки картки, а `render_photo_url` пропускає URL без
-плейсхолдерів незміненим. Рядок виправлено тут, бо неправдивий докстрінг гірший
-за його відсутність — рівно з тієї ж причини, з якої переписано абзац про `q`
-вище. Сам розбір фото цією задачею не чіпався; що і чому там береться — у
-докстрінгу `app/autoria/parsing.py`.
+**Не ходить на сторінку оголошення.** Дати там немає взагалі, тобто збагачення
+деталями коштувало б N запитів на прохід і не дало б головного.
 """
 
 from __future__ import annotations
@@ -101,6 +85,7 @@ from typing import Any, Final, Self
 
 import httpx
 
+from app.autoria.catalog import CatalogIds, resolve, target_for
 from app.autoria.errors import (
     AutoRiaBlockedError,
     AutoRiaHTTPError,
@@ -108,8 +93,13 @@ from app.autoria.errors import (
     AutoRiaServerError,
     AutoRiaTransportError,
 )
-from app.autoria.matching import apply_filter
-from app.autoria.parsing import parse_feed
+from app.autoria.matching import (
+    MILEAGE_FILTER_KEY,
+    YEAR_FILTER_KEY,
+    apply_filter,
+    catalog_matches,
+)
+from app.autoria.parsing import parse_search
 from app.core.config import settings
 from app.olx import MAX_LIMIT, OlxRequestStats, SearchPage, ShouldContinue
 from app.olx.models import Offer
@@ -117,15 +107,27 @@ from app.schemas.filter import FilterParams
 
 logger = logging.getLogger(__name__)
 
-#: Шлях «класичного» шаблону стрічки. Саме він, а не `/uk/search/`: у нового
-#: React-шаблону точного часу публікації немає (§2.5.2).
-FEED_PATH: Final = "/uk/car/used/"
+#: Сторінка пошуку. З 14.12.2026 «класична» стрічка `/uk/car/used/` віддає новий
+#: шаблон без точного часу публікації, тож перевага, заради якої її обирали,
+#: зникла, — а пошук, на відміну від неї, **приймає фільтри** (виміряно
+#: 16.12.2026: марка, модель, рік, ціна в USD, пробіг, розмитнення). Див.
+#: `docs/autoria-redesign-2026-12.md`.
+SEARCH_PATH: Final = "/uk/search/"
 
-#: Скільки карток просимо на сторінці. Стрічка приймає `size`, але **не** будь-
-#: який: перевірено, що `size=20` віддає 20, а `size=10` — ті самі 20. Тобто
-#: параметр діє «до найближчої підтриманої сходинки», і покладатися на точне
-#: число не можна — беремо як побажання, а не як контракт.
-FEED_PAGE_SIZE: Final = 20
+#: Карток на сторінці (`limit`). Нумерація сторінок — **з нуля** (`page=0`).
+PAGE_SIZE: Final = 20
+
+#: Сортування «за датою оновлення, спершу нові» — без нього перша сторінка
+#: впорядкована за промо-рангом («ТОП 128 … ТОП 72»), і логіка догортання
+#: `FilterPoller` («зупинитись, коли пішли знайомі») не працює.
+ORDER_BY_UPDATED: Final = 7
+
+#: Код валюти в `price[0]`: 1 — USD (виміряно). Інші коди не виміряні, тож для
+#: фільтрів у гривні чи євро межа ціни застосовується лише локально (`matching.py`).
+PRICE_CURRENCY_CODES: Final = {"USD": 1}
+
+#: Префікс блока марки в запиті: `all[0].any[0].brand=6`.
+_BRAND_BLOCK: Final = "all[0].any[0]"
 
 #: Стеля сторінок за прохід — та сама, що в OLX-клієнта. Причина спільна: не
 #: дати предикату, який завжди каже «далі», вичерпати всю стрічку.
@@ -235,31 +237,36 @@ class AutoRiaClient:
         """
         return self._cards_seen
 
-    async def search(self, params: FilterParams, *, page: int = 1) -> SearchPage:
-        """Одна сторінка стрічки — відфільтрована умовами `params` на нашому боці.
+    async def search(self, params: FilterParams, *, page: int = 0) -> SearchPage:
+        """Одна сторінка пошуку, звужена фільтром і на боці джерела, і на нашому.
 
-        `page` — 1-based, як у самій стрічки (`?page=2`). У `SearchPage.offset`
+        `page` — **з нуля**, як у самого пошуку (`?page=0`). У `SearchPage.offset`
         лягає перерахунок у зміщення, щоб телеметрія читалася так само, як для
         OLX.
 
-        🔴 **`params` впливає на результат, але не на запит.** У стрічку їде
-        лише номер сторінки (`_query`), бо більше вона нічого не приймає; усі
-        умови фільтра застосовуються до вже розібраних карток
-        (`app/autoria/matching.py`). Порядок саме такий — спершу розбір, потім
-        відсів, — бо відсівати треба по ознаках картки, а не по її HTML.
-
-        ⚠️ `has_next` береться з **самої стрічки**, а не з того, чи щось
-        лишилося після відсіву. Це навмисно: «на наступній сторінці стрічки є
-        картки» і «серед них є підхожі» — різні твердження, і плутати їх
-        означало б зупиняти догортання на першій же сторінці без збігів. Ціна
-        цього — сторінка, яка законно віддає нуль оголошень; `FilterPoller` це
-        вміє (`page.oldest_offer is None` → далі не йдемо), і зупиниться він на
-        стелі сторінок.
+        ⚠️ `has_next` береться з **самого пошуку** (`totalPage`), а не з того, чи
+        щось лишилося після локального відсіву: «на наступній сторінці є
+        картки» і «серед них є підхожі» — різні твердження.
         """
-        html = await self._get_text(FEED_PATH, _query(page=page))
-        offers, has_next = parse_feed(html)
+        catalog = await resolve(target_for(params), self._fetch_catalog)
+        html = await self._get_text(SEARCH_PATH, build_query(params, catalog, page=page))
+        offers, total_pages = parse_search(html)
         self._cards_seen += len(offers)
-        return _as_page(apply_filter(offers, params), has_next=has_next, page=page)
+        if offers and not any(catalog_matches(offer, catalog) for offer in offers):
+            # Пошук уже звужений id-шниками, тож «жодна картка не та марка» —
+            # це або зміна формату посилань, або чужий id у каталозі. Обидва
+            # випадки мовчки з'їли б усі сповіщення — кажемо вголос.
+            logger.warning(
+                "AUTO.RIA віддав %s карток, і жодна не відповідає марці/моделі фільтра — "
+                "перевірте формат посилань і каталог (%s)",
+                len(offers),
+                catalog,
+            )
+        return _as_page(
+            apply_filter(offers, params, catalog=catalog),
+            has_next=page + 1 < total_pages,
+            page=page,
+        )
 
     async def iter_search(
         self,
@@ -280,7 +287,7 @@ class AutoRiaClient:
         це `FilterPoller`, спільний для обох джерел, і падати на тому, що він
         передав звичні для OLX числа, було б безглуздо.
         """
-        first_page = offset // FEED_PAGE_SIZE + 1
+        first_page = offset // PAGE_SIZE
         for number in range(max_pages):
             page = await self.search(params, page=first_page + number)
             yield page
@@ -289,7 +296,15 @@ class AutoRiaClient:
 
     # ────────────────────────────── транспорт ──────────────────────────────
 
+    async def _fetch_catalog(self, path: str) -> tuple[str, str]:
+        """Сторінка каталогу для `app/autoria/catalog.py`: текст і кінцевий шлях."""
+        response = await self._get(path, {})
+        return response.text, response.url.path
+
     async def _get_text(self, path: str, query: Mapping[str, Any]) -> str:
+        return (await self._get(path, query)).text
+
+    async def _get(self, path: str, query: Mapping[str, Any]) -> httpx.Response:
         """GET із паузою ввічливості, ретраями й розрізненням 403.
 
         Форма повторює `OlxClient._get_json` навмисно: два клієнти до чужих
@@ -312,7 +327,7 @@ class AutoRiaClient:
 
             error = self._classify(response)
             if error is None:
-                return response.text
+                return response
             # Повторюємо рівно те, що має шанс відповісти інакше: 5xx і 429.
             # 403 не повторюємо тут (нас упізнали, і повтор тим самим клієнтом
             # дасть той самий 403); обхід — не справа клієнта, він винесений
@@ -369,21 +384,61 @@ class AutoRiaClient:
         await asyncio.sleep(delay * (0.5 + random.random() / 2))
 
 
-def _query(*, page: int) -> dict[str, Any]:
-    """Параметри запиту до стрічки — рівно ті два, що на неї впливають.
+def build_query(params: FilterParams, catalog: CatalogIds, *, page: int) -> dict[str, Any]:
+    """Параметри `/uk/search/` з фільтра — лише ті, що виміряно діють.
 
-    🔴 **`FilterParams` сюди не приходить узагалі, і це не спрощення.** Стрічка
-    не приймає жодного фільтра через query — виміряно 12 кандидатів на 32
-    запитах (#980), усі дали ту саму вибірку, що й базова стрічка. `q` серед
-    них: `q=skoda octavia` віддавав те саме, що `q=zzzqqq неіснуючий запит`.
-    Розгорнуто — у докстрінгу модуля.
+    Виміряно 16.12.2026 на `brand=6&model=46` (Audi A3): `year[0]`, `mileage[1]`,
+    `price[0]=1&price[2]`, `customs_cleared=1` звузили 181 картку до 32, і кожна
+    з 32 відповідала всім умовам. Решта межі — симетричні половини тих самих
+    масивів зі стану форми (`year: [від, до]`, `mileage: [від, до]`,
+    `price: [валюта, від, до]`).
 
-    Тому параметр фільтра тут не лишився **жодного**, навіть «нешкідливого»:
-    умови фільтра застосовує `app/autoria/matching.py` до вже розібраних
-    карток. Функція без аргументу `params` — це і є найкоротший спосіб сказати
-    наступному читачеві, що класти сюди з фільтра нема чого.
+    📌 **Що не передається:** регіон (синтаксис і id областей AUTO.RIA не
+    виміряні), ціна не в USD, стан авто. Те, що вміє `matching.py`, він
+    застосовує після розбору — пошук тут лише звужує, а не вирішує.
     """
-    return {"page": page, "size": FEED_PAGE_SIZE}
+    extra = params.model_extra or {}
+    query: dict[str, Any] = {
+        "search_type": 1,
+        "category": 1,
+        "abroad": 0,
+        "order": ORDER_BY_UPDATED,
+        "page": page,
+        "limit": PAGE_SIZE,
+    }
+    if catalog.brand is not None:
+        query[f"{_BRAND_BLOCK}.brand"] = catalog.brand.brand_id
+        for index, model in enumerate(catalog.models):
+            query[f"{_BRAND_BLOCK}.any[{index}].model"] = model.model_id
+        # Рік живе всередині блока марки; без марки його не передаємо.
+        for index, suffix in enumerate((":from", ":to")):
+            year = _as_int(extra.get(f"{YEAR_FILTER_KEY}{suffix}"))
+            if year:
+                query[f"{_BRAND_BLOCK}.year[{index}]"] = year
+    for index, suffix in enumerate((":from", ":to")):
+        mileage = _as_int(extra.get(f"{MILEAGE_FILTER_KEY}{suffix}"))
+        if mileage:
+            query[f"mileage[{index}]"] = mileage
+    code = PRICE_CURRENCY_CODES.get(str(params.currency).upper()) if params.currency else None
+    low, high = _as_int(params.price_from), _as_int(params.price_to)
+    if code is not None and (low or high):
+        query["price[0]"] = code
+        if low:
+            query["price[1]"] = low
+        if high:
+            query["price[2]"] = high
+    customs = extra.get("filter_enum_cleared_customs")
+    if customs == ["yes"] or customs == "yes":
+        query["customs_cleared"] = 1
+    return query
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def _as_page(offers: list[Offer], *, has_next: bool, page: int) -> SearchPage:
@@ -399,8 +454,8 @@ def _as_page(offers: list[Offer], *, has_next: bool, page: int) -> SearchPage:
     return SearchPage(
         offers=tuple(offers),
         has_next=has_next,
-        limit=FEED_PAGE_SIZE,
-        offset=(page - 1) * FEED_PAGE_SIZE,
+        limit=PAGE_SIZE,
+        offset=page * PAGE_SIZE,
     )
 
 
